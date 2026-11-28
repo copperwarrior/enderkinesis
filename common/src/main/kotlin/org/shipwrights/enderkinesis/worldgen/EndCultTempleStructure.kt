@@ -13,7 +13,6 @@ import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.StructureManager
 import net.minecraft.world.level.WorldGenLevel
 import net.minecraft.world.level.block.Blocks
-import net.minecraft.world.level.block.Mirror
 import net.minecraft.world.level.chunk.ChunkGenerator
 import net.minecraft.world.level.levelgen.Heightmap
 import net.minecraft.world.level.levelgen.structure.BoundingBox
@@ -52,7 +51,7 @@ class EndCultTempleStructure(
 
         val dy = surfaceY - (start.position.y + WALK_LAYER)
         pieces.forEach { it.move(0, dy, 0) }
-        val door = toWorld(start, BlockPos(DOOR_X, WALK_LAYER, DOOR_Z))
+        val door = start.templateToWorld(BlockPos(DOOR_X, WALK_LAYER, DOOR_Z))
         return Optional.of(GenerationStub(door) { builder -> pieces.forEach(builder::addPiece) })
     }
 
@@ -60,7 +59,7 @@ class EndCultTempleStructure(
         var maxY = Int.MIN_VALUE
         for (x in APPROACH_MIN_X..APPROACH_MAX_X) {
             for (z in APPROACH_MIN_Z..APPROACH_MAX_Z) {
-                val pos = toWorld(start, BlockPos(x, 0, z))
+                val pos = start.templateToWorld(BlockPos(x, 0, z))
                 val y = context.chunkGenerator().getFirstFreeHeight(
                     pos.x, pos.z, Heightmap.Types.WORLD_SURFACE_WG, context.heightAccessor(), context.randomState(),
                 )
@@ -88,7 +87,7 @@ class EndCultTempleStructure(
             for (x in 0 until columns.sizeX) {
                 val i = x + z * columns.sizeX
                 if (columns.lowest[i] == Int.MAX_VALUE) continue
-                val cell = toWorld(start, BlockPos(x, columns.lowest[i], z))
+                val cell = start.templateToWorld(BlockPos(x, columns.lowest[i], z))
                 ceilings[ChunkPos.asLong(cell.x, cell.z)] = cell.y - 1
                 if (columns.bottoms[i] >= 0) {
                     bases.add(cell)
@@ -168,10 +167,6 @@ class EndCultTempleStructure(
         baseBottoms.compareAndSet(null, computed)
         return computed
     }
-
-    // SinglePoolElement rotates about the template origin (pivot ZERO).
-    private fun toWorld(piece: PoolElementStructurePiece, local: BlockPos): BlockPos =
-        piece.position.offset(StructureTemplate.transform(local, Mirror.NONE, piece.rotation, BlockPos.ZERO))
 
     override fun type(): StructureType<*> = EKStructures.END_CULT_TEMPLE.get()
 

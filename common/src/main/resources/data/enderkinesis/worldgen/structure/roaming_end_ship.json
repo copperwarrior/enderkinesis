@@ -1,5 +1,5 @@
 {
-  "type": "minecraft:jigsaw",
+  "type": "enderkinesis:open_air_jigsaw",
   "biomes": "#enderkinesis:has_structure/roaming_end_ship",
   "step": "surface_structures",
   "spawn_overrides": {},

@@ -6,6 +6,7 @@ import net.minecraft.core.registries.Registries
 import net.minecraft.world.level.levelgen.structure.StructureType
 import org.shipwrights.enderkinesis.EnderkinesisMod
 import org.shipwrights.enderkinesis.worldgen.EndCultTempleStructure
+import org.shipwrights.enderkinesis.worldgen.OpenAirJigsawStructure
 import org.shipwrights.enderkinesis.worldgen.SselithRuinStructure
 import org.shipwrights.enderkinesis.worldgen.WohlonFlatGroundStructure
 
@@ -33,6 +34,11 @@ object EKStructures {
     val WOHLON_FLAT_GROUND: RegistrySupplier<StructureType<WohlonFlatGroundStructure>> =
         STRUCTURES.register("wohlon_flat_ground") {
             StructureType<WohlonFlatGroundStructure> { WohlonFlatGroundStructure.CODEC }
+        }
+
+    val OPEN_AIR_JIGSAW: RegistrySupplier<StructureType<OpenAirJigsawStructure>> =
+        STRUCTURES.register("open_air_jigsaw") {
+            StructureType<OpenAirJigsawStructure> { OpenAirJigsawStructure.CODEC }
         }
 
     fun register() = STRUCTURES.register()

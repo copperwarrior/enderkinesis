@@ -180,6 +180,7 @@
   ],
   "mixins": [
     "LevelWeatherlessMixin",
+    "SinglePoolElementAccessor",
     "PlayerVineHangPoseMixin",
     "BlockEntitySupplyWatchMixin",
     "EntityWoggakVineCollisionMixin",
