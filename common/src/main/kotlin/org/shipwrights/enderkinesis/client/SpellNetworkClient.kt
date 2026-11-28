@@ -15,6 +15,7 @@ import org.shipwrights.enderkinesis.spell.AbyssalPockets
 import org.shipwrights.enderkinesis.spell.Element
 import org.shipwrights.enderkinesis.spell.GasField
 import org.shipwrights.enderkinesis.spell.GasKind
+import org.shipwrights.enderkinesis.spell.JetTarget
 import org.shipwrights.enderkinesis.spell.SpellNetwork
 import org.shipwrights.enderkinesis.spell.SpellVfx
 import org.joml.Quaternionf
@@ -149,7 +150,19 @@ object SpellNetworkClient {
             val px = buf.readDouble(); val py = buf.readDouble(); val pz = buf.readDouble()
             val dx = buf.readFloat().toDouble(); val dy = buf.readFloat().toDouble(); val dz = buf.readFloat().toDouble()
             val strength = buf.readFloat(); val parcelMass = buf.readFloat(); val start = buf.readLong(); val seed = buf.readLong()
-            if (kind != null) ctx.queue { GasJetClient.received(id, kind, hand, stop, frame, px, py, pz, dx, dy, dz, strength, parcelMass, start, seed) }
+            val target = if (buf.readBoolean()) {
+                JetTarget().apply {
+                    // this.: the packet's own frame local above would shadow it.
+                    this.frame = buf.readLong()
+                    this.point.set(buf.readDouble(), buf.readDouble(), buf.readDouble())
+                    this.radius = buf.readFloat().toDouble()
+                }
+            } else {
+                null
+            }
+            if (kind != null) {
+                ctx.queue { GasJetClient.received(id, kind, hand, stop, frame, px, py, pz, dx, dy, dz, strength, parcelMass, start, seed, target) }
+            }
         }
         GasFieldClient.init()
         NetworkManager.registerReceiver(NetworkManager.Side.S2C, SpellNetwork.RELEASED) { buf, ctx ->

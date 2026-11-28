@@ -7,6 +7,7 @@ import org.shipwrights.enderkinesis.spell.GasJetEmitter
 import org.shipwrights.enderkinesis.spell.GasJetSim
 import org.shipwrights.enderkinesis.spell.GasJetTuning
 import org.shipwrights.enderkinesis.spell.GasKind
+import org.shipwrights.enderkinesis.spell.JetTarget
 import org.shipwrights.enderkinesis.spell.JET_CHANNELS
 import org.shipwrights.enderkinesis.spell.jetChannel
 
@@ -20,7 +21,7 @@ object GasJetClient {
     @Suppress("LongParameterList") // The wire state of an emitter.
     fun received(
         id: Long, kind: GasKind, hand: Boolean, stop: Boolean, frame: Long, px: Double, py: Double, pz: Double,
-        dx: Double, dy: Double, dz: Double, strength: Float, parcelMass: Float, start: Long, seed: Long,
+        dx: Double, dy: Double, dz: Double, strength: Float, parcelMass: Float, start: Long, seed: Long, target: JetTarget? = null,
     ) {
         val map = byId[jetChannel(kind, hand)]
         var e = map.get(id)
@@ -35,6 +36,7 @@ object GasJetClient {
         e.frame = frame; e.px = px; e.py = py; e.pz = pz; e.dx = dx; e.dy = dy; e.dz = dz
         e.strength = strength
         e.parcelMass = parcelMass
+        e.target = target
         e.lastHeld = now
     }
 

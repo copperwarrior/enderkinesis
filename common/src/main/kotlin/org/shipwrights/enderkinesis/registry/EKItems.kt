@@ -748,6 +748,12 @@ object EKItems {
             ArchitecturySpawnEggItem(EKEntities.MOSKUO, 0x1B3239, 0x4A0000, props())
         }
 
+    /** Near-black hide over violet membrane, sampled from the Void Drake texture. */
+    val VOID_DRAKE_SPAWN_EGG: RegistrySupplier<Item> =
+        ITEMS.register("void_drake_spawn_egg") {
+            ArchitecturySpawnEggItem(EKEntities.VOID_DRAKE, 0x1A161E, 0xB721F9, props())
+        }
+
     /** Dark olive scales over blue spots, sampled from the Eauhorrana texture. */
     val EAUHORRANA_SPAWN_EGG: RegistrySupplier<Item> =
         ITEMS.register("eauhorrana_spawn_egg") {

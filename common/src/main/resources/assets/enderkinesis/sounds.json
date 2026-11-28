@@ -11839,6 +11839,318 @@
     ],
     "subtitle": "subtitles.entity.kekhekh.death"
   },
+  "entity.void_drake.ambient": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/ambient1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/ambient2",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/ambient3",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/ambient4",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.ambient"
+  },
+  "entity.void_drake.hurt": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/hurt1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/hurt2",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/hurt3",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.hurt"
+  },
+  "entity.void_drake.death": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/death",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.death"
+  },
+  "entity.void_drake.bark": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/bark1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/bark2",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/bark3",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.bark"
+  },
+  "entity.void_drake.whine": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/whine",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.whine"
+  },
+  "entity.void_drake.flap": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/flap1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/flap2",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/flap3",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/flap4",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.flap"
+  },
+  "entity.void_drake.flap_fast": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/flap_fast1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/flap_fast2",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.flap_fast"
+  },
+  "entity.void_drake.dive": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/dive",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.dive"
+  },
+  "entity.void_drake.dive_loop": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/dive_loop",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.dive_loop"
+  },
+  "entity.void_drake.takeoff": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/takeoff",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.takeoff"
+  },
+  "entity.void_drake.land": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/land",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.land"
+  },
+  "entity.void_drake.step": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/step1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/step2",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/step3",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/step4",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.step"
+  },
+  "entity.void_drake.bite": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/bite1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/bite2",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.bite"
+  },
+  "entity.void_drake.yawn": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/yawn",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.yawn"
+  },
+  "entity.void_drake.sniff": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/sniff",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.sniff"
+  },
+  "entity.void_drake.scratch": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/scratch",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.scratch"
+  },
+  "entity.void_drake.head_tilt": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/head_tilt",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.head_tilt"
+  },
+  "entity.void_drake.shake": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/shake",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.shake"
+  },
+  "entity.void_drake.look_around": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/look_around",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.look_around"
+  },
+  "entity.void_drake.breath": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/breath",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.breath"
+  },
+  "entity.void_drake.inhale": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/inhale",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.inhale"
+  },
+  "entity.void_drake.rescue_call": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/rescue_call",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.rescue_call"
+  },
+  "entity.void_drake.rescue_catch": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/rescue_catch",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.rescue_catch"
+  },
+  "entity.void_drake.carry_breath": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/void_drake/carry_breath1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/carry_breath2",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/carry_breath3",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/void_drake/carry_breath4",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.entity.void_drake.carry_breath"
+  },
   "item.woggak_vine.throw": {
     "category": "player",
     "sounds": [

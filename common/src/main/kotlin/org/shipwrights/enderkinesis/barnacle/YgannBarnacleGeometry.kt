@@ -972,6 +972,21 @@ object YgannBarnacleGeometry {
         v.sub(normal.x() * d, normal.y() * d, normal.z() * d)
     }
 
+    /** The drawn tube's half-width (px) at [arcPx] on a limb revealed to [revealPx]; the tube centre is this far off the hull. */
+    fun tubeRadiusPx(arcPx: Double, revealPx: Double, originArc: Double): Double {
+        val t = ((originArc + arcPx) / COLONY_TAPER_LEN_PX).coerceIn(0.0, 1.0)
+        val structural = Math.max(TENDRIL_MIN_R_PX, TENDRIL_BASE_R_PX * (1.0 - t * t * TENDRIL_TAPER))
+        val fromTip = revealPx - arcPx
+        val pinch = if (fromTip < TIP_ZONE_PX) (fromTip / TIP_ZONE_PX).coerceIn(0.0, 1.0) else 1.0
+        return structural * pinch
+    }
+
+    private const val TIP_ZONE_PX = 8.0
+    private const val COLONY_TAPER_LEN_PX = 220.0
+    private const val TENDRIL_TAPER = 0.55
+    private const val TENDRIL_MIN_R_PX = 0.85
+    private const val TENDRIL_BASE_R_PX = 2.4
+
     const val TENTACLE_LEN_PX = 130.0
     private const val STEP_PX = 3.0
     private const val SURFACE_OFFSET = 0.03

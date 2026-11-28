@@ -73,6 +73,7 @@ object EnderkinesisModClient {
         EntityRendererRegistry.register(EKEntities.SWARM_FLY) { ctx -> SwarmFlyRenderer(ctx) }
         EntityRendererRegistry.register(EKEntities.WILL_O_THE_WISP) { ctx -> WillOTheWispRenderer(ctx) }
         EntityRendererRegistry.register(EKEntities.WEHELO_STONE_CREATURE) { ctx -> WeheloStoneCreatureRenderer(ctx) }
+        EntityRendererRegistry.register(EKEntities.VOID_DRAKE) { ctx -> VoidDrakeRenderer(ctx) }
 
         // Archive — paper / book whirlwind. Renderer draws orbiting item models
         // sampled from a fixed generic mix (paper + book); the actual loot list

@@ -159,6 +159,24 @@ interface JetPush {
     fun segment(level: Level, e: GasJetEmitter, parcels: GasJetParcels, i: Int, from: Vector3d, to: Vector3d, v: Vector3dc): Boolean
 }
 
+/** Server: takes the gas of a parcel that reached a [JetTarget]. Returns what it took, or a negative value when the target is gone. */
+fun interface JetCapture {
+    fun take(level: Level, mass: Float): Float
+}
+
+/**
+ * The end of a directed jet: parcels within [radius] world blocks of [point] (in frame [frame], 0 is the world) end there
+ * and give their gas to [take] instead of the grid. Such a jet flies straight: no buoyancy, jitter or shedding on the way.
+ * A parcel the target cannot take yet waits at it, so the jet backs up to its parcel cap and nothing spills.
+ */
+class JetTarget {
+    var frame = 0L
+    val point = Vector3d()
+    var radius = 0.0
+    /** Server only; the client just ends the parcel there. */
+    var take: JetCapture? = null
+}
+
 /** Jet maps, one for each kind and owner type, so a key needs no packed kind or owner bits. */
 val JET_CHANNELS = GasKind.entries.size * 2
 
@@ -188,6 +206,9 @@ class GasJetEmitter(val id: Long, val kind: GasKind, seed: Long, val hand: Boole
     var intake = 0L
     /** Recoil in newtons of the vent at full flow, set by the owner; 0 for a jet that does not push. */
     var thrust = 0.0
+    /** The capture target of a directed jet, or null for a free jet. */
+    var target: JetTarget? = null
+    var sentTx = 0.0; var sentTy = 0.0; var sentTz = 0.0
     /** Server: impulse sums by target body id, then the weighted point. */
     val pushSums = it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<DoubleArray>()
     val parcels = GasJetParcels(GasJetTuning.PARCEL_CAP)
@@ -195,6 +216,8 @@ class GasJetEmitter(val id: Long, val kind: GasKind, seed: Long, val hand: Boole
     internal val a = Vector3d(); internal val b = Vector3d(); internal val c = Vector3d()
     // GasJetSim runs on the server thread and the client thread at once, so its cell scratch lives here.
     internal val stepCell = BlockPos.MutableBlockPos()
+    internal val targetWorld = Vector3d()
+    internal var targetFound = false
 }
 
 /** The step of a jet, the same on both sides; only the server passes a [JetSink]. */
@@ -206,15 +229,30 @@ object GasJetSim {
     private const val TICKS_PER_SECOND = 20.0
     /** World blocks that a parcel stays in front of a wall face it hit or would start in. */
     private const val WALL_INSET = 0.05
+    private const val CAPTURE_DONE = 1.0e-4f
 
     fun tick(level: Level, e: GasJetEmitter, sink: JetSink?, push: JetPush? = null) {
         emit(level, e)
+        resolveTarget(level, e)
         val ps = e.parcels
         var i = ps.n - 1
         while (i >= 0) {
             if (!step(level, e, i, sink, push)) ps.removeAt(i)
             i--
         }
+    }
+
+    // Ship poses do not change inside one tick, so every parcel can use this one answer.
+    private fun resolveTarget(level: Level, e: GasJetEmitter) {
+        val target = e.target ?: return
+        val t = e.targetWorld.set(target.point)
+        if (target.frame == 0L) {
+            e.targetFound = true
+            return
+        }
+        val ship = shipOf(level, target.frame)
+        ship?.transform?.shipToWorld?.transformPosition(t)
+        e.targetFound = ship != null
     }
 
     private fun emit(level: Level, e: GasJetEmitter) {
@@ -289,6 +327,11 @@ object GasJetSim {
             ps.settlePrevious(i)
             return true
         }
+        val target = e.target
+        if (target != null) {
+            val captured = capture(level, e, target, ship, i, sink)
+            if (captured != null) return captured
+        }
         if (ps.wait[i] > 0) {
             ps.wait[i]--
             return true
@@ -301,9 +344,9 @@ object GasJetSim {
         val s = sBefore + speedNow * scale
         val rWorld = GasJetTuning.radius(s).coerceAtMost(GasJetTuning.RADIUS_CAP)
         val wanted = GasJetTuning.speed(GasJetTuning.radius(s), s) * GasJetTuning.emitterSpeed(e.strength, e.parcelMass) / scale
-        addBuoyancy(e, ship, i, speedNow * scale, scale)
+        if (target == null) addBuoyancy(e, ship, i, speedNow * scale, scale)
         val k = wanted / sqrt(ps.vx[i] * ps.vx[i] + ps.vy[i] * ps.vy[i] + ps.vz[i] * ps.vz[i]).coerceAtLeast(1.0e-9)
-        val jitter = GasJetTuning.SPEED_JITTER * wanted
+        val jitter = if (target == null) GasJetTuning.SPEED_JITTER * wanted else 0.0
         ps.vx[i] = ps.vx[i] * k + (e.random.nextDouble() - 0.5) * jitter
         ps.vy[i] = ps.vy[i] * k + (e.random.nextDouble() - 0.5) * jitter
         ps.vz[i] = ps.vz[i] * k + (e.random.nextDouble() - 0.5) * jitter
@@ -312,7 +355,7 @@ object GasJetSim {
         ps.s[i] = s
         ps.r[i] = rWorld / scale
         ps.age[i]++
-        if (sink != null) shed(level, e, ps, i, sBefore, s, sink)
+        if (sink != null && target == null) shed(level, e, ps, i, sBefore, s, sink)
         val from = e.a.set(ps.x[i], ps.y[i], ps.z[i])
         val to = e.b.set(from).add(ps.vx[i], ps.vy[i], ps.vz[i])
         if (ship != null) {
@@ -337,6 +380,31 @@ object GasJetSim {
             return true
         }
         wallJet(level, e, i, ship, push, hit.location.x, hit.location.y, hit.location.z, hit.blockPos, hit.direction.stepX, hit.direction.stepY, hit.direction.stepZ)
+        return true
+    }
+
+    /**
+     * A parcel at the [target] of a directed jet: true keeps it (it waits for room), false ends it, null when it is not
+     * there. The client has no sink and ends it at once. A gone target turns the jet into a free one.
+     */
+    @Suppress("LongParameterList") // The jet, its target, the parcel's frame and the parcel.
+    private fun capture(level: Level, e: GasJetEmitter, target: JetTarget, ship: Ship?, i: Int, sink: JetSink?): Boolean? {
+        val ps = e.parcels
+        val p = e.a.set(ps.x[i], ps.y[i], ps.z[i])
+        ship?.transform?.shipToWorld?.transformPosition(p)
+        if (!e.targetFound) return null
+        if (p.distanceSquared(e.targetWorld) > target.radius * target.radius) return null
+        val take = target.take
+        if (sink == null || take == null) return false
+        val taken = take.take(level, ps.held[i])
+        if (taken < 0f) {
+            e.target = null
+            return null
+        }
+        ps.held[i] = (ps.held[i] - taken).coerceAtLeast(0f)
+        if (ps.held[i] <= CAPTURE_DONE) return false
+        ps.vx[i] = 0.0; ps.vy[i] = 0.0; ps.vz[i] = 0.0
+        ps.settlePrevious(i)
         return true
     }
 

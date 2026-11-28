@@ -136,6 +136,13 @@ object SpellNetwork {
             buf.writeDouble(e.px); buf.writeDouble(e.py); buf.writeDouble(e.pz)
             buf.writeFloat(e.dx.toFloat()); buf.writeFloat(e.dy.toFloat()); buf.writeFloat(e.dz.toFloat())
             buf.writeFloat(e.strength); buf.writeFloat(e.parcelMass); buf.writeLong(e.startTick); buf.writeLong(e.seed)
+            val target = e.target
+            buf.writeBoolean(target != null)
+            if (target != null) {
+                buf.writeLong(target.frame)
+                buf.writeDouble(target.point.x); buf.writeDouble(target.point.y); buf.writeDouble(target.point.z)
+                buf.writeFloat(target.radius.toFloat())
+            }
         }
 
     private class GasCellBatch {

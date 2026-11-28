@@ -21,6 +21,7 @@ import org.shipwrights.enderkinesis.client.model.MoskuoModel
 import org.shipwrights.enderkinesis.client.model.ShilleagkDeerModel
 import org.shipwrights.enderkinesis.client.model.ShulkonautModel
 import org.shipwrights.enderkinesis.client.model.SselithMothModel
+import org.shipwrights.enderkinesis.client.model.VoidDrakeModel
 import org.shipwrights.enderkinesis.client.model.StatueBlackGoatModel
 import org.shipwrights.enderkinesis.client.model.StatueCatalogerModel
 import org.shipwrights.enderkinesis.client.model.StatueCountingModel
@@ -62,6 +63,7 @@ fun registerModelLayers(register: (ModelLayerLocation, () -> LayerDefinition) ->
     register(StatueCountingModel.LAYER_LOCATION, StatueCountingModel::createBodyLayer)
     register(StatueOwlModel.LAYER_LOCATION, StatueOwlModel::createBodyLayer)
     register(SselithMothModel.LAYER_LOCATION, SselithMothModel::createBodyLayer)
+    register(VoidDrakeModel.LAYER_LOCATION, VoidDrakeModel::createBodyLayer)
 }
 
 /** Models that no item or block state uses, so the loader bakes them only on request. */

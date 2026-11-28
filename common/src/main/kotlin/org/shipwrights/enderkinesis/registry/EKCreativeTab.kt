@@ -281,6 +281,7 @@ object EKCreativeTab {
             output.accept(EKItems.KEKHEKH_SPAWN_EGG.get())
             output.accept(EKItems.EAUHORRANA_SPAWN_EGG.get())
             output.accept(EKItems.MOSKUO_SPAWN_EGG.get())
+            output.accept(EKItems.VOID_DRAKE_SPAWN_EGG.get())
             output.accept(EKItems.HORNED_FROG_SPAWN_EGG.get())
             output.accept(EKItems.SWARM_FLY_SPAWN_EGG.get())
             output.accept(EKItems.WILL_O_THE_WISP_SPAWN_EGG.get())

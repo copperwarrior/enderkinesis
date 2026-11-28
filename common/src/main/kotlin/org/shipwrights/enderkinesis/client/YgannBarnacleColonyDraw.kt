@@ -232,13 +232,8 @@ object YgannBarnacleColonyDraw {
     private val bodyCorners = Array(8) { Vector3d() }
 
     /** The drawn tube's half-width (px) at [arcPx] on a limb revealed to [revealPx], before the breath. */
-    fun radiusAt(arcPx: Double, revealPx: Double, originArc: Double): Double {
-        val t = ((originArc + arcPx) / COLONY_TAPER_LEN_PX).coerceIn(0.0, 1.0)
-        val structural = Math.max(TENDRIL_MIN_R_PX, 2.4 * (1.0 - t * t * TENDRIL_TAPER))
-        val fromTip = revealPx - arcPx
-        val pinch = if (fromTip < TIP_ZONE_PX) (fromTip / TIP_ZONE_PX).coerceIn(0.0, 1.0) else 1.0
-        return structural * pinch
-    }
+    fun radiusAt(arcPx: Double, revealPx: Double, originArc: Double): Double =
+        YgannBarnacleGeometry.tubeRadiusPx(arcPx, revealPx, originArc)
 
     /** Draws the box between the two ends that [forEachSegment] wrote, reaching past them by its extensions. */
     @Suppress("LongParameterList")
@@ -309,10 +304,6 @@ object YgannBarnacleColonyDraw {
     // Tuning (shared by live + death renders).
     private const val BREATH_AMPLITUDE = 0.06
     private const val BREATH_RATE = 0.08
-    private const val TIP_ZONE_PX = 8.0
-    private const val COLONY_TAPER_LEN_PX = 220.0
-    private const val TENDRIL_TAPER = 0.55
-    private const val TENDRIL_MIN_R_PX = 0.85
     private const val PULSE_R = 72
     private const val PULSE_G = 27
     private const val PULSE_B = 75

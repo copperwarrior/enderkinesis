@@ -30,6 +30,7 @@ import org.shipwrights.enderkinesis.entity.SpellBoltEntity
 import org.shipwrights.enderkinesis.entity.PlayerCorpseEntity
 import org.shipwrights.enderkinesis.entity.SselithMothEntity
 import org.shipwrights.enderkinesis.entity.SwarmFlyEntity
+import org.shipwrights.enderkinesis.entity.VoidDrakeEntity
 import org.shipwrights.enderkinesis.entity.RaisedSkeletonEntity
 import org.shipwrights.enderkinesis.entity.ShilleagkDeerEntity
 import org.shipwrights.enderkinesis.entity.ShulkonautEntity
@@ -304,6 +305,15 @@ object EKEntities {
                 .build(WillOTheWispEntity.ID_PATH)
         }
 
+    val VOID_DRAKE: RegistrySupplier<EntityType<VoidDrakeEntity>> =
+        ENTITIES.register(VoidDrakeEntity.ID_PATH) {
+            EntityType.Builder.of(::VoidDrakeEntity, MobCategory.CREATURE)
+                .fireImmune()
+                .sized(VoidDrakeEntity.WIDTH, VoidDrakeEntity.HEIGHT)
+                .clientTrackingRange(10)
+                .build(VoidDrakeEntity.ID_PATH)
+        }
+
     val WOGOR_BOAT: RegistrySupplier<EntityType<WogorBoat>> =
         ENTITIES.register("wogor_boat") {
             EntityType.Builder.of({ type, level -> WogorBoat(type, level) }, MobCategory.MISC)
@@ -344,6 +354,7 @@ object EKEntities {
         EntityAttributeRegistry.register(WILL_O_THE_WISP) { WillOTheWispEntity.createAttributes() }
         EntityAttributeRegistry.register(WEHELO_STONE_CREATURE) { WeheloStoneCreature.createAttributes() }
         EntityAttributeRegistry.register(BLESSED_GOAT) { BlessedGoatEntity.createAttributes() }
+        EntityAttributeRegistry.register(VOID_DRAKE) { VoidDrakeEntity.createAttributes() }
         // Spawn placement — only spawns on top of solid ground. Light-independent
         // (Sselith's dim ambient would otherwise suppress every spawn), and not
         // tied to Animal because the cataloger isn't one.

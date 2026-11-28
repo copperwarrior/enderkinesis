@@ -33,12 +33,13 @@ object GasJets {
      * budget it did not send goes back to this cell. A free source such as the sack passes null.
      * [thrust] is the recoil in newtons whose impulse the parcels carry to what they hit; 0 is no push.
      * [hand]: [id] is an entity id, not a vent position.
+     * [target]: a directed jet ends at this target and gives it the gas (see [JetTarget]); the caller owns the instance.
      */
     @Suppress("LongParameterList") // The whole state of an emitter.
     fun hold(
         level: ServerLevel, id: Long, kind: GasKind, frame: Long, px: Double, py: Double, pz: Double,
         dx: Double, dy: Double, dz: Double, strength: Float, mass: Float, thrust: Double = 0.0, intake: BlockPos? = null,
-        hand: Boolean = false,
+        hand: Boolean = false, target: JetTarget? = null,
     ) {
         require(strength in 0f..1f) { "strength $strength" }
         val map = levels.getOrPut(level) { Array(JET_CHANNELS) { Long2ObjectOpenHashMap() } }[jetChannel(kind, hand)]
@@ -56,11 +57,12 @@ object GasJets {
         }
         val changed = fresh || e.frame != frame || strength != e.strength ||
             moved(px - e.sentPx, py - e.sentPy, pz - e.sentPz) ||
-            dx * e.sentDx + dy * e.sentDy + dz * e.sentDz < TURN_RESEND
+            dx * e.sentDx + dy * e.sentDy + dz * e.sentDz < TURN_RESEND || targetChanged(e, target)
         e.frame = frame; e.px = px; e.py = py; e.pz = pz
         e.dx = dx; e.dy = dy; e.dz = dz
         e.strength = strength
         e.thrust = thrust
+        e.target = target
         e.budgeted = intake != null
         if (intake != null) {
             e.budget += mass
@@ -107,11 +109,18 @@ object GasJets {
         levels.clear()
     }
 
+    private fun targetChanged(e: GasJetEmitter, target: JetTarget?): Boolean {
+        if (target !== e.target) return true
+        if (target == null) return false
+        return moved(target.point.x - e.sentTx, target.point.y - e.sentTy, target.point.z - e.sentTz)
+    }
+
     private fun moved(x: Double, y: Double, z: Double): Boolean = x * x + y * y + z * z > MOVE_RESEND * MOVE_RESEND
 
     private fun send(level: ServerLevel, e: GasJetEmitter, stop: Boolean) {
         e.sentPx = e.px; e.sentPy = e.py; e.sentPz = e.pz
         e.sentDx = e.dx; e.sentDy = e.dy; e.sentDz = e.dz
+        e.target?.let { e.sentTx = it.point.x; e.sentTy = it.point.y; e.sentTz = it.point.z }
         e.lastSent = level.gameTime
         val world = Vector3d(e.px, e.py, e.pz)
         if (e.frame != 0L) level.shipObjectWorld.allShips.getById(e.frame)?.transform?.shipToWorld?.transformPosition(world)
