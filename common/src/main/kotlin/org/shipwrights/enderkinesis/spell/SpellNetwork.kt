@@ -50,6 +50,7 @@ object SpellNetwork {
     val GAS: ResourceLocation = EnderkinesisMod.id("spell/gas")
     val GAS_CELLS: ResourceLocation = EnderkinesisMod.id("spell/gas_cells")
     val GAS_JET: ResourceLocation = EnderkinesisMod.id("spell/gas_jet")
+    val GAS_FREE: ResourceLocation = EnderkinesisMod.id("spell/gas_free")
 
     // Game thread only.
     private var holdingMerges = HashSet<ServerPlayer>()
@@ -144,6 +145,9 @@ object SpellNetwork {
                 buf.writeFloat(target.radius.toFloat())
             }
         }
+
+    /** New, changed and gone free gas parcels of a level ([GasFreeParcels]); the client runs their drift. */
+    fun sendGasFree(players: Collection<ServerPlayer>, write: (FriendlyByteBuf) -> Unit) = sendTo(players, GAS_FREE, write)
 
     private class GasCellBatch {
         val entries: FriendlyByteBuf = FriendlyByteBuf(Unpooled.buffer())

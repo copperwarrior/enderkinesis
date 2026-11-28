@@ -3,6 +3,7 @@ package org.shipwrights.enderkinesis.block
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.sounds.SoundSource
 import net.minecraft.world.item.context.BlockPlaceContext
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Block
@@ -19,6 +20,7 @@ import net.minecraft.world.level.block.state.StateDefinition
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import org.shipwrights.enderkinesis.blockentity.GasVentBlockEntity
 import org.shipwrights.enderkinesis.registry.EKBlockEntities
+import org.shipwrights.enderkinesis.registry.EKSounds
 import org.shipwrights.enderkinesis.spell.GasField
 import org.shipwrights.enderkinesis.spell.GasJets
 import org.shipwrights.enderkinesis.spell.GasKind
@@ -65,11 +67,11 @@ class GasVentBlock(properties: BlockBehaviour.Properties) : DirectionalBlock(pro
 
     override fun <T : BlockEntity> getTicker(level: Level, state: BlockState, type: BlockEntityType<T>): BlockEntityTicker<T>? {
         if (level.isClientSide || type != EKBlockEntities.GAS_VENT.get()) return null
-        return BlockEntityTicker { lvl, pos, st, _ -> pass(lvl as ServerLevel, pos, st) }
+        return BlockEntityTicker { lvl, pos, st, be -> pass(lvl as ServerLevel, pos, st, be as GasVentBlockEntity) }
     }
 
     @OptIn(VsBeta::class)
-    private fun pass(level: ServerLevel, pos: BlockPos, state: BlockState) {
+    private fun pass(level: ServerLevel, pos: BlockPos, state: BlockState, vent: GasVentBlockEntity) {
         val power = state.getValue(BlockStateProperties.POWER)
         if (power <= 0) return
         val front = state.getValue(BlockStateProperties.FACING)
@@ -81,6 +83,7 @@ class GasVentBlock(properties: BlockBehaviour.Properties) : DirectionalBlock(pro
         val strength = power / MAX_POWER * GasField.ventThrottle(level, pos, front)
         if (strength <= 0f) return
         val thrust = minOf(GasField.vent(level, pos, front, strength, jetId(pos)).toDouble(), MAX_THRUST_NEWTONS) * s * s * s
+        if (GasField.ventMass(GasKind.DRAKE_BREATH) > 0f) breathIntake(level, pos, vent)
         // The parcels carry the recoil: the ship of the vent gets it only for the gas that leaves the ship (GasJetSim).
         feedJets(level, pos, front, strength, thrust)
     }
@@ -106,6 +109,15 @@ class GasVentBlock(properties: BlockBehaviour.Properties) : DirectionalBlock(pro
 
     private fun jetId(pos: BlockPos): Long = pos.asLong()
 
+    /** One intake sound when the vent starts to take Drake Breath, not one for each feed of a sack or a drake. */
+    private fun breathIntake(level: ServerLevel, pos: BlockPos, vent: GasVentBlockEntity) {
+        val time = level.gameTime
+        if (time - vent.lastBreathIntake >= INTAKE_QUIET_TICKS) {
+            level.playSound(null, pos, EKSounds.DRAKE_BREATH_VENT_INTAKE.get(), SoundSource.BLOCKS, 1f, 1f)
+        }
+        vent.lastBreathIntake = time
+    }
+
     /**
      * How much of [give] a Hrass Sack can put in the intake now: none while the vent cannot drain, and never more than
      * one feed waits there, so the vent sends all of it.
@@ -126,6 +138,7 @@ class GasVentBlock(properties: BlockBehaviour.Properties) : DirectionalBlock(pro
     private companion object {
         const val MAX_POWER = 15f
         const val JET_START = 0.6
+        const val INTAKE_QUIET_TICKS = 20L
         // Recoil cap of one vent at ship scale 1; it scales with s cubed like the rest of the recoil.
         const val MAX_THRUST_NEWTONS = 200_000.0
     }

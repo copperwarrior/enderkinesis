@@ -3,14 +3,12 @@ package org.shipwrights.enderkinesis.spell
 import dev.architectury.event.events.common.TickEvent
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import net.minecraft.core.BlockPos
-import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.ChunkPos
 import org.joml.Vector3d
 import org.valkyrienskies.mod.common.shipObjectWorld
 import java.util.WeakHashMap
-import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -24,6 +22,7 @@ object GasJets {
 
     fun init() {
         TickEvent.SERVER_LEVEL_POST.register { level -> tick(level) }
+        GasFreeParcels.init()
     }
 
     /**
@@ -107,6 +106,35 @@ object GasJets {
             }
         }
         levels.clear()
+        GasFreeParcels.returnAll()
+    }
+
+    /** Visits every jet and free parcel of [kind] that still holds gas. */
+    fun forEachParcel(level: ServerLevel, kind: GasKind, visitor: ParcelVisitor) {
+        levels.get(level)?.let { maps ->
+            for (hand in 0..1) {
+                val it = maps[jetChannel(kind, hand == 1)].values.iterator()
+                while (it.hasNext()) visitParcels(it.next().parcels, visitor)
+            }
+        }
+        GasFreeParcels.forEachParcel(level, kind, visitor)
+    }
+
+    /** False when [forEachParcel] would visit no parcel. */
+    fun anyParcels(level: ServerLevel, kind: GasKind): Boolean {
+        levels.get(level)?.let { maps ->
+            for (hand in 0..1) {
+                val it = maps[jetChannel(kind, hand == 1)].values.iterator()
+                while (it.hasNext()) if (it.next().parcels.n > 0) return true
+            }
+        }
+        return GasFreeParcels.anyParcels(level, kind)
+    }
+
+    internal fun visitParcels(ps: GasJetParcels, visitor: ParcelVisitor) {
+        for (i in 0 until ps.n) {
+            if (ps.held[i] > 0f) visitor.visit(ps.frame[i], ps.x[i], ps.y[i], ps.z[i], ps.r[i], ps.held[i])
+        }
     }
 
     private fun targetChanged(e: GasJetEmitter, target: JetTarget?): Boolean {
@@ -160,7 +188,20 @@ object GasJets {
 
         override fun shed(level: Level, kind: GasKind, parcels: GasJetParcels, i: Int, mass: Float): Float =
             if (level is ServerLevel) depositInCell(level, kind, parcels, i, mass) else 0f
+
+        override fun release(level: Level, kind: GasKind, parcels: GasJetParcels, i: Int, mass: Float) {
+            require(parcels.frame[i] == 0L) { "release of a ship-frame parcel" }
+            if (level !is ServerLevel) return
+            GasFreeParcels.release(
+                level, kind, parcels.x[i], parcels.y[i], parcels.z[i], parcels.vx[i], parcels.vy[i], parcels.vz[i],
+                mass, GasFree.volume(parcels.r[i]),
+            )
+        }
     }
+
+    /** [spreadOver27] with force, for a free parcel ([GasFree]) back inside the build height. Returns what found no room. */
+    internal fun handOffFree(level: ServerLevel, kind: GasKind, p: GasJetParcels, i: Int, mass: Float): Float =
+        spreadOver27(level, kind, p, i, mass, true)
 
     /** Gives [mass] to the one cell that holds the parcel. Returns what the cell took. */
     private fun depositInCell(level: ServerLevel, kind: GasKind, p: GasJetParcels, i: Int, mass: Float): Float {
@@ -190,23 +231,23 @@ object GasJets {
         ship?.transform?.shipToWorld?.transformDirection(flow)
         val pos = spreadPos
         var left = mass
-        var count = walk(level, cx, cy, cz, 1)
+        var count = walk(level, kind, cx, cy, cz, 1)
         var sum = 0.0
-        for (n in 0 until count) sum += weightAt(p, i, cx, cy, cz, order[n], reach)
+        for (n in 0 until count) sum += weightAt(p, i, cx, cy, cz, faceWalk.order[n], reach)
         if (sum > 1.0e-6) {
             for (n in 0 until count) {
-                val w = weightAt(p, i, cx, cy, cz, order[n], reach)
+                val w = weightAt(p, i, cx, cy, cz, faceWalk.order[n], reach)
                 if (w <= 0.0) continue
-                pos.set(cx + dx(order[n]), cy + dy(order[n]), cz + dz(order[n]))
+                pos.set(cx + dx(faceWalk.order[n]), cy + dy(faceWalk.order[n]), cz + dz(faceWalk.order[n]))
                 left -= GasField.deposit(level, pos, (mass * w / sum).toFloat(), kind, flow.x, flow.y, flow.z)
             }
         }
         if (left > SPILL_DONE) {
             // Nearest cells first, out to SPILL_RADIUS cells over faces.
-            count = walk(level, cx, cy, cz, SPILL_RADIUS)
+            count = walk(level, kind, cx, cy, cz, SPILL_RADIUS)
             for (n in 0 until count) {
                 if (left <= SPILL_DONE) break
-                pos.set(cx + dx(order[n]), cy + dy(order[n]), cz + dz(order[n]))
+                pos.set(cx + dx(faceWalk.order[n]), cy + dy(faceWalk.order[n]), cz + dz(faceWalk.order[n]))
                 left -= GasField.deposit(level, pos, left, kind, flow.x, flow.y, flow.z)
             }
         }
@@ -214,39 +255,19 @@ object GasJets {
         return left
     }
 
-    // Server thread only. A breadth-first walk over the faces of open cells around the parcel cell.
-    private val reached = BooleanArray(SPILL_SIDE * SPILL_SIDE * SPILL_SIDE)
-    private val order = IntArray(SPILL_SIDE * SPILL_SIDE * SPILL_SIDE)
-    private val walkPos = BlockPos.MutableBlockPos()
-    private val FACES: Array<Direction> = Direction.values()
+    // Server thread only.
+    private val faceWalk = FaceWalk(SPILL_RADIUS)
+    // A world cell that a ship block fills is closed too, so the walk cannot cross a hull to its far side.
+    private val walkCells = GasField.HullCells()
 
-    private fun dx(code: Int): Int = code % SPILL_SIDE - SPILL_RADIUS
-    private fun dy(code: Int): Int = (code / SPILL_SIDE) % SPILL_SIDE - SPILL_RADIUS
-    private fun dz(code: Int): Int = code / (SPILL_SIDE * SPILL_SIDE) - SPILL_RADIUS
+    private fun dx(code: Int): Int = faceWalk.dx(code)
+    private fun dy(code: Int): Int = faceWalk.dy(code)
+    private fun dz(code: Int): Int = faceWalk.dz(code)
 
-    /** Fills [order] with the cells within [radius] of the cell (cx, cy, cz) over open faces, nearest first. Returns how many. */
-    private fun walk(level: ServerLevel, cx: Int, cy: Int, cz: Int, radius: Int): Int {
-        java.util.Arrays.fill(reached, false)
-        val start = SPILL_RADIUS + SPILL_SIDE * (SPILL_RADIUS + SPILL_SIDE * SPILL_RADIUS)
-        order[0] = start
-        reached[start] = true
-        var count = 1
-        var next = 0
-        while (next < count) {
-            val code = order[next++]
-            val x = dx(code); val y = dy(code); val z = dz(code)
-            for (face in FACES) {
-                val nx = x + face.stepX; val ny = y + face.stepY; val nz = z + face.stepZ
-                if (abs(nx) > radius || abs(ny) > radius || abs(nz) > radius) continue
-                val n = (nx + SPILL_RADIUS) + SPILL_SIDE * ((ny + SPILL_RADIUS) + SPILL_SIDE * (nz + SPILL_RADIUS))
-                if (reached[n]) continue
-                walkPos.set(cx + nx, cy + ny, cz + nz)
-                if (!level.isLoaded(walkPos) || !GasField.open(level, walkPos)) continue
-                reached[n] = true
-                order[count++] = n
-            }
-        }
-        return count
+    /** Fills [FaceWalk.order] with the cells within [radius] of (cx, cy, cz) over open faces, nearest first. Returns how many. */
+    private fun walk(level: ServerLevel, kind: GasKind, cx: Int, cy: Int, cz: Int, radius: Int): Int {
+        walkCells.use(level, kind)
+        return faceWalk.walk(cx, cy, cz, radius, walkCells)
     }
 
     private fun weightAt(p: GasJetParcels, i: Int, cx: Int, cy: Int, cz: Int, code: Int, reach: Double): Double =
@@ -259,6 +280,11 @@ object GasJets {
 
     private const val BUDGET_TICKS = 4f
     private const val SPILL_RADIUS = 4
-    private const val SPILL_SIDE = 2 * SPILL_RADIUS + 1
     private const val SPILL_DONE = 1.0e-4f
+}
+
+/** A parcel at ([x], [y], [z]) with radius [r] in [frame] (0 is the world, else a ship id), holding [held] gas. */
+fun interface ParcelVisitor {
+    @Suppress("LongParameterList") // A parcel state, unboxed.
+    fun visit(frame: Long, x: Double, y: Double, z: Double, r: Double, held: Float)
 }

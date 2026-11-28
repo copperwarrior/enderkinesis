@@ -1,21 +1,37 @@
 package org.shipwrights.enderkinesis.client
 
+import dev.architectury.registry.registries.RegistrySupplier
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongArrayList
 import net.minecraft.client.Minecraft
 import net.minecraft.client.resources.sounds.AbstractTickableSoundInstance
 import net.minecraft.client.resources.sounds.SoundInstance
+import net.minecraft.sounds.SoundEvent
 import net.minecraft.sounds.SoundSource
 import net.minecraft.world.level.ChunkPos
 import org.shipwrights.enderkinesis.registry.EKSounds
+import org.shipwrights.enderkinesis.spell.GasKind
 
-/** The gas has no field identity, so a field here is a group of touching chunks that hold gas. Each loop sits at its group's gas nearest the listener. */
-object MiasmaSounds {
-    private const val UPDATE_EVERY = 10
-    private const val VOLUME = 0.35f
-    /** A loop that loses its anchor chunk takes over the nearest new group within this distance, so it does not restart. */
-    private const val FOLLOW_RANGE_SQR = 24.0 * 24.0
+object MiasmaSounds : GasCloudSounds(GasKind.MIASMA, EKSounds.SPELL_CORRUPTION_MIASMA_LOOP, SoundSource.PLAYERS, 0.35f)
 
+object DrakeBreathCloudSounds :
+    GasCloudSounds(GasKind.DRAKE_BREATH, EKSounds.DRAKE_BREATH_CLOUD_LOOP, SoundSource.NEUTRAL, 1f)
+
+private const val UPDATE_EVERY = 10
+/** A loop that loses its anchor chunk takes over the nearest new group within this distance, so it does not restart. */
+private const val FOLLOW_RANGE_SQR = 24.0 * 24.0
+
+/**
+ * One loop of [loopSound] for each field of [kind], at [fullVolume] when the field holds the most it held. The gas has
+ * no field identity, so a field here is a group of touching chunks that hold gas. Each loop sits at its group's gas
+ * nearest the listener.
+ */
+abstract class GasCloudSounds(
+    private val kind: GasKind,
+    private val loopSound: RegistrySupplier<SoundEvent>,
+    private val loopSource: SoundSource,
+    private val fullVolume: Float,
+) {
     private class Group {
         var x = 0.0
         var y = 0.0
@@ -49,7 +65,7 @@ object MiasmaSounds {
     private fun group() {
         groups.clear()
         groupOf.clear()
-        val keys = GasFieldClient.chunkKeys().iterator()
+        val keys = GasFieldClient.chunkKeys(kind).iterator()
         while (keys.hasNext()) {
             val start = keys.nextLong()
             if (groupOf.containsKey(start)) continue
@@ -62,7 +78,7 @@ object MiasmaSounds {
             // Bounded: each chunk with gas enters the stack once.
             while (!stack.isEmpty) {
                 val chunk = stack.removeLong(stack.size - 1)
-                GasFieldClient.summary(chunk)?.let { gas ->
+                GasFieldClient.summary(kind, chunk)?.let { gas ->
                     group.amount += gas.amount
                     if (gas.nearestSqr < group.nearestSqr) {
                         group.nearestSqr = gas.nearestSqr
@@ -73,7 +89,7 @@ object MiasmaSounds {
                 val cz = ChunkPos.getZ(chunk)
                 for (dx in -1..1) for (dz in -1..1) {
                     val next = ChunkPos.asLong(cx + dx, cz + dz)
-                    if (groupOf.containsKey(next) || GasFieldClient.summary(next) == null) continue
+                    if (groupOf.containsKey(next) || GasFieldClient.summary(kind, next) == null) continue
                     groupOf.put(next, index)
                     stack.add(next)
                 }
@@ -111,26 +127,27 @@ object MiasmaSounds {
         }
     }
 
-    private class FieldSound(group: Group) : AbstractTickableSoundInstance(EKSounds.SPELL_CORRUPTION_MIASMA_LOOP.get(), SoundSource.PLAYERS, SoundInstance.createUnseededRandom()) {
+    private inner class FieldSound(group: Group) :
+        AbstractTickableSoundInstance(loopSound.get(), loopSource, SoundInstance.createUnseededRandom()) {
         var anchor = group.anchor
         private var peak = group.amount
         private var toX = group.x
         private var toY = group.y
         private var toZ = group.z
-        private var toVolume = VOLUME
+        private var toVolume = fullVolume
 
         init {
             looping = true
             delay = 0
             x = toX; y = toY; z = toZ
-            volume = VOLUME
+            volume = fullVolume
         }
 
         /** Fades with the amount of gas, measured against the most this field held. */
         fun aim(group: Group) {
             peak = maxOf(peak, group.amount)
             toX = group.x; toY = group.y; toZ = group.z
-            toVolume = (VOLUME * group.amount / peak).toFloat()
+            toVolume = (fullVolume * group.amount / peak).toFloat()
         }
 
         fun distanceSqr(group: Group): Double = (group.x - toX) * (group.x - toX) + (group.y - toY) * (group.y - toY) + (group.z - toZ) * (group.z - toZ)

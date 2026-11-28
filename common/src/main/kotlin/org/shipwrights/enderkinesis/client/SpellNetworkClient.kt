@@ -164,6 +164,10 @@ object SpellNetworkClient {
                 ctx.queue { GasJetClient.received(id, kind, hand, stop, frame, px, py, pz, dx, dy, dz, strength, parcelMass, start, seed, target) }
             }
         }
+        NetworkManager.registerReceiver(NetworkManager.Side.S2C, SpellNetwork.GAS_FREE) { buf, ctx ->
+            val batch = GasJetClient.FreeBatch.read(buf)
+            ctx.queue { GasJetClient.receivedFree(batch) }
+        }
         GasFieldClient.init()
         NetworkManager.registerReceiver(NetworkManager.Side.S2C, SpellNetwork.RELEASED) { buf, ctx ->
             val id = buf.readVarInt()

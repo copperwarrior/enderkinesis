@@ -46,7 +46,8 @@ uniform usampler3D JetPages;
 uniform usampler3D JetAtlas;
 uniform usampler2D JetRuns;
 uniform usampler2D JetSamples;
-// 1 for each 4x4x4 brick from FieldOrigin that has now or was gas within 2 blocks, the reach of field().
+// A bit field for each 4x4x4 brick from FieldOrigin. 1: now or was gas within 2 blocks, the reach of field().
+// 2: a solid cell within one brick, which covers the 4-cell reach of the solid tests of a march step.
 uniform sampler3D FieldBricks;
 uniform sampler3D NoiseTex;
 
@@ -99,27 +100,82 @@ float fbmFlow(vec3 w, vec3 offA, vec3 offB, float ticks) {
 
 // True inside a full solid cell. Solid cells hold no gas, so the filter fades the gas toward a wall; this test removes the
 // gas that the filter leaves between the cell centres.
-bool solidAt(vec3 q) {
-    ivec3 c = ivec3(floor(q));
+bool solidCell(ivec3 c) {
     if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(vec3(c), FieldSize))) return false;
     return texelFetch(FieldFlow, c, 0).a > 0.75;
 }
 
-float sampleField(sampler3D tex, vec3 q) {
+bool solidAt(vec3 q) {
+    return solidCell(ivec3(floor(q)));
+}
+
+// True when b, which differs from a by two or three axes (at most one step each), is not reached over open cell faces:
+// the two cells touch only by an edge or a corner of solids. GasCells.faceStepOpen is the same rule on the server.
+bool cornerShut(ivec3 a, ivec3 b) {
+    ivec3 s = b - a;
+    bvec3 n = notEqual(s, ivec3(0));
+    int k = int(n.x) + int(n.y) + int(n.z);
+    if (k < 2 || any(greaterThan(abs(s), ivec3(1)))) return false;
+    if (solidCell(b)) return true;
+    ivec3 ex = ivec3(s.x, 0, 0), ey = ivec3(0, s.y, 0), ez = ivec3(0, 0, s.z);
+    bool ox = n.x && !solidCell(a + ex), oy = n.y && !solidCell(a + ey), oz = n.z && !solidCell(a + ez);
+    if (k == 2) return !(ox || oy || oz);
+    return !((oy || oz) && !solidCell(b - ex) || (ox || oz) && !solidCell(b - ey) || (ox || oy) && !solidCell(b - ez));
+}
+
+// Open texels hold 128 in A and solid ones 255, so the filtered A is above this only with a solid in the filter.
+const float SOLID_IN_FILTER = 0.505;
+
+float sampleField(sampler3D tex, vec3 q, bool solids) {
     // Half a texel inside the used part, so the filter reads no texel from past its edge.
     // The fraction is smoothstepped, so the trilinear ramp has no crease at block lines.
     vec3 t = clamp(q, vec3(0.5), FieldSize - 0.5) - 0.5;
     vec3 i = floor(t), f = fract(t);
-    vec3 uvw = (i + f * f * (3.0 - 2.0 * f) + 0.5) / FieldTexSize;
-    return texture(tex, uvw).r * FIELD_MAX;
+    vec3 sf = f * f * (3.0 - 2.0 * f);
+    vec3 uvw = (i + sf + 0.5) / FieldTexSize;
+    float v = texture(tex, uvw).r;
+    if (!solids || texture(FieldFlow, uvw).a < SOLID_IN_FILTER) return v * FIELD_MAX;
+    // The filter would carry gas from a texel past an edge or a corner of solids: take those texels out.
+    // Texel m of the 2x2x2 filter block is c0 + (bit 0, bit 1, bit 2) of m; h is the one that holds q.
+    ivec3 c0 = ivec3(i);
+    ivec3 ho = clamp(ivec3(floor(q)) - c0, ivec3(0), ivec3(1));
+    int h = ho.x | (ho.y << 1) | (ho.z << 2);
+    bool sb[8];
+    for (int m = 0; m < 8; m++) sb[m] = solidCell(c0 + ivec3(m & 1, (m >> 1) & 1, m >> 2));
+    for (int m = 0; m < 8; m++) {
+        int d = m ^ h;
+        if (d == 0 || d == 1 || d == 2 || d == 4 || sb[m]) continue;
+        bool reached;
+        if (d == 7) {
+            reached = (!sb[h ^ 1] || !sb[h ^ 2]) && !sb[h ^ 3] || (!sb[h ^ 1] || !sb[h ^ 4]) && !sb[h ^ 5] ||
+                (!sb[h ^ 2] || !sb[h ^ 4]) && !sb[h ^ 6];
+        } else {
+            int lo = (d & 1) != 0 ? 1 : 2;
+            reached = !sb[h ^ lo] || !sb[h ^ (d ^ lo)];
+        }
+        if (reached) continue;
+        ivec3 o = ivec3(m & 1, (m >> 1) & 1, m >> 2);
+        vec3 w3 = mix(1.0 - sf, sf, vec3(o));
+        float w = w3.x * w3.y * w3.z;
+        if (w > 0.0) v -= w * texelFetch(tex, c0 + o, 0).r;
+    }
+    return max(v, 0.0) * FIELD_MAX;
 }
 
 // Semi-Lagrangian: the gas of the tick before slides forward along the flow, and the gas now is pulled back, so a
 // block of gas moves between cells instead of popping. The offset is under one block, and solid cells hold no gas.
-float field(vec3 q) {
+// solids false: no solid cell is near q, so every solid test would be false.
+float field(vec3 q, bool solids) {
     vec3 v = clamp(flowAt(q), vec3(-1.0), vec3(1.0));
     if (any(isnan(v))) v = vec3(0.0);
-    return mix(sampleField(FieldWas, q - v * FieldBlend), sampleField(FieldNow, q + v * (1.0 - FieldBlend)), FieldBlend);
+    vec3 pWas = q - v * FieldBlend, pNow = q + v * (1.0 - FieldBlend);
+    // A trace that ends in a solid, or past an edge or a corner of solids, would filter gas from the far side of that solid.
+    if (solids) {
+        ivec3 home = ivec3(floor(q));
+        if (solidAt(pWas) || cornerShut(home, ivec3(floor(pWas)))) pWas = q;
+        if (solidAt(pNow) || cornerShut(home, ivec3(floor(pNow)))) pNow = q;
+    }
+    return mix(sampleField(FieldWas, pWas, solids), sampleField(FieldNow, pNow, solids), FieldBlend);
 }
 
 // A sample, all fixed point (GLSL 150 has no bit casts): x, y in word 0, z and the radius in word 1, the concentration in word 2.
@@ -205,7 +261,16 @@ float jetOpen(vec3 p, vec3 off) {
     if (solidAt(p - off * 0.25)) hi = 0.25;
     else if (solidAt(p - off * 0.5)) { lo = 0.25; hi = 0.5; }
     else if (solidAt(p - off * 0.75)) { lo = 0.5; hi = 0.75; }
-    if (hi < 0.0) return 1.0;
+    if (hi < 0.0) {
+        // A line round an edge or a corner of solids has no solid sample; it fades from the step where it turns.
+        ivec3 c = ivec3(floor(p));
+        for (int k = 1; k <= 4; k++) {
+            ivec3 c1 = ivec3(floor(p - off * (0.25 * float(k))));
+            if (cornerShut(c, c1)) return 1.0 - smoothstep(0.0, JET_WALL_FADE, 0.25 * (float(k) - 0.5) * length(off));
+            c = c1;
+        }
+        return 1.0;
+    }
     for (int k = 0; k < 2; k++) {
         float m = 0.5 * (lo + hi);
         if (solidAt(p - off * m)) hi = m; else lo = m;
@@ -214,9 +279,13 @@ float jetOpen(vec3 p, vec3 off) {
 }
 
 // True when the 4x4x4 brick of q has no gas within reach and its 8-block jet page is empty: no sample in it adds density.
-bool brickEmpty(vec3 q, bool jets) {
+int brickBits(vec3 q) {
     ivec3 b = clamp(ivec3(floor(q * 0.25)), ivec3(0), ivec3(ceil(FieldSize * 0.25)) - 1);
-    if (texelFetch(FieldBricks, b, 0).r > 0.0) return false;
+    return int(texelFetch(FieldBricks, b, 0).r * 255.0 + 0.5);
+}
+
+bool brickEmpty(int bits, vec3 q, bool jets) {
+    if ((bits & 1) != 0) return false;
     ivec3 cell;
     return !jets || jetPage(q, cell) == 0u;
 }
@@ -260,7 +329,8 @@ void main() {
         if (tt >= t1) break;
         vec3 q0 = rd * tt - FieldOrigin;
         // An empty brick jumps to its far side on the same step grid, so the samples after it do not move.
-        if (brickEmpty(q0, jets)) {
+        int bits0 = brickBits(q0);
+        if (brickEmpty(bits0, q0, jets)) {
             vec3 b0 = floor(q0 * 0.25) * 4.0;
             vec3 tb = (mix(b0, b0 + 4.0, greaterThan(rd, vec3(0.0))) + FieldOrigin) * inv;
             float exitT = min(min(tb.x, tb.y), tb.z);
@@ -273,7 +343,7 @@ void main() {
         float dt = dc;
         if (fine < MAX_FINE && tile0.y > 0u) { dt = min(dc, 0.18); fine++; }
         // The wisps reach about one block, so far from gas the noise is not necessary.
-        float f0 = field(q0);
+        float f0 = field(q0, (bits0 & 2) != 0);
         vec3 jOff = vec3(0.0);
         float j0 = tile0.y > 0u ? jetRuns(q0, tile0, jOff) : 0.0;
         if (j0 > 0.002) j0 *= jetOpen(q0, jOff);
@@ -282,7 +352,8 @@ void main() {
         float amp = smoothstep(0.03, 0.3, max(f0, j0));
         vec3 q = rd * (tt + (jitter - 0.5) * amp * dt) - FieldOrigin;
         // Rays go through the clear texels of cutout glass; a point in the glass cell warped into the room behind it.
-        if (solidAt(q)) { tt += dt; continue; }
+        bool solids = (brickBits(q) & 2) != 0;
+        if (solids && solidAt(q)) { tt += dt; continue; }
         vec3 w =(q + FieldCorner) * NOISE_SCALE + drift;
         // The offset grows by the flow-now texture over the tick; the CPU adds the same flow at the next build.
         vec3 uvw = clamp(q, vec3(0.5), FieldSize - 0.5) / FieldTexSize;
@@ -293,9 +364,10 @@ void main() {
         float n1 = fbmFlow(w + 7.3, offA, offB, ticks);
         float n = mix(n0, n1, 0.35);
         // Sample a little off the point, so the gas makes wisps and does not fill whole blocks.
-        // A warp that ends in or cuts through a solid cell falls back to the unwarped point.
+        // A warp that ends in or cuts through a solid cell, or turns round an edge or a corner of solids, falls back to the unwarped point.
         vec3 qw = q + vec3(n0 - 0.5, (n - 0.5) * 0.5, n1 - 0.5) * 1.3;
-        float f = field(solidAt(qw) || solidAt(0.5 * (q + qw)) ? q : qw);
+        bool warpShut = solids && (solidAt(qw) || solidAt(0.5 * (q + qw)) || cornerShut(ivec3(floor(q)), ivec3(floor(qw))));
+        float f = field(warpShut ? q : qw, solids);
         // The parcels add to the grid concentration, and the sum is capped at a full cell, like the grid's own limit.
         float sd = j0;
         f = min(f + sd, FIELD_MAX);

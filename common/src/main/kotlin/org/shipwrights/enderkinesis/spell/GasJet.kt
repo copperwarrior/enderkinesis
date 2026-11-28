@@ -12,7 +12,6 @@ import org.shipwrights.enderkinesis.util.colliderClip
 import org.valkyrienskies.core.api.ships.Ship
 import org.valkyrienskies.mod.common.getShipManagingPos
 import org.valkyrienskies.mod.common.shipObjectWorld
-import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.pow
@@ -143,6 +142,9 @@ interface JetSink {
 
     /** The parcel moves on and gives up to [mass]. Returns what the grid took; the parcel keeps the rest. */
     fun shed(level: Level, kind: GasKind, parcels: GasJetParcels, i: Int, mass: Float): Float
+
+    /** World parcel [i] ends, and [mass] of it drifts on as a free parcel ([GasFree]), which takes all of it. */
+    fun release(level: Level, kind: GasKind, parcels: GasJetParcels, i: Int, mass: Float)
 }
 
 /** Server only: the push of the parcels of a vent jet on ships, bodies and entities. */
@@ -186,7 +188,8 @@ fun jetChannel(kind: GasKind, hand: Boolean): Int = kind.ordinal * 2 + if (hand)
  * One jet source: its place in its frame, its direction and its parcels. [id] is the owner key (a vent BlockPos.asLong,
  * or an entity id when [hand] is true); [id], [kind] and [hand] together name the jet.
  */
-class GasJetEmitter(val id: Long, val kind: GasKind, seed: Long, val hand: Boolean = false) {
+/** [free]: client only, the holder of the free parcels of [kind] ([GasFree]) for the jet render; it never emits or steps. */
+class GasJetEmitter(val id: Long, val kind: GasKind, seed: Long, val hand: Boolean = false, val free: Boolean = false) {
     var frame = 0L
     var px = 0.0; var py = 0.0; var pz = 0.0
     var dx = 1.0; var dy = 0.0; var dz = 0.0
@@ -216,6 +219,7 @@ class GasJetEmitter(val id: Long, val kind: GasKind, seed: Long, val hand: Boole
     internal val a = Vector3d(); internal val b = Vector3d(); internal val c = Vector3d()
     // GasJetSim runs on the server thread and the client thread at once, so its cell scratch lives here.
     internal val stepCell = BlockPos.MutableBlockPos()
+    internal val cells = LevelCells()
     internal val targetWorld = Vector3d()
     internal var targetFound = false
 }
@@ -223,7 +227,6 @@ class GasJetEmitter(val id: Long, val kind: GasKind, seed: Long, val hand: Boole
 /** The step of a jet, the same on both sides; only the server passes a [JetSink]. */
 object GasJetSim {
     private const val TICK_SECONDS = 0.05
-    private val AXIS_ORDERS = arrayOf(intArrayOf(0, 1, 2), intArrayOf(0, 2, 1), intArrayOf(1, 0, 2), intArrayOf(1, 2, 0), intArrayOf(2, 0, 1), intArrayOf(2, 1, 0))
     private const val RETRY_TICKS = 10
     private const val MAX_TRIES = 60
     private const val TICKS_PER_SECOND = 20.0
@@ -374,7 +377,7 @@ object GasJetSim {
         val hit = level.clip(colliderClip(Vec3(from.x, from.y, from.z), Vec3(to.x, to.y, to.z)))
         if (hit.type == HitResult.Type.MISS) {
             // A step between two solids that touch only by an edge or a corner has no open way over cell faces: it ends here.
-            if (!facesOpen(level, from, to, e.stepCell)) return !finish(level, e, ps, i, sink)
+            if (!facesOpen(level, e, i)) return !finish(level, e, ps, i, sink)
             ps.x[i] += ps.vx[i]; ps.y[i] += ps.vy[i]; ps.z[i] += ps.vz[i]
             if (ship != null) leaveHull(ship, ps, i, to, e, push)
             return true
@@ -424,29 +427,16 @@ object GasJetSim {
         ps.settlePrevious(i)
     }
 
-    /**
-     * True when the move from the cell of [a] to the cell of [b] has an order of single-axis steps through open cells. A move
-     * that changes two or three coordinates would otherwise slip through the gap between diagonal solids.
-     */
-    private fun facesOpen(level: Level, a: Vector3d, b: Vector3d, step: BlockPos.MutableBlockPos): Boolean {
-        val fx = Math.floor(a.x).toInt(); val fy = Math.floor(a.y).toInt(); val fz = Math.floor(a.z).toInt()
-        val sx = Math.floor(b.x).toInt() - fx; val sy = Math.floor(b.y).toInt() - fy; val sz = Math.floor(b.z).toInt() - fz
-        val changed = (if (sx != 0) 1 else 0) + (if (sy != 0) 1 else 0) + (if (sz != 0) 1 else 0)
-        if (changed < 2 || abs(sx) > 1 || abs(sy) > 1 || abs(sz) > 1) return true
-        for (order in AXIS_ORDERS) {
-            var x = fx; var y = fy; var z = fz
-            var open = true
-            for (axis in order) {
-                when (axis) {
-                    0 -> if (sx != 0) x += sx else continue
-                    1 -> if (sy != 0) y += sy else continue
-                    else -> if (sz != 0) z += sz else continue
-                }
-                if (!GasField.open(level, step.set(x, y, z))) { open = false; break }
-            }
-            if (open) return true
-        }
-        return false
+    /** [faceStepOpen] for this step of parcel [i], in its own frame: a ship hull is in the shipyard grid, not the world grid. */
+    private fun facesOpen(level: Level, e: GasJetEmitter, i: Int): Boolean {
+        val ps = e.parcels
+        val fx = Math.floor(ps.x[i]).toInt(); val fy = Math.floor(ps.y[i]).toInt(); val fz = Math.floor(ps.z[i]).toInt()
+        e.cells.level = level
+        return faceStepOpen(
+            fx, fy, fz,
+            Math.floor(ps.x[i] + ps.vx[i]).toInt() - fx, Math.floor(ps.y[i] + ps.vy[i]).toInt() - fy, Math.floor(ps.z[i] + ps.vz[i]).toInt() - fz,
+            e.cells,
+        )
     }
 
     /** Pushes the velocity of parcel [i] up by the buoyancy of its gas, more as the parcel slows. Heavy gas sags. */
@@ -464,11 +454,21 @@ object GasJetSim {
     /**
      * Hands the gas of a stopped parcel to the grid. True when the parcel is done. A parcel with gas that found no room
      * waits [RETRY_TICKS] and tries again, as a jet into a full space pushes back. After [MAX_TRIES] tries it spills
-     * farther out; gas never vanishes, so it waits until all of it finds room.
+     * farther out; gas never vanishes, so it waits until all of it finds room. Out of the build height, or in an
+     * unloaded chunk, no cell can take it: the gas drifts on as a free parcel, so the jet keeps its parcel slots.
      */
     private fun finish(level: Level, e: GasJetEmitter, ps: GasJetParcels, i: Int, sink: JetSink?): Boolean {
-        val left = sink?.handOff(level, e.kind, ps, i, ps.held[i], ps.tries[i] >= MAX_TRIES) ?: 0f
-        if (left <= 0f) return true
+        if (sink == null || ps.held[i] <= GasFree.EPSILON) return true
+        if (ps.frame[i] == 0L && GasFree.outside(level, ps.y[i])) {
+            sink.release(level, e.kind, ps, i, ps.held[i])
+            return true
+        }
+        val left = sink.handOff(level, e.kind, ps, i, ps.held[i], ps.tries[i] >= MAX_TRIES)
+        if (left <= GasFree.EPSILON) return true
+        if (ps.frame[i] == 0L && !level.blockLoaded(e.stepCell.set(Math.floor(ps.x[i]), Math.floor(ps.y[i]), Math.floor(ps.z[i])))) {
+            sink.release(level, e.kind, ps, i, left)
+            return true
+        }
         if (ps.tries[i] < MAX_TRIES) ps.tries[i]++
         ps.held[i] = left
         ps.wait[i] = RETRY_TICKS
@@ -481,7 +481,7 @@ object GasJetSim {
         if (drop <= 0.0) return
         val want = minOf((e.parcelMass * drop).toFloat(), ps.held[i])
         if (want <= 0f) return
-        ps.held[i] -= sink.shed(level, e.kind, ps, i, want)
+        ps.held[i] = (ps.held[i] - sink.shed(level, e.kind, ps, i, want)).coerceAtLeast(0f)
     }
 
     /** A parcel past the hull box of its ship moves on in the world, so it no longer turns with the ship. */

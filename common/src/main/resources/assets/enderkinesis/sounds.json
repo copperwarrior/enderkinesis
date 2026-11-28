@@ -12151,6 +12151,70 @@
     ],
     "subtitle": "subtitles.entity.void_drake.carry_breath"
   },
+  "gas.drake_breath.jet_start": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:gas/drake_breath/jet_start",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.gas.drake_breath.jet"
+  },
+  "gas.drake_breath.jet_loop": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:gas/drake_breath/jet_loop",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.gas.drake_breath.jet"
+  },
+  "gas.drake_breath.jet_stop": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:gas/drake_breath/jet_stop",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.gas.drake_breath.jet"
+  },
+  "gas.drake_breath.cloud_loop": {
+    "category": "neutral",
+    "sounds": [
+      {
+        "name": "enderkinesis:gas/drake_breath/cloud_loop",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.gas.drake_breath.cloud"
+  },
+  "gas.drake_breath.vent_intake": {
+    "category": "blocks",
+    "sounds": [
+      {
+        "name": "enderkinesis:gas/drake_breath/vent_intake1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:gas/drake_breath/vent_intake2",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.gas.drake_breath.vent_intake"
+  },
+  "gas.drake_breath.sickness": {
+    "category": "players",
+    "sounds": [
+      {
+        "name": "enderkinesis:gas/drake_breath/sickness",
+        "stream": false
+      }
+    ],
+    "subtitle": "subtitles.gas.drake_breath.sickness"
+  },
   "item.woggak_vine.throw": {
     "category": "player",
     "sounds": [

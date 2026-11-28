@@ -79,6 +79,9 @@ object GasFieldClient {
     private const val BRICK = 4
     private const val BRICK_REACH = 2
     private const val BRICK_FULL: Byte = 1
+    // A brick within one brick (BRICK blocks) of a solid cell: the shader runs its solid tests only there.
+    private const val BRICK_SOLID = 2
+    private const val BRICK_SOLID_CORE = 4
     // Ticks before a noise phase restarts; the other phase hides the restart.
     private const val FLOW_PERIOD_TICKS = 24L
     private const val FLOW_PERIOD = FLOW_PERIOD_TICKS.toFloat()
@@ -169,7 +172,7 @@ object GasFieldClient {
     // The texels phase A wrote and their offsets, so phase B rewrites only those texels.
     private val offsetTexels = IntArrayList()
     private val offsetCells = ArrayList<FloatArray>()
-    // 1 for a brick with gas within reach, packed like nowData at brick size.
+    // Bits: BRICK_FULL gas within reach, BRICK_SOLID solid near; packed like nowData at brick size.
     private val brickData: ByteBuffer by lazy(LazyThreadSafetyMode.NONE) {
         BufferUtils.createByteBuffer((SPAN / BRICK) * (SPAN_Y / BRICK) * (SPAN / BRICK))
     }
@@ -190,7 +193,7 @@ object GasFieldClient {
         }
     }
 
-    /** The tick pass visits every cell, so it also sums each chunk for [MiasmaSounds]. */
+    /** The tick pass visits every cell, so it also sums each chunk for the gas cloud sounds ([GasCloudSounds]). */
     class ChunkGas {
         var amount = 0.0
             private set
@@ -234,12 +237,16 @@ object GasFieldClient {
 
     fun isEmpty(): Boolean = fields.all { it.isEmpty() }
 
-    private val miasma get() = fields[GasKind.MIASMA.ordinal]
+    fun chunkKeys(kind: GasKind): LongSet = fields[kind.ordinal].summaries.keys
 
-    fun chunkKeys(): LongSet = miasma.summaries.keys
+    /** Gas of [kind] as of the last tick. Null when the chunk held none then. Ship chunks are in the shipyard; VS2 plays their sounds at the ship. */
+    fun summary(kind: GasKind, chunk: Long): ChunkGas? = fields[kind.ordinal].summaries.get(chunk)
 
-    /** Miasma as of the last tick. Null when the chunk held none then. Ship chunks are in the shipyard; VS2 plays their sounds at the ship. */
-    fun summary(chunk: Long): ChunkGas? = miasma.summaries.get(chunk)
+    /** Cells by chunk; ship gas is in shipyard chunks. Client thread only, read only. */
+    fun cells(kind: GasKind): Long2ObjectOpenHashMap<Int2FloatOpenHashMap> = fields[kind.ordinal].chunks
+
+    /** Goes up with each change to the cells of [kind]. */
+    fun changes(kind: GasKind): Int = fields[kind.ordinal].changes
 
     fun received(kind: GasKind, chunk: Long, cells: Int2FloatOpenHashMap, flows: Int2IntOpenHashMap) =
         fields[kind.ordinal].received(chunk, cells, flows)
@@ -443,6 +450,27 @@ object GasFieldClient {
         }
     }
 
+    /** Sets [BRICK_SOLID] on the bricks next to each brick that holds a solid texel; runs after the gas marks. */
+    @Suppress("LongParameterList") // Raw box bounds.
+    private fun markSolidBricks(texels: IntArrayList, w: Int, h: Int, bw: Int, bh: Int, bd: Int) {
+        for (n in 0 until texels.size) {
+            val t = texels.getInt(n)
+            val sx = (t % w) / BRICK; val sy = (t / w % h) / BRICK; val sz = t / (w * h) / BRICK
+            val core = sx + bw * (sy + bh * sz)
+            val bits = brickData.get(core).toInt()
+            if ((bits and BRICK_SOLID_CORE) != 0) continue
+            brickData.put(core, (bits or BRICK_SOLID_CORE).toByte())
+            for (bz in maxOf(0, sz - 1)..minOf(bd - 1, sz + 1)) {
+                for (by in maxOf(0, sy - 1)..minOf(bh - 1, sy + 1)) {
+                    for (bx in maxOf(0, sx - 1)..minOf(bw - 1, sx + 1)) {
+                        val b = bx + bw * (by + bh * bz)
+                        brickData.put(b, (brickData.get(b).toInt() or BRICK_SOLID).toByte())
+                    }
+                }
+            }
+        }
+    }
+
     private fun allocateDensityTexture(): Int = GlStateManager._genTexture().also {
         GL11.glBindTexture(GL12.GL_TEXTURE_3D, it)
         GL11.glTexParameteri(GL12.GL_TEXTURE_3D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR)
@@ -496,6 +524,8 @@ object GasFieldClient {
         // The frames (0: the world, else a ship id) whose cells or flows changed since the last refresh, so only they rebuild.
         private val dirtyFrames = LongOpenHashSet()
         private var allDirty = false
+        var changes = 0
+            private set
 
         inner class GasVolume {
             // Keyed by packed block position. The next build blends from it.
@@ -617,6 +647,7 @@ object GasFieldClient {
         }
 
         private fun markDirty(chunk: Long) {
+            changes++
             val level = Minecraft.getInstance().level
             if (level == null) { allDirty = true; return }
             val ship = level.getShipManagingPos(ChunkPos.getX(chunk), ChunkPos.getZ(chunk))
@@ -665,6 +696,7 @@ object GasFieldClient {
 
         fun reset() {
             if (chunks.isEmpty() && world.box == null && ships.isEmpty()) return
+            changes++
             chunks.clear()
             flows.clear()
             summaries.clear()
@@ -1175,6 +1207,7 @@ object GasFieldClient {
                 v.maskValid = clipToSolids(now, was, lx, ly, lz, w, h, d, v.solidTexels)
                 v.maskEpoch = solidEpoch
             }
+            markSolidBricks(v.solidTexels, w, h, bw, bh, bd)
             cpuMask.end()
             cpuUpload.begin()
             if (v.nowTex < 0) v.nowTex = allocateDensityTexture()

@@ -92,6 +92,7 @@ class YgannBarnacleBlockEntity(pos: BlockPos, state: BlockState) :
     @Transient private val serverOldReveals = DoubleArray(YgannBarnacleGeometry.MAX_TENTACLES)
     @Transient private var lastCutTime: Long = NO_TIME
     @Transient private val serverBounds = DoubleArray(6)
+    @Transient private val gasBreak = org.shipwrights.enderkinesis.barnacle.YgannBarnacleGasBreak()
     // Physics thread only; the force and position vectors stay fresh, since VS2 keeps those references.
     @Transient private val physR = Vector3d()
     /** The body stage at the last tick, or -1 before the first tick after a load. */
@@ -128,6 +129,7 @@ class YgannBarnacleBlockEntity(pos: BlockPos, state: BlockState) :
         val server = level as? net.minecraft.server.level.ServerLevel ?: return
         playSwell(server, pos)
         if (cachedGrowthFactor >= 1.0) YgannBarnacleSpreader.tickMature(server, pos)
+        gasBreak.tick(server, this, pos)
         if (level.gameTime % DAMAGE_INTERVAL_TICKS != 0L) return
         val growth = growthPx(server.gameTime, 0f)
         if (growth <= MIN_REVEAL_PX) return

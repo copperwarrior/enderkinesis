@@ -242,6 +242,8 @@ object SpellSoundsClient {
         for (loop in loops.values) loop.sound?.end()
         loops.clear()
         MiasmaSounds.reset()
+        DrakeBreathCloudSounds.reset()
+        DrakeBreathJetSounds.reset()
     }
 
     fun tick(level: ClientLevel) {
@@ -251,6 +253,8 @@ object SpellSoundsClient {
         tickHolds(level)
         tickLoops(level)
         MiasmaSounds.tick()
+        DrakeBreathCloudSounds.tick()
+        DrakeBreathJetSounds.tick(level)
     }
 
     fun playAt(level: ClientLevel, at: Vec3, sound: RegistrySupplier<SoundEvent>, volume: Float = 1f, pitch: Float = 1f) =

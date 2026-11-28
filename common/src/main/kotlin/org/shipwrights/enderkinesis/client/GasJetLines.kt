@@ -64,6 +64,11 @@ object GasJetLines {
     private const val SKIP = 0.05
     private const val FADE_LENGTH = 1.0
     private const val CONTROLS = GasJetTuning.PARCEL_CAP + 2
+    /**
+     * Drawn peak over the mean density of a free parcel: the (1 - rho^2)^2 ball profile has mean 8/35, and the jet
+     * draws FLUX_FACTOR / 3 of its full profile, so a free parcel matches a jet and a cell of the same density.
+     */
+    private const val FREE_FLUX_FACTOR = FLUX_FACTOR / 3.0 * 35.0 / 8.0
     private const val POLY = (CONTROLS - 1) * SUB + 1
 
     /** A line: [first] is its first sample in the flat arrays, [n] its count. Positions are from the integer origin. */
@@ -160,6 +165,10 @@ object GasJetLines {
     }
 
     private fun buildEmitter(level: ClientLevel, cam: Vec3, e: GasJetEmitter) {
+        if (e.free) {
+            buildFree(level, cam, e)
+            return
+        }
         val ps = e.parcels
         val n = ps.n
         controls = 0
@@ -190,6 +199,23 @@ object GasJetLines {
             addControl(x, y, z, ps.frame[i], ps.s[i], fadeOut(level, ps, i), if (ps.age[i] <= 1) frameTime else 1.0)
         }
         finishRun(level, cam, e, true)
+    }
+
+    /** Each free parcel is its own stub, with its own radius and density; it has no jet path to follow. */
+    private fun buildFree(level: ClientLevel, cam: Vec3, e: GasJetEmitter) {
+        val ps = e.parcels
+        for (i in 0 until ps.n) {
+            controls = 0
+            val x = ps.ox[i] + (ps.x[i] - ps.ox[i]) * frameTime
+            val y = ps.oy[i] + (ps.y[i] - ps.oy[i]) * frameTime
+            val z = ps.oz[i] + (ps.z[i] - ps.oz[i]) * frameTime
+            val rr = min(ps.oldR[i] + (ps.r[i] - ps.oldR[i]) * frameTime, GasJetTuning.RADIUS_CAP)
+            freeR = rr
+            freeConc = min(1.0, FREE_FLUX_FACTOR * ps.held[i] / (4.0 / 3.0 * PI * rr * rr * rr))
+            addControl(x, y, z, 0L, 0.0, 1.0, if (ps.age[i] <= 1) frameTime else 1.0)
+            finishRun(level, cam, e, false)
+        }
+        freeR = 0.0
     }
 
     /** 1 - frameTime for a parcel that GasJetSim ends at the next tick (age or speed), else 1. A hit or hand-off end is not known ahead. */
@@ -258,9 +284,11 @@ object GasJetLines {
             z[g] = (pz[seg] + (pz[seg + 1] - pz[seg]) * u - line.oz).toFloat()
             val sCurve = max(0.0, runS0 + at)
             val rawR = GasJetTuning.radius(sCurve)
-            val rr = min(rawR, GasJetTuning.RADIUS_CAP)
-            val v = GasJetTuning.speed(rawR, sCurve) * GasJetTuning.emitterSpeed(e.strength, e.parcelMass)
-            val conc = min(1.0, FLUX_FACTOR * mdot * GasJetTuning.remaining(sCurve) / (v * PI * rr * rr)) * fade
+            val rr = if (freeR > 0.0) freeR else min(rawR, GasJetTuning.RADIUS_CAP)
+            val conc = fade * if (freeR > 0.0) freeConc else {
+                val v = GasJetTuning.speed(rawR, sCurve) * GasJetTuning.emitterSpeed(e.strength, e.parcelMass)
+                min(1.0, FLUX_FACTOR * mdot * GasJetTuning.remaining(sCurve) / (v * PI * rr * rr))
+            }
             r[g] = rr.toFloat(); c[g] = conc.toFloat(); s[g] = sCurve.toFloat()
             i++
             // A capsule needs two samples, also for a stub of length 0.
@@ -321,8 +349,10 @@ object GasJetLines {
             sz[g] = (pz[seg] + (pz[seg + 1] - pz[seg]) * u - line.oz).toFloat()
             val sCurve = max(0.0, runS0 + at)
             val rawR = GasJetTuning.radius(sCurve)
-            val rr = min(rawR, GasJetTuning.RADIUS_CAP)
-            val conc = min(1.0, FLUX_FACTOR * mdot * GasJetTuning.remaining(sCurve) / (GasJetTuning.speed(rawR, sCurve) * GasJetTuning.emitterSpeed(e.strength, e.parcelMass) * PI * rr * rr)) * fade
+            val rr = if (freeR > 0.0) freeR else min(rawR, GasJetTuning.RADIUS_CAP)
+            val conc = fade * if (freeR > 0.0) freeConc else {
+                min(1.0, FLUX_FACTOR * mdot * GasJetTuning.remaining(sCurve) / (GasJetTuning.speed(rawR, sCurve) * GasJetTuning.emitterSpeed(e.strength, e.parcelMass) * PI * rr * rr))
+            }
             // The mean of the profile over a block cell: the tube fills only part of it.
             sr[g] = rr.toFloat(); sc[g] = (conc * min(1.0, PI * rr * rr / 3.0)).toFloat()
             i++
@@ -379,6 +409,9 @@ object GasJetLines {
 
     private var polyCount = 0
     private var emittersLeft = 0
+    // Above 0 while a free parcel run is built: its radius and density replace the jet curves.
+    private var freeR = 0.0
+    private var freeConc = 0.0
     private const val VENT_BACK = 0.6
     private var cullView: VolumeView? = null
 

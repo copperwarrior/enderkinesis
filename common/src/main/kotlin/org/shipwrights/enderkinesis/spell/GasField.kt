@@ -22,6 +22,7 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.sounds.SoundSource
 import net.minecraft.util.Mth
 import net.minecraft.world.effect.MobEffectInstance
 import net.minecraft.world.entity.LivingEntity
@@ -54,6 +55,7 @@ import org.valkyrienskies.mod.common.isBlockInShipyard
 import org.valkyrienskies.mod.common.toWorldCoordinates
 import org.valkyrienskies.mod.common.transformAabbToWorld
 import org.shipwrights.enderkinesis.registry.EKEffects
+import org.shipwrights.enderkinesis.registry.EKSounds
 import org.shipwrights.enderkinesis.physics.GasLift
 import org.shipwrights.enderkinesis.physics.LatticeHullVolume
 
@@ -92,7 +94,7 @@ object GasField {
     private const val ACCEL_DEADBAND_SQ = 0.25
     // Share of the gap to the gas centre that the lift centre moves each tick: a 2 s time constant (1 - e^(-1/40)).
     private const val LIFT_CENTRE_EASE = 0.025
-    private const val SPREAD_MIN = 0.0005f
+    internal const val SPREAD_MIN = 0.0005f
     private const val DUST = 1.0e-6f
     private const val ROOF_SCAN = 64
     private const val CACHED_OPEN: Byte = 1
@@ -368,7 +370,8 @@ object GasField {
         gas.shipsByChunk.get(key)?.let { return it }
         val x = (pos.x shr 4) * 16.0
         val z = (pos.z shr 4) * 16.0
-        val box = AABB(x - 1.0, level.minBuildHeight.toDouble(), z - 1.0, x + 17.0, level.maxBuildHeight.toDouble(), z + 17.0)
+        // Ships fly above and below the world too, and gas placed there goes into their shipyard cells.
+        val box = AABB(x - 1.0, -SHIP_SEARCH_Y, z - 1.0, x + 17.0, SHIP_SEARCH_Y, z + 17.0)
         return level.getShipsIntersecting(box).toList().also { gas.shipsByChunk.put(key, it) }
     }
 
@@ -407,6 +410,27 @@ object GasField {
     private fun pointVelocity(v: Vector3dc, w: Vector3dc, c: Vector3dc, px: Double, py: Double, pz: Double, out: Vector3d) {
         val rx = px - c.x(); val ry = py - c.y(); val rz = pz - c.z()
         out.set(v.x() + w.y() * rz - w.z() * ry, v.y() + w.z() * rx - w.x() * rz, v.z() + w.x() * ry - w.y() * rx)
+    }
+
+    /**
+     * A loaded [open] cell that no ship block or body fills; a cell is a world or shipyard cell. Call [use] before a run of
+     * tests, so the run looks up the level gas one time. One instance for each thread.
+     */
+    class HullCells : CellTest {
+        private var level: ServerLevel? = null
+        private var gas: LevelGas? = null
+        private val pos = BlockPos.MutableBlockPos()
+
+        fun use(level: ServerLevel, kind: GasKind) {
+            this.level = level
+            gas = gasOf(level, kind)
+        }
+
+        override fun open(x: Int, y: Int, z: Int): Boolean {
+            val level = checkNotNull(level)
+            pos.set(x, y, z)
+            return level.isLoaded(pos) && openAt(level, checkNotNull(gas), pos)
+        }
     }
 
     /** A world cell is also closed where a ship block or a body fills it. */
@@ -492,8 +516,13 @@ object GasField {
             }
             for (n in 0 until indices.size) {
                 val src = posOf(level, key, indices.getInt(n), gas.at)
-                // A closed world cell keeps the gas here until it can leave.
-                moveAll(level, gas, src, airCellFor(level, gas, src, gas.near))
+                val air = airCellFor(level, gas, src, gas.near)
+                if (!level.isBlockInShipyard(air) && level.isOutsideBuildHeight(air)) {
+                    releaseFree(level, gas, ship, src, amountAt(gas, level, src), 1.0)
+                } else {
+                    // A closed world cell keeps the gas here until it can leave.
+                    moveAll(level, gas, src, air)
+                }
             }
         }
     }
@@ -525,10 +554,26 @@ object GasField {
     fun add(level: ServerLevel, pos: BlockPos, amount: Float, kind: GasKind = GasKind.MIASMA) =
         addTo(level, gasOf(level, kind), pos, amount)
 
-    /** Returns the gas that the cell took. */
+    /** Returns the gas that the cell took. Out of the build height, off a ship, free parcels take all of it. */
     private fun addTo(level: ServerLevel, gas: LevelGas, pos: BlockPos, amount: Float): Float {
-        if (amount <= 0f || !level.isLoaded(pos)) return 0f
-        return addToCell(level, gas, cellFor(level, gas, pos, gas.cell), amount)
+        if (amount <= 0f) return 0f
+        val cell = cellFor(level, gas, pos, gas.cell)
+        if (releasedOutside(level, gas, cell, amount)) return amount
+        return addToCell(level, gas, cell, amount)
+    }
+
+    /** True when [cell] is a world cell out of the build height, where no cell exists: [amount] then goes to [GasFreeParcels]. */
+    private fun releasedOutside(level: ServerLevel, gas: LevelGas, cell: BlockPos, amount: Float): Boolean {
+        if (level.isBlockInShipyard(cell) || !level.isOutsideBuildHeight(cell)) return false
+        GasFreeParcels.release(level, gas.kind, cell.x + 0.5, cell.y + 0.5, cell.z + 0.5, 0.0, 0.0, 0.0, amount, 1.0)
+        return true
+    }
+
+    /** A cell that can take gas at world or shipyard [pos]: a loaded open cell, or open air out of the build height. */
+    private fun takesGas(level: ServerLevel, gas: LevelGas, pos: BlockPos): Boolean {
+        val cell = cellFor(level, gas, pos, gas.cell)
+        if (!level.isBlockInShipyard(cell) && level.isOutsideBuildHeight(cell)) return true
+        return level.isLoaded(cell) && openAt(level, gas, cell)
     }
 
     /** Like [addTo], but [cell] is already the cell that holds the gas. */
@@ -555,7 +600,7 @@ object GasField {
         val gas = gasOf(level, kind)
         val origin = level.toWorldCoordinates(from)
         val start = BlockPos.containing(origin)
-        if (!level.isLoaded(start) || !openAt(level, gas, cellFor(level, gas, start, gas.cell))) return
+        if (!takesGas(level, gas, start)) return
         val seen = HashSet<BlockPos>()
         val queue = ArrayDeque<BlockPos>()
         seen += start
@@ -581,7 +626,7 @@ object GasField {
                 if (next in seen || !inCone(next, origin, direction, length, halfAngle)) continue
                 val pos = next.immutable()
                 seen += pos
-                if (level.isLoaded(pos) && openAt(level, gas, cellFor(level, gas, pos, gas.cell))) queue += pos
+                if (takesGas(level, gas, pos)) queue += pos
             }
         }
     }
@@ -736,9 +781,12 @@ object GasField {
      * [pos] is a world or shipyard cell, as the vent drain reads it. Returns what found no room; the caller keeps it.
      */
     fun forceDeposit(level: ServerLevel, pos: BlockPos, amount: Float, kind: GasKind): Float {
-        if (amount <= 0f || !level.isLoaded(pos)) return amount.coerceAtLeast(0f)
+        if (amount <= 0f) return amount.coerceAtLeast(0f)
         val gas = gasOf(level, kind)
-        return spill(level, gas, airCellFor(level, gas, pos, gas.cell), amount)
+        val cell = airCellFor(level, gas, pos, gas.cell)
+        if (releasedOutside(level, gas, cell, amount)) return 0f
+        if (!level.isLoaded(cell)) return amount
+        return spill(level, gas, cell, amount)
     }
 
     /** A bounded walk over open faces from [start], nearest first; [start] itself takes gas only when it is open. */
@@ -929,6 +977,26 @@ object GasField {
     /** For a world [pos], the larger of the world cell and the ship cell at that point. */
     fun amount(level: ServerLevel, pos: BlockPos, kind: GasKind = GasKind.MIASMA): Float =
         gasIn(level, kind)?.let { amountNear(level, it, pos) } ?: 0f
+
+    /** The gas in the one cell [pos], a world or shipyard cell. */
+    fun cellAmount(level: ServerLevel, pos: BlockPos, kind: GasKind): Float =
+        gasIn(level, kind)?.let { amountAt(it, level, pos) } ?: 0f
+
+    /** False when [kind] has no gas in [level], so [anyIn], [amount] and [cellAmount] find none there. */
+    fun anyGas(level: ServerLevel, kind: GasKind): Boolean = gasIn(level, kind)?.chunks?.isEmpty() == false
+
+    /** True when [kind] has gas in a chunk under the block columns [minX]..[maxX], [minZ]..[maxZ]. */
+    fun anyIn(level: ServerLevel, kind: GasKind, minX: Int, minZ: Int, maxX: Int, maxZ: Int): Boolean {
+        require(maxX - minX in 0..ANY_IN_MAX_SPAN && maxZ - minZ in 0..ANY_IN_MAX_SPAN) { "span too large" }
+        val gas = gasIn(level, kind) ?: return false
+        for (cx in (minX shr 4)..(maxX shr 4)) for (cz in (minZ shr 4)..(maxZ shr 4)) {
+            if (gas.chunks.get(ChunkPos.asLong(cx, cz))?.isEmpty() == false) return true
+        }
+        return false
+    }
+
+    private const val ANY_IN_MAX_SPAN = 256
+    private const val SHIP_SEARCH_Y = 1.0e6
 
     private fun amountNear(level: ServerLevel, gas: LevelGas, pos: BlockPos): Float =
         maxOf(amountAt(gas, level, pos), amountAt(gas, level, cellFor(level, gas, pos, gas.cell)))
@@ -1444,7 +1512,32 @@ object GasField {
         if (!volume.isVented(cell.x, cell.y, cell.z)) return
         ship.transform.shipToWorld.transformPosition(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5, gas.shipPoint)
         val world = gas.near.set(gas.shipPoint.x, gas.shipPoint.y, gas.shipPoint.z)
-        if (level.isLoaded(world) && openAt(level, gas, world)) mixPair(level, gas, cell, world)
+        if (level.isLoaded(world) && openAt(level, gas, world)) {
+            mixPair(level, gas, cell, world)
+        } else if (level.isOutsideBuildHeight(world)) {
+            // What mixPair gives an empty world cell: half of SPREAD_SHARE of the cell.
+            val share = SPREAD_SHARE / 2f
+            releaseFree(level, gas, ship, cell, amountAt(gas, level, cell) * share, share.toDouble())
+        }
+    }
+
+    /**
+     * Moves [amount] of ship cell [cell] out of the build height, where no world cell exists, to a free parcel at its
+     * world point with the hull velocity there. [volume] is the share of the cell it takes.
+     */
+    @Suppress("LongParameterList") // The gas, its ship, the cell and the release.
+    private fun releaseFree(level: ServerLevel, gas: LevelGas, ship: Ship, cell: BlockPos, amount: Float, volume: Double) {
+        val here = amountAt(gas, level, cell)
+        val moved = minOf(here, amount)
+        if (moved <= 0f) return
+        set(gas, level, cell, here - moved)
+        val p = ship.transform.shipToWorld.transformPosition(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5, gas.shipPoint)
+        val v = gas.hullVelocity
+        pointVelocity(ship.velocity, ship.angularVelocity, ship.transform.positionInWorld, p.x, p.y, p.z, v)
+        GasFreeParcels.release(
+            level, gas.kind, p.x, p.y, p.z, v.x / TICKS_PER_SECOND, v.y / TICKS_PER_SECOND, v.z / TICKS_PER_SECOND,
+            moved, volume,
+        )
     }
 
     private fun exchangeWorldCell(level: ServerLevel, gas: LevelGas, world: BlockPos) {
@@ -1799,7 +1892,9 @@ object GasField {
         val ship = level.getShipManagingPos(pos) ?: return false
         ship.transform.shipToWorld.transformPosition(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5, skyPoint)
         roofCell.set(skyPoint.x, skyPoint.y, skyPoint.z)
-        if (!level.isLoaded(roofCell) || !openToSky(level, gas, roofCell.x, roofCell.y, roofCell.z)) return false
+        // Above the build height no world block can roof the ship.
+        val aboveWorld = roofCell.y >= level.maxBuildHeight
+        if (!aboveWorld && (!level.isLoaded(roofCell) || !openToSky(level, gas, roofCell.x, roofCell.y, roofCell.z))) return false
         val box = ship.shipAABB ?: return true
         val top = minOf(pos.y + ROOF_SCAN, box.maxY())
         if (gas.caching) {
@@ -1914,7 +2009,11 @@ object GasField {
         val ticks = gas.exposure.get(living.id) + Mth.floor(EXPOSE_EVERY * (1f + EXCESS_WEIGHT * maxOf(a - 1f, 0f)))
         gas.exposure.put(living.id, ticks)
         if (ticks > gas.kind.sickensAfterTicks && living.isAffectedByPotions) {
-            living.addEffect(MobEffectInstance(EKEffects.DRAKE_SICKNESS.get(), SICKNESS_TICKS, 0))
+            val starts = !living.hasEffect(EKEffects.DRAKE_SICKNESS.get())
+            val added = living.addEffect(MobEffectInstance(EKEffects.DRAKE_SICKNESS.get(), SICKNESS_TICKS, 0))
+            if (added && starts && living is ServerPlayer) {
+                living.playNotifySound(EKSounds.DRAKE_BREATH_SICKNESS.get(), SoundSource.PLAYERS, 1f, 1f)
+            }
         }
     }
 }
