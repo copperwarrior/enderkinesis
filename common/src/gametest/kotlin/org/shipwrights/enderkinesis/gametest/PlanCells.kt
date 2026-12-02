@@ -9,6 +9,7 @@ import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.level.block.Blocks
 import org.shipwrights.enderkinesis.construction.BuildLog
+import org.shipwrights.enderkinesis.construction.FinishedPlan
 import org.shipwrights.enderkinesis.construction.PlanAnchor
 import org.shipwrights.enderkinesis.construction.PlanCost
 import org.shipwrights.enderkinesis.construction.PlanRef
@@ -52,7 +53,7 @@ internal fun importPlan(server: MinecraftServer, owner: ServerPlayer, id: Resour
     }
 }
 
-/** What a plan costs by [planCost], in plan order, and the cells that no build can place. */
+/** What a plan costs by [planCost], in plan order, and the cells the job never builds ([PlanCost.Refused]). */
 internal class PlanMaterials(val items: Map<Item, Int>, val refused: List<String>) {
     fun stacks(): List<ItemStack> = items.flatMap { (item, count) ->
         val max = item.maxStackSize
@@ -101,16 +102,42 @@ internal fun checkPlanCells(level: ServerLevel, sections: PlanSections, anchor: 
     val perSection = TreeMap<Int, Int>()
     val samples = ArrayList<String>()
     var wrong = 0
-    val air = Blocks.AIR.defaultBlockState()
+    val finished = FinishedPlan(level, sections, anchor)
     for (y in 0 until size.y) for (z in 0 until size.z) for (x in 0 until size.x) {
-        if (sections.isKeep(x, y, z)) continue
-        val want = sections.stateAt(x, y, z) ?: air
-        val pos = anchor.cellWorldPos(BlockPos(x, y, z))
-        val have = level.getBlockState(pos)
-        if (planMatches(want, have)) continue
+        val pos = wrongCell(level, finished, sections, anchor, x, y, z) ?: continue
         wrong++
         perSection.merge(sections.grid.index(x shr 4, y shr 4, z shr 4), 1, Integer::sum)
-        if (samples.size < MAX_SAMPLES) samples.add("${pos.toShortString()} wants $want, has $have")
+        if (samples.size < MAX_SAMPLES) {
+            samples.add("${pos.toShortString()} wants ${sections.stateAt(x, y, z) ?: AIR}, has ${level.getBlockState(pos)}")
+        }
     }
     return CellCheck(wrong, perSection, samples)
+}
+
+/** True when every plan cell passes [checkPlanCells]' rule; stops at the first cell that does not. */
+internal fun planBuilt(level: ServerLevel, sections: PlanSections, anchor: PlanAnchor): Boolean {
+    val size = sections.size
+    val finished = FinishedPlan(level, sections, anchor)
+    for (y in 0 until size.y) for (z in 0 until size.z) for (x in 0 until size.x) {
+        if (wrongCell(level, finished, sections, anchor, x, y, z) != null) return false
+    }
+    return true
+}
+
+private val AIR = Blocks.AIR.defaultBlockState()
+
+/**
+ * The world pos of plan cell (x, y, z) when its block fails the job's own [planMatches] rule, else null. A cell the
+ * job never builds ([PlanCost.Refused]) or skips as impossible ([FinishedPlan.cannotStand]) is never wrong.
+ */
+@Suppress("LongParameterList") // A plan cell is three coordinates in one plan and placement.
+private fun wrongCell(
+    level: ServerLevel, finished: FinishedPlan, sections: PlanSections, anchor: PlanAnchor, x: Int, y: Int, z: Int,
+): BlockPos? {
+    if (sections.isKeep(x, y, z)) return null
+    val wanted = sections.stateAt(x, y, z) ?: AIR
+    if (wanted.planCost() is PlanCost.Refused) return null
+    val pos = anchor.cellWorldPos(BlockPos(x, y, z))
+    if (planMatches(wanted, level.getBlockState(pos))) return null
+    return if (finished.cannotStand(x, y, z)) null else pos
 }

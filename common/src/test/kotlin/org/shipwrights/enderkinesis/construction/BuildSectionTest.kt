@@ -135,6 +135,16 @@ class BuildSectionTest {
     }
 
     @Test
+    fun `a cell that only a stall blocked is still due until a real block`() {
+        val s = section(0 to Blocks.STONE.defaultBlockState())
+        s.setStatus(0, CellStatus.DEFERRED)
+        s.endPass(s.pass(BuildPattern.SCAN))
+        s.hardBlocked(0) shouldBe false
+        s.setStatus(0, CellStatus.BLOCKED)
+        s.hardBlocked(0) shouldBe true
+    }
+
+    @Test
     fun `a pass with a place in it is not stalled`() {
         val s = section(0 to Blocks.STONE.defaultBlockState(), 1 to Blocks.STONE.defaultBlockState())
         val p = s.pass(BuildPattern.SCAN)

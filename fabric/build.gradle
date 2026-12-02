@@ -19,17 +19,25 @@ def devOnlyMods = [
         // Dev-only: test Enderkinesis' DH compat (compat/distanthorizons) in the dev client.
         "distanthorizons"  : "3.3.3-1.20.1",
 ]
+// -PekGametestSpark=false: the GameTest run records no spark profile. On by default; spark never reaches the client run or the jar.
+def gametestSpark = project.findProperty("ekGametestSpark") != "false"
 
 sourceSets {
     // Only the GameTest mod's fabric.mod.json and template; the test classes are common's gametest source set.
     gametest {
-        runtimeClasspath += main.runtimeClasspath.filter { jar -> !devOnlyMods.any { name, version -> jar.name == "${name}-${version}.jar" } } +
+        // Clockwork and Create stay out of the GameTest run, so the build loop runs without them.
+        runtimeClasspath += main.runtimeClasspath.filter { jar ->
+            !devOnlyMods.any { name, version -> jar.name == "${name}-${version}.jar" } &&
+                !jar.name.contains("clockwork") && !jar.name.startsWith("create-fabric-")
+        } +
                 project(":common").sourceSets.gametest.output
     }
 }
 
 loom {
     accessWidenerPath = project(":common").loom.accessWidenerPath
+    // Gives modGametestRuntimeOnly, so a mod jar is remapped for the GameTest run alone.
+    createRemapConfigurations(sourceSets.gametest)
     runs {
         client {
             // Fixed offline user keeps the player UUID stable across dev runs.
@@ -41,6 +49,9 @@ loom {
             name "GameTest"
             vmArg "-Dfabric-api.gametest"
             vmArg "-Dfabric-api.gametest.report-file=${project.layout.buildDirectory.file('gametest/junit.xml').get().asFile}"
+            // -PekPlan=sselith_globe (or a full id) and -PekOffset=x,y,z pick the plan; empty means the default.
+            vmArg "-Dek.gametest.plan=${project.findProperty('ekPlan') ?: ''}"
+            vmArg "-Dek.gametest.offset=${project.findProperty('ekOffset') ?: ''}"
             runDir "build/gametest"
             source sourceSets.gametest
         }
@@ -57,7 +68,7 @@ tasks.matching { it.name == "runGametest" }.configureEach {
     }
     doLast {
         def xml = report.get().asFile
-        if (!xml.exists() || !xml.text.contains("constriliarshipbuildgametest.buildsroamingendship")) {
+        if (!xml.exists() || !xml.text.contains("constriliarshipbuildgametest.buildsplan")) {
             throw new GradleException("GameTest report ${xml} does not list the Constriliar ship build test")
         }
     }
@@ -140,6 +151,9 @@ dependencies {
     // `sodium.mixins.json` on the classpath. Without Sodium present at runtime, the
     // mixin is skipped.
     modCompileOnly("maven.modrinth:sodium:mc1.20.1-0.5.11")
+
+    // Spark records the whole GameTest run to build/gametest/config/spark/profile-*.sparkprofile (save to file only, no upload).
+    if (gametestSpark) modGametestRuntimeOnly("maven.modrinth:spark:1.10.53-fabric") { transitive = false }
 }
 
 

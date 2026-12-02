@@ -20,8 +20,11 @@ import net.minecraft.world.level.block.Rotation
 import net.minecraft.world.level.block.SlabBlock
 import net.minecraft.world.level.block.StairBlock
 import net.minecraft.world.level.block.state.properties.BedPart
+import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
 import net.minecraft.world.level.block.state.properties.SlabType
+import net.minecraft.world.level.block.state.properties.StairsShape
+import net.minecraft.world.level.block.state.properties.WallSide
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
@@ -67,6 +70,17 @@ class ClearRulesTest {
         planMatches(air, Blocks.CAVE_AIR.defaultBlockState()) shouldBe true
         planMatches(air, stone) shouldBe false
         planMatches(stairs, stairs.setValue(StairBlock.WATERLOGGED, true)) shouldBe true
+    }
+
+    @Test
+    fun `links that the neighbours set match any saved value`() {
+        val fence = Blocks.OAK_FENCE.defaultBlockState()
+        planMatches(fence, fence.setValue(BlockStateProperties.NORTH, true)) shouldBe true
+        fixableInPlace(fence, fence.setValue(BlockStateProperties.NORTH, true)) shouldBe false
+        planMatches(stairs, stairs.setValue(StairBlock.SHAPE, StairsShape.OUTER_LEFT)) shouldBe true
+        val wall = Blocks.COBBLESTONE_WALL.defaultBlockState()
+        planMatches(wall, wall.setValue(BlockStateProperties.EAST_WALL, WallSide.TALL)) shouldBe true
+        planMatches(stairs, stairs.setValue(StairBlock.FACING, Direction.EAST)) shouldBe false
     }
 
     @Test

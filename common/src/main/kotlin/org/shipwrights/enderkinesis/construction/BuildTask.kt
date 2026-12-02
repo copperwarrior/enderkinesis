@@ -76,11 +76,17 @@ internal interface BuildWorker {
     /** True when [count] more plain [item] fit beside what the worker holds (the extra of a two-item cell). */
     fun hasRoomFor(item: Item, count: Int): Boolean
 
+    /** Moves [count] plain [item] from an idle hand beside this one into this worker; false when none can give it. */
+    fun takeFromOtherHand(item: Item, count: Int): Boolean = false
+
     /** Puts what fits of [stacks] in the pickup slots and returns what is left over; [stacks] are not changed. */
     fun holdPickups(stacks: List<ItemStack>): List<ItemStack>
 
     /** True when the worker can act on the block at [packedPos] (a world or shipyard pos) from where it is now. */
     fun reaches(packedPos: Long): Boolean
+
+    /** [reaches] for a supply to fetch from. */
+    fun reachesSupply(packedPos: Long): Boolean = reaches(packedPos)
 
     /** False when the worker cannot hold [block] even when it is empty: such a CLEAR cell is BLOCKED. */
     fun canEverHold(block: Block): Boolean
@@ -228,10 +234,29 @@ internal class WorkerPick(var pattern: BuildPattern) {
 
     /** Returns true. */
     fun found(): Boolean {
+        restartSearch()
+        movingRound = false
+        return true
+    }
+
+    /** A round that [restartMoving] began and that has not ended yet. */
+    private var movingRound = false
+
+    /**
+     * On a moving gem: starts a new search round unless the last one is still open. A restart at each look zeroes the
+     * pass ends before a round ends, and then no carrier move goes out.
+     */
+    fun restartMoving() {
+        if (movingRound) return
+        restartSearch()
+        movingRound = true
+    }
+
+    /** The reach moved: pass ends and the far cell from the old reach no longer prove that nothing is open. */
+    fun restartSearch() {
         passEnds = 0
         clearTallies()
         clearFar()
-        return true
     }
 
     private fun clearTallies() {
@@ -248,6 +273,7 @@ internal class WorkerPick(var pattern: BuildPattern) {
         if (passEnds <= sections) passEnds++
         if (passEnds <= sections) return false
         searchedAll = true
+        movingRound = false
         return true
     }
 

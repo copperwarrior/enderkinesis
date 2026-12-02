@@ -196,6 +196,8 @@ class NavigatorShapesTest {
         add(Case("half-built: inside", ground, n(0, 1, 6)) { halfBuilt(this) })
         add(Case("half-built: roof top", ground, n(0, 6, 6)) { halfBuilt(this) })
         add(Case("half-built: roof top to inside", n(-2, 6, 6), n(0, 1, 6)) { halfBuilt(this) })
+        // A perch with no wall to climb down: the only way off is a drop past the 2-block jump landings.
+        add(Case("perch 6 over the ground: drop off", n(0, 7, 0), n(0, 1, 6)) { fill(-1, 1, 6, 6, -1, 1) })
     }
 
     @TestFactory
@@ -204,6 +206,27 @@ class NavigatorShapesTest {
             NavigatorTestWorld().use { world ->
                 case.build(world)
                 assertRoute(world, world.navigator(*case.load), case.start, case.goal)
+            }
+        }
+    }
+
+    @TestFactory
+    fun deepDropFollow(): List<DynamicTest> = listOf(6, 10).map { h ->
+        DynamicTest.dynamicTest("perch $h over the ground: the follower keeps the drop from take-off to landing") {
+            NavigatorTestWorld().use { world ->
+                world.fill(-1, 1, h, h, -1, 1)
+                val nav = world.navigator(CARRIER)
+                val route = nav.planForTest(world.level, n(0, h + 1, 0), n(0, 1, 6))
+                val k = (1 until route.size).firstOrNull { route[it - 1].pos.y - route[it].pos.y >= 3 }
+                assertTrue(k != null) { "no deep drop in the route: ${route.joinToString(" ") { fmt(it) }}" }
+                val takeoff = Vec3.atCenterOf(route[k!! - 1].pos)
+                val landing = Vec3.atCenterOf(route[k].pos)
+                val up = Vector3d(0.0, 1.0, 0.0)
+                nav.followForTest(route, k - 1)
+                for (step in 0 until FALL_STEPS) {
+                    nav.tickFollow(world.level, takeoff.lerp(landing, step.toDouble() / FALL_STEPS), up)
+                    assertTrue(nav.isInProgress()) { "the follower dropped the route at step $step of $FALL_STEPS" }
+                }
             }
         }
     }
@@ -393,5 +416,6 @@ class NavigatorShapesTest {
         /** Ticks at the goal: a half turn at the rate cap takes 13. */
         const val SETTLE_TICKS = 20
         const val SETTLED_DOT = 0.999
+        const val FALL_STEPS = 10
     }
 }

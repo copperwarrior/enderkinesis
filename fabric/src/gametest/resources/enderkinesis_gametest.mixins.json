@@ -6,7 +6,9 @@
   "mixins": [
     "GameTestRegistryOwnTestsMixin",
     "GameTestServerRealTimeMixin",
-    "MinecraftServerTickTimeAccessor"
+    "GameTestServerSparkProfileMixin",
+    "MinecraftServerTickTimeAccessor",
+    "VoidHarnessNoPullMixin"
   ],
   "injectors": {
     "defaultRequire": 1

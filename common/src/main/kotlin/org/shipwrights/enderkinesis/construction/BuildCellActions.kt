@@ -63,6 +63,11 @@ private fun BuildJob.placeCell(
         say(worker, WorkerWhy.CANNOT_STAND) { "${BuildLog.blockName(task.state)} at ${pos.toShortString()} cannot stand yet; deferred" }
         return blockCell(s, cell, task, worker, CellStatus.DEFERRED)
     }
+    // A batch cell may hold on a batch cell before it; that one was skipped (out of reach, lost), so this one waits.
+    if (task.state.cellKind() != CellKind.ATTACHED && !holdsInWorld(level, pos.asLong())) {
+        say(worker, WorkerWhy.PLACE_NO_SUPPORT) { "${BuildLog.blockName(task.state)} at ${pos.toShortString()} holds on nothing yet; deferred" }
+        return blockCell(s, cell, task, worker, CellStatus.DEFERRED)
+    }
     if (!worker.holdsAll(cost)) {
         say(worker, WorkerWhy.HELD_MISMATCH) {
             "worker holds ${worker.heldBlock()} x${worker.heldCount()}, the cell needs ${BuildLog.costName(cost)}; cell dropped"

@@ -1,6 +1,7 @@
 package org.shipwrights.enderkinesis.entity
 
 import net.minecraft.core.BlockPos
+import net.minecraft.core.SectionPos
 import net.minecraft.util.Mth
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.level.Level
@@ -234,22 +235,41 @@ object ConstriliarSurfaceField {
             return
         }
         val context = if (entity == null) CollisionContext.empty() else CollisionContext.of(entity)
+        var columnX = Int.MIN_VALUE
+        var columnZ = Int.MIN_VALUE
+        var columnLoaded = false
         for (pos in BlockPos.betweenClosed(
             Mth.floor(area.minX), Mth.floor(area.minY), Mth.floor(area.minZ),
             Mth.floor(area.maxX), Mth.floor(area.maxY), Mth.floor(area.maxZ),
         )) {
-            if (!level.hasChunkAtPos(pos)) continue
+            val cx = SectionPos.blockToSectionCoord(pos.x)
+            val cz = SectionPos.blockToSectionCoord(pos.z)
+            if (cx != columnX || cz != columnZ) {
+                columnX = cx
+                columnZ = cz
+                columnLoaded = level.hasChunkAtPos(pos)
+            }
+            if (!columnLoaded) continue
             val state = level.getBlockState(pos)
             if (state.isAir) continue
             val shape = ConstriliarCollision.supportShape(level, pos, state, context)
             if (shape.isEmpty) continue
-            for (local in shape.toAabbs()) {
-                val box = local.move(pos)
-                if (!box.intersects(area)) continue
-                out.add(map?.invoke(box) ?: box)
-                if (out.size >= maxBoxes) return
+            val px = pos.x.toDouble()
+            val py = pos.y.toDouble()
+            val pz = pos.z.toDouble()
+            if (shape === Shapes.block()) {
+                addBox(AABB(px, py, pz, px + 1.0, py + 1.0, pz + 1.0), area, out, map)
+            } else {
+                shape.forAllBoxes { x0, y0, z0, x1, y1, z1 ->
+                    if (out.size < maxBoxes) addBox(AABB(x0 + px, y0 + py, z0 + pz, x1 + px, y1 + py, z1 + pz), area, out, map)
+                }
             }
+            if (out.size >= maxBoxes) return
         }
+    }
+
+    private fun addBox(box: AABB, area: AABB, out: MutableList<AABB>, map: ((AABB) -> AABB)?) {
+        if (box.intersects(area)) out.add(map?.invoke(box) ?: box)
     }
 
     /** optimize() + toAabbs() emits maximal boxes: a flat floor becomes one box. */

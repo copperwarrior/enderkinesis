@@ -80,11 +80,16 @@ fun BlockState.cellKind(): Byte {
  * blocks, then attached blocks. Solids finish one layer before the next starts. In a layer, solids grow
  * sideways from cells on the world or on a solid below, then the floating rest follows. Inside a layer each
  * list goes by [rank], the worker's [BuildPattern] column rank of each cell.
+ *
+ * A held attached cell beside solids that nothing else holds is a bridge (a ladder that is the only way to a
+ * ring of stairs): it goes in with the solids of its layer, and they grow from it.
+ * [outside] is true for an unbuilt solid plan cell of another section.
  */
 class BuildOrderCore(
     private val positions: LongArray,
-    private val kinds: ByteArray,
+    kinds: ByteArray,
     private val rank: IntArray,
+    private val outside: Support = Support { false },
     private val support: Support,
 ) {
     fun interface Support {
@@ -93,11 +98,15 @@ class BuildOrderCore(
     }
 
     private val n = positions.size
+    // A copy: the section promotes bridges in its array when an order ends, while another pattern's order may run.
+    private val kinds = kinds.copyOf()
     private val cellAt = Long2IntOpenHashMap(n).apply { defaultReturnValue(-1) }
     private val minY: Int
     private val layerStart: IntArray
     private val byLayer = IntArray(n)
     private val placed = BooleanArray(n)
+    private val bridge = BooleanArray(n)
+    private var bridgeCount = 0
     private val queue = IntArrayFIFOQueue()
     private val out = IntArray(n)
     private var outSize = 0
@@ -129,6 +138,15 @@ class BuildOrderCore(
         return out.copyOf(outSize)
     }
 
+    /** Attached cells that the order put in with the solids; valid once [isDone]. */
+    fun bridges(): IntArray {
+        check(isDone) { "build order is not finished" }
+        val result = IntArray(bridgeCount)
+        var k = 0
+        for (i in 0 until n) if (bridge[i]) result[k++] = i
+        return result
+    }
+
     /** Does at most about [budget] cell visits; true once the order is complete. */
     fun step(budget: Int): Boolean {
         require(budget > 0) { "budget must be positive" }
@@ -140,6 +158,7 @@ class BuildOrderCore(
                 Phase.SORT -> stepSort()
                 Phase.SEEDS -> stepSeeds(left)
                 Phase.GROW -> stepGrow(left)
+                Phase.BRIDGE -> stepBridge(left)
                 Phase.FLOATING -> stepFloating(left)
                 Phase.WEAK -> stepScan(left, CellKind.WEAK, Phase.ATTACHED)
                 Phase.ATTACHED -> stepScan(left, CellKind.ATTACHED, Phase.DONE)
@@ -222,7 +241,7 @@ class BuildOrderCore(
     // A solid plan cell below counts once it is in the order: its layer is complete by then.
     private fun isSupport(p: Long): Boolean {
         val j = cellAt.get(p)
-        return if (j < 0) support.supports(p) else placed[j] && kinds[j] == CellKind.SOLID
+        return if (j < 0) support.supports(p) else placed[j] && (kinds[j] == CellKind.SOLID || bridge[j])
     }
 
     private fun stepGrow(budget: Int): Int {
@@ -235,9 +254,43 @@ class BuildOrderCore(
             growTo(BlockPos.offset(p, 0, 0, -1))
             did++
         }
-        if (queue.isEmpty) startLayer(Phase.FLOATING)
+        if (queue.isEmpty) startLayer(Phase.BRIDGE)
         return did
     }
+
+    // A found bridge restarts the scan after its growth, so the cost per layer is bounded by bridges x layer size.
+    private fun stepBridge(budget: Int): Int {
+        val end = minOf(layerEnd(), cursor + budget)
+        for (k in cursor until end) {
+            val i = byLayer[k]
+            if (kinds[i] != CellKind.ATTACHED || placed[i] || !supported(positions[i]) || !holdsFloating(positions[i])) continue
+            bridge[i] = true
+            bridgeCount++
+            emit(i)
+            phase = Phase.GROW
+            return k - cursor + 1
+        }
+        val did = end - cursor
+        cursor = end
+        if (cursor == layerEnd()) startLayer(Phase.FLOATING)
+        return did
+    }
+
+    private fun holdsFloating(p: Long): Boolean =
+        floatsBeside(BlockPos.offset(p, 1, 0, 0)) || floatsBeside(BlockPos.offset(p, -1, 0, 0)) ||
+            floatsBeside(BlockPos.offset(p, 0, 0, 1)) || floatsBeside(BlockPos.offset(p, 0, 0, -1))
+
+    // After the layer's growth an open solid here has no hold; another section's has none while it touches no world block.
+    private fun floatsBeside(p: Long): Boolean {
+        val j = cellAt.get(p)
+        if (j >= 0) return kinds[j] == CellKind.SOLID && !placed[j]
+        return outside.supports(p) && !touchesWorld(p)
+    }
+
+    private fun touchesWorld(p: Long): Boolean =
+        support.supports(BlockPos.offset(p, 0, -1, 0)) || support.supports(BlockPos.offset(p, 0, 1, 0)) ||
+            support.supports(BlockPos.offset(p, 1, 0, 0)) || support.supports(BlockPos.offset(p, -1, 0, 0)) ||
+            support.supports(BlockPos.offset(p, 0, 0, 1)) || support.supports(BlockPos.offset(p, 0, 0, -1))
 
     private fun growTo(p: Long) {
         val j = cellAt.get(p)
@@ -289,5 +342,5 @@ class BuildOrderCore(
         cursor = 0
     }
 
-    private enum class Phase { INDEX, BUCKET, SORT, SEEDS, GROW, FLOATING, WEAK, ATTACHED, DONE }
+    private enum class Phase { INDEX, BUCKET, SORT, SEEDS, GROW, BRIDGE, FLOATING, WEAK, ATTACHED, DONE }
 }

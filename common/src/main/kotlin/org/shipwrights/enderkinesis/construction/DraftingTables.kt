@@ -44,7 +44,11 @@ fun ServerLevel.useDraftingTable(pos: BlockPos, player: ServerPlayer) {
 /** The radius of the plan, half its largest side, as the placement reach rule uses it, and the crew reach around its centre. */
 private const val CREW_REACH_FACTOR = 1.5
 
-private fun crewRadius(size: Vec3i): Double = CREW_REACH_FACTOR * maxOf(size.x, size.y, size.z) / 2.0
+internal fun crewRadius(size: Vec3i): Double = CREW_REACH_FACTOR * maxOf(size.x, size.y, size.z) / 2.0
+
+/** The middle of the plan box, the centre of the crew reach; same frame as [box]. */
+internal fun crewCentre(box: BoundingBox): Vec3 =
+    Vec3((box.minX() + box.maxX() + 1) / 2.0, (box.minY() + box.maxY() + 1) / 2.0, (box.minZ() + box.maxZ() + 1) / 2.0)
 
 /**
  * The table takes every Clawhod within 1.5 times the plan radius of the placed plan's centre, in the world and on
@@ -52,7 +56,7 @@ private fun crewRadius(size: Vec3i): Double = CREW_REACH_FACTOR * maxOf(size.x, 
  */
 private fun ServerLevel.recruitCrew(pos: BlockPos, table: DraftingTableBlockEntity, ref: PlanRef): Int {
     val box = table.placement.box(pos, ref.size)
-    val centre = toWorldCoordinates(Vec3((box.minX() + box.maxX() + 1) / 2.0, (box.minY() + box.maxY() + 1) / 2.0, (box.minZ() + box.maxZ() + 1) / 2.0))
+    val centre = toWorldCoordinates(crewCentre(box))
     val data = BuildJobs.get(this)
     var joined = 0
     forEachClawhodNear(centre, crewRadius(ref.size)) { clawhod ->

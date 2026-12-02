@@ -15,6 +15,11 @@ internal sealed class ConstriliarJumpState {
     ) : ConstriliarJumpState()
 
     /** Ballistic flight; the hover stays off for [suppressTicks] so it does not fight
-     *  the arc. */
-    data class Flight(val suppressTicks: Int, val ticks: Int = 0) : ConstriliarJumpState()
+     *  the arc. On a deep drop it also stays off while the body is above [releaseBelowY]: on at
+     *  half the flight, it caught the take-off ledge again and the body never left it. */
+    data class Flight(
+        val suppressTicks: Int,
+        val ticks: Int = 0,
+        val releaseBelowY: Double = Double.POSITIVE_INFINITY,
+    ) : ConstriliarJumpState()
 }

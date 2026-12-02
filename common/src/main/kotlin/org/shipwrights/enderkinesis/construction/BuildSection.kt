@@ -1,5 +1,6 @@
 package org.shipwrights.enderkinesis.construction
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.server.MinecraftServer
@@ -53,6 +54,9 @@ internal class BuildSection(
 
     private val cellOf = IntArray(PLAN_SECTION_CELLS) { -1 }
 
+    /** World cells of solid plan blocks in other sections beside this section's attached cells. */
+    private val outsideSolids = LongOpenHashSet()
+
     /** World position of every plan-box cell by [planCellLocal]; [NO_POS] outside the plan size and at structure void. */
     val boxPos = LongArray(PLAN_SECTION_CELLS) { NO_POS }
     private val boxCount: Int
@@ -60,6 +64,8 @@ internal class BuildSection(
     /** By [planCellLocal]. */
     val status = ByteArray(PLAN_SECTION_CELLS)
     val dirty = BitSet(PLAN_SECTION_CELLS)
+    /** BLOCKED cells that only a stalled pass blocked ([endPass]); a pass still takes them, so they are still due. */
+    private val stallBlocked = BitSet(PLAN_SECTION_CELLS)
 
     private val passes = arrayOfNulls<PatternPass>(BuildPattern.entries.size)
 
@@ -83,6 +89,8 @@ internal class BuildSection(
 
     /** Why cells of this section gave nothing in the current pass, per [WhyNot] ordinal. */
     val passWhy = IntArray(WhyNot.entries.size)
+    /** The first cell of each [passWhy] reason in the pass. */
+    val passFirst = LongArray(WhyNot.entries.size)
 
     /** The reasons printed in this stall episode (union of [whyMask]s), and the [progressMark] it began at. */
     var stallReasons = 0
@@ -135,6 +143,21 @@ internal class BuildSection(
             if (kinds[c] != CellKind.SKIP && !done.bit(local[c])) remaining++
         }
         linkPartners(localStates, anchor, plan)
+        findOutsideSolids(anchor, plan)
+    }
+
+    private fun findOutsideSolids(anchor: PlanAnchor, plan: PlanSections) {
+        for (c in local.indices) {
+            if (kinds[c] != CellKind.ATTACHED) continue
+            for (d in Direction.Plane.HORIZONTAL) {
+                val x = planCellLocalX(local[c]) + d.stepX
+                val z = planCellLocalZ(local[c]) + d.stepZ
+                if (x in 0..15 && z in 0..15) continue
+                val at = BlockPos(origin.x + x, origin.y + planCellLocalY(local[c]), origin.z + z)
+                val state = plan.stateAt(at.x, at.y, at.z) ?: continue
+                if (anchor.cellWorldState(state).paidState().cellKind() == CellKind.SOLID) outsideSolids.add(anchor.cellWorldPos(at).asLong())
+            }
+        }
     }
 
     // A partner across the section edge is looked up in the plan; setPlacedBy writes it there all the same.
@@ -175,6 +198,8 @@ internal class BuildSection(
             val core = p.core ?: startCore(level, p).also { p.core = it }
             if (core.step(left)) {
                 p.order = core.result()
+                // Phase logic (stock, tour fronts) then takes a bridge with the solids it holds.
+                for (i in core.bridges()) kinds[i] = CellKind.SOLID
                 p.core = null
             }
             left = 0
@@ -186,7 +211,12 @@ internal class BuildSection(
     private fun startCore(level: ServerLevel, p: PatternPass): BuildOrderCore {
         val probe = BlockPos.MutableBlockPos()
         val rank = IntArray(local.size) { p.columnRank[planCellLocal(planCellLocalX(local[it]), 0, planCellLocalZ(local[it]))] }
-        return BuildOrderCore(positions, kinds, rank) { packed ->
+        val outside = BuildOrderCore.Support { packed ->
+            if (!outsideSolids.contains(packed)) return@Support false
+            probe.set(packed)
+            level.isLoaded(probe) && level.getBlockState(probe).getCollisionShape(level, probe).isEmpty
+        }
+        return BuildOrderCore(positions, kinds, rank, outside) { packed ->
             probe.set(packed)
             level.isLoaded(probe) && level.getBlockState(probe).isSolidRender(level, probe)
         }
@@ -209,12 +239,27 @@ internal class BuildSection(
         return true
     }
 
+    /** Marks the cells that [finished] proves can never stand as done; returns those cells. Bounded by the section. */
+    fun skipImpossible(finished: FinishedPlan): List<Int> {
+        var skipped: MutableList<Int>? = null
+        for (c in local.indices) {
+            if (isDone(c) || kinds[c] == CellKind.SKIP) continue
+            val l = local[c]
+            if (!finished.cannotStand(origin.x + planCellLocalX(l), origin.y + planCellLocalY(l), origin.z + planCellLocalZ(l))) continue
+            if (markDone(c)) (skipped ?: ArrayList<Int>().also { skipped = it }).add(c)
+        }
+        return skipped ?: emptyList()
+    }
+
     /** A cut, scoop or fix changed the world. */
     fun progressed() {
         progressMark++
     }
 
     fun status(cell: Int): Byte = status[local[cell]]
+
+    /** BLOCKED for a cause other than a stalled pass: no pass places it until the world changes. */
+    fun hardBlocked(cell: Int): Boolean = status[local[cell]] == CellStatus.BLOCKED && !stallBlocked.get(local[cell])
 
     fun setStatus(cell: Int, value: Byte) {
         setLocalStatus(local[cell], value)
@@ -223,6 +268,7 @@ internal class BuildSection(
     }
 
     fun setLocalStatus(l: Int, value: Byte) {
+        stallBlocked.clear(l)
         val old = status[l]
         if (old == value) return
         status[l] = value
@@ -244,7 +290,11 @@ internal class BuildSection(
     fun endPass(p: PatternPass) {
         stalled = progressMark == p.passMark && reserved == 0
         if (stalled) {
-            for (c in local.indices) if (status(c) == CellStatus.DEFERRED) setOne(c, CellStatus.BLOCKED)
+            for (c in local.indices) {
+                if (status(c) != CellStatus.DEFERRED) continue
+                setOne(c, CellStatus.BLOCKED)
+                stallBlocked.set(local[c])
+            }
         }
         p.restart(progressMark)
     }

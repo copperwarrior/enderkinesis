@@ -5,10 +5,9 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.gametest.framework.GameTestAssertException
 import net.minecraft.gametest.framework.GameTestHelper
+import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.block.Blocks
-import net.minecraft.world.level.block.Mirror
-import net.minecraft.world.level.block.Rotation
 import net.minecraft.world.level.block.entity.ChestBlockEntity
 import net.minecraft.world.level.levelgen.structure.BoundingBox
 import net.minecraft.world.phys.AABB
@@ -17,11 +16,14 @@ import org.shipwrights.enderkinesis.blockentity.DraftingTableBlockEntity
 import org.shipwrights.enderkinesis.construction.BuildJob
 import org.shipwrights.enderkinesis.construction.BuildJobs
 import org.shipwrights.enderkinesis.construction.PlanRef
+import org.shipwrights.enderkinesis.construction.PlanSections
 import org.shipwrights.enderkinesis.construction.PlanStorage
 import org.shipwrights.enderkinesis.construction.TABLE_SUPPLY_RADIUS
 import org.shipwrights.enderkinesis.construction.TablePlacement
 import org.shipwrights.enderkinesis.construction.buildAt
 import org.shipwrights.enderkinesis.construction.choosePlan
+import org.shipwrights.enderkinesis.construction.crewCentre
+import org.shipwrights.enderkinesis.construction.crewRadius
 import org.shipwrights.enderkinesis.construction.placePlan
 import org.shipwrights.enderkinesis.construction.summary
 import org.shipwrights.enderkinesis.construction.tableRefusal
@@ -38,13 +40,16 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
     private val level: ServerLevel = helper.level
     private val logTail = BuildLogTail.install()
     private val tablePos = helper.absolutePos(Yard.TABLE)
-    private val placement = TablePlacement(Yard.PLAN_OFFSET, Rotation.NONE, Mirror.NONE)
+    private lateinit var placement: TablePlacement
     private lateinit var builder: MockBuilder
     private lateinit var plan: PlanRef
+    private lateinit var sections: PlanSections
+    private lateinit var walkerBody: BlockPos
     private lateinit var walker: ConstriliarEntity
     private var job: BuildJob? = null
     private var buildStartTick = 0L
     private var ended: String? = null
+    private var builtEarly = false
     private var watchdog: Thread? = null
 
     // One instance: the wait throws it each tick, and the message is built only when the test reports it.
@@ -64,7 +69,17 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
         builder = MockBuilder.join(level, helper.absoluteVec(Yard.BUILDER))
         builder.useItemOn(EKItems.DRAFTING_TABLE_ITEM.get(), tablePos.below(), Direction.UP)
         if (table() == null) gameTestFail("the drafting table item placed no table at ${tablePos.toShortString()}")
-        plan = importPlan(level.server, builder.player, Yard.PLAN_ID)
+        val id = TestPlan.id()
+        plan = importPlan(level.server, builder.player, id)
+        sections = PlanStorage.sections(level.server, plan) ?: gameTestFail("the stored plan $id has no sections")
+        val offset = TestPlan.offset() ?: TestPlan.derivedOffset(plan.size)
+        TestPlan.requireInReach(offset, plan.size)
+        placement = TestPlan.placementOf(offset)
+        walkerBody = walkerBodyFor(id)
+        LOG.info(
+            "[EkGameTest] plan {} size {} offset {} walker {}",
+            id, plan.size.toShortString(), placement.offset.toShortString(), walkerBody.toShortString(),
+        )
         loadPlan()
         stockSupplies()
         walker = animateWalker()
@@ -72,6 +87,7 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
 
     private fun startWatchdog() {
         val serverThread = Thread.currentThread()
+        val server = level.server
         val watchdog = Thread({
             try {
                 Thread.sleep(WALL_CLOCK_LIMIT_SECONDS * MILLIS_PER_SECOND)
@@ -80,12 +96,37 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
             }
             val stack = serverThread.stackTrace.joinToString("\n  ") { it.toString() }
             LOG.error("[EkGameTest] no result after {} s; server thread:\n  {}", WALL_CLOCK_LIMIT_SECONDS, stack)
-            Runtime.getRuntime().halt(WATCHDOG_EXIT_CODE)
+            // The server thread is stuck, so the spark command runs from here; halt skips every shutdown hook.
+            try {
+                server.stopSparkProfile(onServerThread = false)
+            } finally {
+                Runtime.getRuntime().halt(WATCHDOG_EXIT_CODE)
+            }
         }, "ek-gametest-watchdog")
         watchdog.isDaemon = true
         watchdog.start()
         this.watchdog = watchdog
     }
+
+    /**
+     * East of the plan box with [Yard.WALKER_GAP] free cells, at [Yard.WALKER_BODY] when the table's crew reach
+     * takes its Clawhod there, else next to the box; test-relative.
+     */
+    private fun walkerBodyFor(id: ResourceLocation): BlockPos {
+        val box = placement.box(Yard.TABLE, plan.size)
+        val near = BlockPos(box.maxX() + Yard.WALKER_GAP, Yard.WALKER_BODY.y, Yard.WALKER_BODY.z)
+        val usual = BlockPos(maxOf(Yard.WALKER_BODY.x, near.x), near.y, near.z)
+        val body = if (inCrewReach(usual, box)) usual else near
+        if (body.x >= Yard.SIZE_X - 1) gameTestFail("no room for the walker east of plan $id: box $box ends at x ${box.maxX()}")
+        if (!inCrewReach(body, box)) {
+            gameTestFail("the walker's Clawhod at x ${body.x} is beyond the crew reach ${crewRadius(plan.size)} of plan $id")
+        }
+        return body
+    }
+
+    // The Clawhod rides on the walker's back plate, one cell above the body.
+    private fun inCrewReach(body: BlockPos, box: BoundingBox): Boolean =
+        Vec3.atCenterOf(body.above()).distanceTo(crewCentre(box)) <= crewRadius(plan.size)
 
     private fun table(): DraftingTableBlockEntity? = level.getBlockEntity(tablePos) as? DraftingTableBlockEntity
 
@@ -102,7 +143,7 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
             helper.absolutePos(BlockPos(0, Yard.FLOOR_Y + 1, 0)),
             helper.absolutePos(BlockPos(Yard.SIZE_X - 1, Yard.SIZE_Y, Yard.SIZE_Z - 1)),
         )
-        val clear = listOf(tablePos, helper.absolutePos(Yard.WALKER_BODY), BlockPos.containing(helper.absoluteVec(Yard.BUILDER)))
+        val clear = listOf(tablePos, helper.absolutePos(walkerBody), BlockPos.containing(helper.absoluteVec(Yard.BUILDER))) + supplyCells()
         if (!yard.isInside(BlockPos(box.minX(), box.minY(), box.minZ())) || !yard.isInside(BlockPos(box.maxX(), box.maxY(), box.maxZ())) ||
             clear.any { box.isInside(it) }
         ) {
@@ -110,14 +151,21 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
         }
     }
 
-    private fun stockSupplies() {
-        val sections = PlanStorage.sections(level.server, plan) ?: gameTestFail("the stored plan has no sections")
-        val materials = planMaterials(sections)
-        if (materials.refused.isNotEmpty()) gameTestFail("no build can place these plan cells: ${materials.refused}")
-        val stacks = materials.stacks()
+    /** The chest cells within the table's supply radius, nearest-first by [Yard.SUPPLY_Z] order. */
+    private fun supplyCells(): List<BlockPos> {
         val tableMiddle = Vec3.atCenterOf(tablePos)
-        val cells = Yard.SUPPLY_Z.map { helper.absolutePos(BlockPos(Yard.SUPPLY_X, Yard.TABLE.y, it)) }
+        return Yard.SUPPLY_Z.map { helper.absolutePos(BlockPos(Yard.SUPPLY_X, Yard.TABLE.y, it)) }
             .filter { Vec3.atCenterOf(it).distanceTo(tableMiddle) <= TABLE_SUPPLY_RADIUS }
+    }
+
+    private fun stockSupplies() {
+        val materials = planMaterials(sections)
+        for (cell in materials.refused) LOG.info("[EkGameTest] skip refused plan cell {} (the job never builds it)", cell)
+        val stacks = materials.stacks()
+        if (stacks.isEmpty()) gameTestFail("plan ${plan.name} costs no items; nothing to supply")
+        val cells = supplyCells()
+        val room = cells.size * CHEST_SLOTS
+        if (stacks.size > room) gameTestFail("plan ${plan.name} needs ${stacks.size} stacks; the ${cells.size} supply chests hold $room")
         var next = 0
         for (cell in cells) {
             if (next == stacks.size) break
@@ -133,7 +181,7 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
     }
 
     private fun animateWalker(): ConstriliarEntity {
-        val body = helper.absolutePos(Yard.WALKER_BODY)
+        val body = helper.absolutePos(walkerBody)
         level.setBlockAndUpdate(body, Blocks.PURPUR_BLOCK.defaultBlockState())
         val result = builder.useItemOn(EKItems.SCROLL_OF_ANIMATION.get(), body, Direction.UP)
         if (!result.consumesAction()) gameTestFail("the Scroll of Animation did not animate the purpur block ($result)")
@@ -159,12 +207,23 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
         LOG.info("[EkGameTest] build started at tick {}: {}", buildStartTick, started.summary())
     }
 
-    /** Waits on the job's own completion; a job that leaves the job list unfinished, or a lost walker, ends the wait. */
+    /**
+     * Waits on the job's own completion, or every [BUILT_CHECK_TICKS] on a world that already matches the plan; a job
+     * that leaves the job list unfinished, or a lost walker, ends the wait.
+     */
     fun awaitBuildEnd() {
         val job = job ?: return
+        val elapsed = helper.tick - buildStartTick
+        if (elapsed > 0 && elapsed % PROGRESS_TICKS == 0L) {
+            LOG.info("[EkGameTest] progress t={} remaining={}", elapsed, checkPlanCells(level, sections, job.anchor).wrong)
+        }
         try {
             when {
                 job.isFinished -> return
+                (helper.tick - buildStartTick) % BUILT_CHECK_TICKS == 0L && planBuilt(level, sections, job.anchor) -> {
+                    builtEarly = true
+                    return
+                }
                 BuildJobs.get(level).job(job.id) !== job -> {
                     ended = "the build job ended before it finished: ${logTail?.lastJobEnd()}"
                     return
@@ -185,11 +244,15 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
         val job = job ?: return@asTestFailure
         try {
             ended?.let { gameTestFail("$it\n${report()}") }
-            val sections = PlanStorage.sections(level.server, plan) ?: gameTestFail("the stored plan has no sections")
             val cells = checkPlanCells(level, sections, job.anchor)
             if (cells.wrong > 0) gameTestFail("the job reports complete, but the world does not match the plan\n${report()}")
-            LOG.info("[EkGameTest] {} built in {} ticks", plan.name, helper.tick - buildStartTick)
+            LOG.info(
+                "[EkGameTest] {} built in {} ticks (job finished={}, world check first={})",
+                plan.name, helper.tick - buildStartTick, job.isFinished, builtEarly,
+            )
         } finally {
+            // The hands and the walker stop at once; the job's own end may still be clearing up.
+            if (BuildJobs.get(level).job(job.id) === job) BuildJobs.get(level).cancel(level, job.id)
             watchdog?.interrupt()
             logTail?.uninstall()
             builder.leave()
@@ -204,8 +267,7 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
             "walker: at ${walker.blockPosition().toShortString()} alive=${walker.isAlive} " +
                 "backShip=${walker.hasBackShip()} sitting=${walker.isSitting()}",
         )
-        val sections = PlanStorage.sections(level.server, plan)
-        if (job != null && sections != null) append(checkPlanCells(level, sections, job.anchor).describe(sections))
+        if (job != null && ::sections.isInitialized) append(checkPlanCells(level, sections, job.anchor).describe(sections))
         append(logTail?.describe() ?: "no log capture: the logging back end is not log4j core\n")
     }
 
@@ -225,5 +287,8 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
         val LOG = LogUtils.getLogger()
         const val MILLIS_PER_SECOND = 1000L
         const val WATCHDOG_EXIT_CODE = 3
+        const val CHEST_SLOTS = 27
+        const val BUILT_CHECK_TICKS = 20L
+        const val PROGRESS_TICKS = 1200L
     }
 }

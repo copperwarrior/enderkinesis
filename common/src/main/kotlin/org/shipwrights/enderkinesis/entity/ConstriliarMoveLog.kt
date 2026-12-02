@@ -13,7 +13,7 @@ import java.util.Locale
  *  and the walker's short id. A line is written only when a walker's state changes. */
 internal object ConstriliarMoveLog {
 
-    const val ENABLED = true
+    const val ENABLED = false
 
     private const val STALL_SAMPLE_TICKS = 20
     private const val STALL_SAMPLES = 3
@@ -180,7 +180,8 @@ internal object ConstriliarMoveLog {
             emit(
                 walker,
                 "stall: no movement for ${note.stallSamples} s, routeLen=${nav.routeLength()} searching=${nav.isSearching()} " +
-                    "stallTicks=${nav.stallTicks()}",
+                    "stallTicks=${nav.stallTicks()} plan=${planName(nav.planResult)} backShip=${walker.hasBackShip()} " +
+                    "shape h=${walker.navShape().height} r=${walker.navShape().radius}",
             )
         }
     }

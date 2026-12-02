@@ -7,6 +7,7 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import it.unimi.dsi.fastutil.objects.Object2DoubleOpenHashMap
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.nbt.CompoundTag
@@ -21,6 +22,7 @@ import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.entity.HopperBlockEntity
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.levelgen.structure.BoundingBox
 import net.minecraft.world.phys.shapes.CollisionContext
 import org.joml.Vector3d
 import org.joml.primitives.AABBd
@@ -264,6 +266,13 @@ class BuildJob(
                 continue
             }
             val s = BuildSection(index, progress.doneBits(index), plan.sectionAt(index), grid.origin(index), anchor, plan, seed, table.asLong())
+            for (c in s.skipImpossible(FinishedPlan(level, plan, anchor))) {
+                BuildLog.job(
+                    this, JobWhy.CELL_IMPOSSIBLE,
+                    "section=$index cell ${BlockPos.of(s.positions[c]).toShortString()} ${BuildLog.blockName(s.states[c])} " +
+                        "cannot stand in the finished plan (its survival rule fails); skipped",
+                )
+            }
             if (evict >= 0) {
                 active[evict] = s
             } else {
@@ -384,9 +393,11 @@ class BuildJob(
             if (reasons and s.stallReasons.inv() != 0) {
                 s.stallReasons = s.stallReasons or reasons
                 val cells = "remaining=${s.remaining} missing=${s.missing}"
+                // A small rest names one cell per reason: the last cells of a section decide the finish.
+                val at = if (s.remaining <= STALL_CELLS_NAMED) " at=[${whyFirst(s.passWhy, s.passFirst)}]" else ""
                 BuildLog.job(
                     this, JobWhy.SECTION_STALLED,
-                    "section=${s.index} pass made no progress, $cells why=[${whySummary(s.passWhy)}] ${summary()}",
+                    "section=${s.index} pass made no progress, $cells why=[${whySummary(s.passWhy)}]$at ${summary()}",
                 )
             }
         }
@@ -396,12 +407,12 @@ class BuildJob(
     }
 
     private fun BuildSection.note(tally: PickTally, why: WhyNot, packedPos: Long, state: BlockState? = null) {
-        passWhy[why.ordinal]++
+        if (passWhy[why.ordinal]++ == 0) passFirst[why.ordinal] = packedPos
         tally.add(why, packedPos, state)
     }
 
     private fun BuildSection.noteMissing(tally: PickTally, item: Item, packedPos: Long) {
-        passWhy[WhyNot.NO_SUPPLY.ordinal]++
+        if (passWhy[WhyNot.NO_SUPPLY.ordinal]++ == 0) passFirst[WhyNot.NO_SUPPLY.ordinal] = packedPos
         tally.missing(item, packedPos)
     }
 
@@ -517,7 +528,7 @@ class BuildJob(
     private fun findTool(sc: Picker, world: BlockState): Boolean {
         val found = bestToolIn(
             sc.level, supplies, world, matchOnly = false,
-            usable = { sc.worker.reaches(it.asLong()) && mayEdit(sc.level, sc.actor, it) },
+            usable = { sc.worker.reachesSupply(it.asLong()) && mayEdit(sc.level, sc.actor, it) },
             skip = { pos, item -> sc.worker.refuses(item) || toolStockLeft(sc.level, pos, item, sc.worker.workerId) <= 0 },
         )
         if (found == null) {
@@ -585,6 +596,9 @@ class BuildJob(
         val local = planLocal(anchor, x, z)
         return planLocalX(local) in 0 until ref.size.x && planLocalZ(local) in 0 until ref.size.z
     }
+
+    /** The plan's box in its own frame: the world, or the shipyard of a plan on a ship. */
+    internal fun planBox(): BoundingBox = PlanPlacement.box(anchor.pos, ref.size, anchor.rotation, anchor.mirror)
 
     /** World y of the plan's top layer. */
     internal val planTopY: Int get() = anchor.pos.y + ref.size.y - 1
@@ -842,6 +856,11 @@ class BuildJob(
         if (checked != Check.NONE && !worker.keepsCarrierFree(s.positions[cell])) {
             s.note(pick.tally, WhyNot.CARRIER_IN_WAY, s.positions[cell], target)
             if (s.status(cell) != CellStatus.BLOCKED) s.setStatus(cell, CellStatus.DEFERRED)
+            // As a far cell the hand keeps its blocks and the carrier moves off: else a hand on a mast top put its
+            // pillars away and the carrier walked to a supply and back for the next mast cell.
+            if (pick.farCell == NO_POS && usesHeld(pick, target) && !worker.skipsFar(s.positions[cell])) {
+                pick.noteFar(s.positions[cell], target, build = true)
+            }
             return false
         }
         when (checked) {
@@ -867,7 +886,7 @@ class BuildJob(
                 s.note(pick.tally, WhyNot.HOLDING_OTHER, s.positions[cell], target)
                 return false
             }
-            limit = pick.heldLeft
+            limit = pick.heldLeft + topUpAt(sc, cost, block)
         } else {
             limit = fetchLimit(sc, s, cell, cost, block)
             if (limit < 0) return false
@@ -876,8 +895,36 @@ class BuildJob(
         reserve(worker, s, cell)
         pick.tasks.add(BuildTask(TaskKind.PLACE, key, BlockPos.of(s.positions[cell]), target, cost))
         val total = cost.count + if (next == NO_BATCH) 0 else extendBatch(sc, s, p, cell, next, cost, limit - cost.count)
-        if (pick.held != null) pick.heldLeft -= total else pick.fetchCount = total
+        // MineColonies-style: the hand takes what it can hold, so its next cells chain on with no supply trip.
+        when {
+            pick.held == null -> pick.fetchCount = maxOf(total, limit)
+            pick.supply == null -> pick.heldLeft -= total
+        }
         return true
+    }
+
+    /**
+     * A hand low on its block fills up at a supply in reach on the way to the cell, so it does not run out where no
+     * supply is in reach. Sets the fetch in the pick and returns its count, or 0. Notes no far supply or missing
+     * item: the hand has enough for this cell.
+     */
+    private fun topUpAt(sc: Picker, cost: PlanCost.Items, block: Block): Int {
+        val pick = sc.pick
+        val item = cost.item
+        val stack = cost.stack().maxStackSize
+        if (pick.heldLeft * 2 > stack || sc.worker.refuses(item)) return 0
+        val room = pick.capacity(sc.worker, block)
+        for (pos in supplies) {
+            if (!sc.worker.reachesSupply(pos.asLong()) || !sc.level.isLoaded(pos) || !mayEdit(sc.level, sc.actor, pos)) continue
+            val container = HopperBlockEntity.getContainerAt(sc.level, pos) ?: continue
+            val count = topUpCount(pick.heldLeft, room, stack, container.countOf(item) - pendingFetch(pos, item, sc.worker.workerId))
+            if (count <= 0) continue
+            pick.supply = pos
+            pick.fetchItem = item
+            pick.fetchCount = count
+            return count
+        }
+        return 0
     }
 
     /**
@@ -893,14 +940,17 @@ class BuildJob(
             s.note(pick.tally, WhyNot.HOLDING_OTHER, s.positions[cell], s.states[cell])
             return false
         }
-        if (baseHeld && !sc.worker.hasRoomFor(extra, cost.extraCount)) {
+        val holdsExtra = sc.worker.countOf(extra) >= cost.extraCount
+        if (baseHeld && !holdsExtra && !sc.worker.hasRoomFor(extra, cost.extraCount)) {
             s.note(pick.tally, WhyNot.NO_CAPACITY, s.positions[cell], s.states[cell])
             return false
         }
         if (!baseHeld && fetchLimit(sc, s, cell, cost, block) < 0) return false
         val baseSupply = pick.supply
-        val extraSupply = supplyFor(sc, s, cell, extra, cost.extraCount)
-        if (extraSupply == null) {
+        // A kit stock-up carries the extra in the other hand, so a cell with no supply in reach still gets both.
+        val extraReady = baseHeld && (holdsExtra || sc.worker.takeFromOtherHand(extra, cost.extraCount))
+        val extraSupply = if (extraReady) null else supplyFor(sc, s, cell, extra, cost.extraCount)
+        if (!extraReady && extraSupply == null) {
             pick.supply = null
             pick.fetchItem = null
             return false
@@ -910,10 +960,12 @@ class BuildJob(
         pick.tasks.add(BuildTask(TaskKind.PLACE, cellKey(s.index, s.local[cell]), BlockPos.of(s.positions[cell]), s.states[cell], cost))
         if (baseHeld) {
             pick.heldLeft -= cost.count
-            pick.supply = extraSupply
-            pick.fetchItem = extra
-            pick.fetchCount = cost.extraCount
-            pick.kitLeg = true
+            if (!extraReady) {
+                pick.supply = extraSupply
+                pick.fetchItem = extra
+                pick.fetchCount = cost.extraCount
+                pick.kitLeg = true
+            }
         } else {
             pick.supply = baseSupply
             pick.fetchCount = cost.count
@@ -972,34 +1024,70 @@ class BuildJob(
     }
 
     /**
-     * More PLACE cells of [cost]'s item in the build order from index [from] on and in [first]'s layer, so a
-     * batch never gets ahead of the layer order; up to [room] items. Returns the items added.
+     * More PLACE cells of [cost]'s item in [first]'s layer run of the build order (round order index [from] - 1),
+     * so a batch never gets ahead of the layer order; up to [room] items. Each next cell is the open one nearest the
+     * last: the hand hops one block, not across the plan. A cell may hold on a batch cell before it, so a row out
+     * from a wall goes in one trip. Returns the items added.
      */
     @Suppress("LongParameterList") // The pass position comes from the caller: a woken cell is not at the cursor.
     private fun extendBatch(
         sc: Picker, s: BuildSection, p: BuildSection.PatternPass, first: Int, from: Int, cost: PlanCost.Items, room: Int,
     ): Int {
-        require(from >= 0) { "Batch start must not be negative: $from" }
+        require(from >= 1) { "Batch start must follow its first cell: $from" }
         val order = p.order ?: return 0
-        val layer = BlockPos.getY(s.positions[first])
+        var remaining = collectBatch(sc, s, order, from - 1, cost)
         var left = room
-        var i = from
-        var looks = BATCH_SCAN
-        while (left > 0 && looks-- > 0 && i < order.size && sc.pick.tasks.size < MAX_BATCH) {
-            val c = order[i++]
-            val key = cellKey(s.index, s.local[c])
-            if (BlockPos.getY(s.positions[c]) != layer) break
-            if (s.isDone(c) || reservations.containsKey(key) || !sc.worker.reaches(s.positions[c])) continue
+        var last = s.positions[first]
+        batchCells.add(last)
+        while (left > 0 && remaining > 0 && sc.pick.tasks.size < MAX_BATCH) {
+            val k = nearestCell(batchCand, remaining, s.positions, last)
+            val c = batchCand[k]
+            batchCand[k] = batchCand[--remaining]
             val other = s.states[c].planCost() as? PlanCost.Items ?: continue
-            if (other.extra != null || other.item != cost.item || other.count > left) continue
+            val key = cellKey(s.index, s.local[c])
+            if (other.count > left || reservations.containsKey(key)) continue
             if (check(sc.level, sc.actor, s, c, sc.pick) != Check.READY || !sc.worker.keepsCarrierFree(s.positions[c])) continue
             s.setStatus(c, CellStatus.TODO)
             reserve(sc.worker, s, c)
             sc.pick.tasks.add(BuildTask(TaskKind.PLACE, key, BlockPos.of(s.positions[c]), s.states[c], other))
+            batchCells.add(s.positions[c])
             left -= other.count
+            last = s.positions[c]
         }
+        batchCells.clear()
         return room - left
     }
+
+    /**
+     * Open cells of [cost]'s item in reach, in the order run of [at]'s layer on both sides of it, into [batchCand];
+     * returns the count. Bounded by [BATCH_SCAN] looks and [BATCH_CANDIDATES] cells.
+     */
+    private fun collectBatch(sc: Picker, s: BuildSection, order: IntArray, at: Int, cost: PlanCost.Items): Int {
+        val layer = BlockPos.getY(s.positions[order[at]])
+        var n = 0
+        var looks = BATCH_SCAN
+        var i = at + 1
+        while (looks-- > 0 && n < BATCH_CANDIDATES && i < order.size && BlockPos.getY(s.positions[order[i]]) == layer) {
+            if (batchable(sc, s, order[i], cost)) batchCand[n++] = order[i]
+            i++
+        }
+        i = at - 1
+        while (looks-- > 0 && n < BATCH_CANDIDATES && i >= 0 && BlockPos.getY(s.positions[order[i]]) == layer) {
+            if (batchable(sc, s, order[i], cost)) batchCand[n++] = order[i]
+            i--
+        }
+        return n
+    }
+
+    private fun batchable(sc: Picker, s: BuildSection, c: Int, cost: PlanCost.Items): Boolean {
+        if (s.isDone(c) || reservations.containsKey(cellKey(s.index, s.local[c])) || !sc.worker.reaches(s.positions[c])) return false
+        val other = s.states[c].planCost() as? PlanCost.Items ?: return false
+        return other.extra == null && other.item == cost.item
+    }
+
+    /** Batch cells picked so far: a later cell of the batch may hold on them, as the hand places them first. */
+    private val batchCells = LongOpenHashSet()
+    private val batchCand = IntArray(BATCH_CANDIDATES)
 
     private fun reserve(worker: BuildWorker, s: BuildSection, cell: Int) {
         reservations.put(cellKey(s.index, s.local[cell]), worker.workerId)
@@ -1071,6 +1159,8 @@ class BuildJob(
         if (!level.isUnobstructed(target, pos, CollisionContext.empty())) {
             s.note(tally, WhyNot.ENTITY_IN_CELL, s.positions[cell], target)
             if (s.status(cell) != CellStatus.BLOCKED) s.setStatus(cell, CellStatus.DEFERRED)
+            // Most often the carrier itself, climbing the column it builds: as a far cell the carrier moves off.
+            if (pick.farCell == NO_POS && usesHeld(pick, target)) pick.noteFar(s.positions[cell], target, build = true)
             return Check.NONE
         }
         return Check.READY
@@ -1082,7 +1172,7 @@ class BuildJob(
     private var supportLevel: ServerLevel? = null
     private val worldSolid = CellTest { p ->
         val l = supportLevel
-        l != null && solidAt(l, p)
+        l != null && (solidAt(l, p) || batchCells.contains(p))
     }
     private val planPending = CellTest { p ->
         val l = supportLevel
@@ -1095,10 +1185,20 @@ class BuildJob(
     }
 
     /** A block at [packed] holds on the world now, or belongs to a plan part that never touches it. */
-    private fun holdsInWorld(level: ServerLevel, packed: Long): Boolean {
+    internal fun holdsInWorld(level: ServerLevel, packed: Long): Boolean {
         supportLevel = level
         try {
             return placeSupport(packed, worldSolid, planPending, supportQueue, supportSeen) != PlaceHold.LATER
+        } finally {
+            supportLevel = null
+        }
+    }
+
+    /** The plan cells that placing [packed] makes placeable ([openedCells]), into [out]; returns the count. */
+    internal fun opensAfter(level: ServerLevel, packed: Long, out: LongArray): Int {
+        supportLevel = level
+        try {
+            return openedCells(packed, worldSolid, planPending, out, supportQueue, supportSeen)
         } finally {
             supportLevel = null
         }
@@ -1130,7 +1230,7 @@ class BuildJob(
                 spoken = true
                 continue
             }
-            if (sc.worker.reaches(pos.asLong())) return pos
+            if (sc.worker.reachesSupply(pos.asLong())) return pos
             if (far == null) far = pos
         }
         supplySpoken = far == null && spoken
@@ -1194,6 +1294,48 @@ class BuildJob(
     }
 
     internal fun isReservedBy(cell: Long, worker: UUID): Boolean = reservations.get(cell) == worker
+
+    /**
+     * Item counts that the open PLACE cells of the active sections still need; [out] is cleared first. Solids and
+     * bridges only while any are open: weak and attached cells come after them (MineColonies phases), so a hand of them waits.
+     */
+    internal fun pendingItems(out: Reference2IntOpenHashMap<Item>) {
+        out.clear()
+        addPending(out, solidOnly = true)
+        if (out.isEmpty()) addPending(out, solidOnly = false)
+    }
+
+    /** [pendingItems] over every cell kind. */
+    internal fun pendingItemsAnyKind(out: Reference2IntOpenHashMap<Item>) {
+        out.clear()
+        addPending(out, solidOnly = false)
+    }
+
+    private fun addPending(out: Reference2IntOpenHashMap<Item>, solidOnly: Boolean) {
+        for (i in active.indices) {
+            val s = active[i]
+            for (c in s.positions.indices) {
+                if (s.isDone(c) || s.hardBlocked(c)) continue
+                if (solidOnly && s.kinds[c] != CellKind.SOLID) continue
+                val cost = s.states[c].planCost() as? PlanCost.Items ?: continue
+                out.addTo(cost.item, cost.count)
+                cost.extra?.let { out.addTo(it, cost.extraCount) }
+            }
+        }
+    }
+
+    /** True when an open two-item cell takes [extra] and [test] accepts its cost. Bounded by the plan cells. */
+    internal inline fun anyOpenKit(extra: Item, test: (PlanCost.Items) -> Boolean): Boolean {
+        for (i in active.indices) {
+            val s = active[i]
+            for (c in s.positions.indices) {
+                if (s.isDone(c) || s.hardBlocked(c)) continue
+                val cost = s.states[c].planCost() as? PlanCost.Items ?: continue
+                if (cost.extra === extra && test(cost)) return true
+            }
+        }
+        return false
+    }
 
     /** Changes when a cell of the job is done, the world in its cells changes, or a section starts or ends. */
     internal fun progressStamp(): Long {
@@ -1282,6 +1424,9 @@ class BuildJob(
         /** Cells a PLACE batch looks ahead for more of its block type. */
         private const val BATCH_SCAN = 256
         private const val MAX_BATCH = 64
+        private const val STALL_CELLS_NAMED = 32
+        /** Open cells of a layer a PLACE batch chooses its nearest next cell from. */
+        private const val BATCH_CANDIDATES = 64
         private const val NO_BATCH = -1
         private const val LAST = PLAN_SECTION_EDGE - 1
         private const val ID = "Id"

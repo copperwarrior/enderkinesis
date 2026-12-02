@@ -37,6 +37,11 @@ internal fun whySummary(counts: IntArray): String {
     return if (order.isEmpty()) "none" else order.joinToString(", ") { "${names[it].name}=${counts[it]}" }
 }
 
+/** One cell per reason with a count, as name@x,y,z; [firsts] holds the packed cell of each reason. */
+internal fun whyFirst(counts: IntArray, firsts: LongArray): String =
+    counts.indices.filter { counts[it] > 0 }
+        .joinToString(", ") { "${WhyNot.entries[it].name}@${BlockPos.of(firsts[it]).toShortString()}" }
+
 /** Counts, per [WhyNot], the cells that gave nothing, with the first cell of each kind. Allocates once. */
 internal class PickTally {
     private val counts = IntArray(WhyNot.entries.size)
@@ -129,7 +134,7 @@ internal class ReasonNote {
 internal enum class WorkerWhy {
     PLACE_WAIT_CHUNK, PLACE_NOT_REPLACEABLE, PLACE_PARTNER_BLOCKED, PLACE_REFUSED, CANNOT_STAND, HELD_MISMATCH,
     ENTITY_IN_CELL, SET_BLOCK_FAILED, SECTION_RETIRED, FIX_REFUSED, CUT_WAIT_CHUNK, CUT_NOTHING, CUT_REFUSED,
-    CUT_NO_CAPACITY, SCOOP_FAILED, TOOL_BROKE,
+    CUT_NO_CAPACITY, SCOOP_FAILED, TOOL_BROKE, PLACE_NO_SUPPORT,
 }
 
 /** Reasons of a Clawhod worker and of the carrier it asks to move. */
@@ -139,14 +144,15 @@ internal enum class ClawhodWhy {
     CARRIER_IN_WAY, CARRIER_TRAPPED, CARRIER_TRAPPED_MOVE, CARRIER_TRAPPED_NO_EXIT, STOCK_UP, SPOT_TAKEN, SUPPLY_EMPTIED, SWAP,
     UNLOAD, SUPPLY_FULL, FETCH_MISSED, FETCH_REFUSED, TASK_OUT_OF_REACH, RESERVATION_LOST, CUT_UNLOAD,
     SUPPLY_REFUSED, RELAY, RELAY_GIVE, RELAY_RETURN, RELAY_BREAK, RELAY_BACKOFF, TOOL_FETCH, TOOL_PASS, REST_PASS, HOLD_FOR_FAR, HOLD_ENDS,
-    FAR_GIVEN_UP,
+    FAR_GIVEN_UP, TOUR_PLANNED, REMNANT_BACK, LIVE_LOCK, STOCK_UNUSED, IDLE_STALL, STOCK_EMPTY, ROUTE_GATE_OPEN,
+    HOLD_FOR_SUPPORT, SHARE_STOCK,
 }
 
 /** Reasons of a whole job. */
 internal enum class JobWhy {
     OWNER_OFFLINE, SECTION_UNLOADED, CLEAR_HELD_BACK, SECTION_STALLED, PLAN_MISSING, PLAN_CHANGED,
     SECTION_COMPLETE, CLEAR_ENDED, JOB_FINISHED, JOB_CANCELLED, SUPPLY_DROPPED,
-    JOB_ENDED,
+    JOB_ENDED, CELL_IMPOSSIBLE,
 }
 
 internal object BuildLog {

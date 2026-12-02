@@ -21,6 +21,7 @@ import org.joml.Vector3d
 import org.joml.Vector3dc
 import org.joml.primitives.AABBd
 import org.shipwrights.enderkinesis.construction.BuildJobs
+import org.shipwrights.enderkinesis.construction.PretendSolids
 import org.shipwrights.enderkinesis.registry.EKBlocks
 import net.minecraft.server.level.ServerLevel
 import org.valkyrienskies.core.api.ships.Ship
@@ -93,6 +94,35 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
     }
 
     fun isInProgress(): Boolean = index < path.size
+
+    /** A world cell the next [leavesPocket] check reads as a solid block, and more such cells, or null. */
+    private var pretendSolid = NO_CELL
+    private var pretendAlso: PretendSolids? = null
+
+    /**
+     * True when the body at [from] (world frame) still reaches more than [POCKET_NODES] nodes, or the node near
+     * [away], once world cell [solid] and the cells in [also] are filled. A block placed beside it once left 9 nodes
+     * on a finished crow's nest, and the walker stood there for the rest of the run. Bounded by [POCKET_NODES] expansions; a deck
+     * frame and a body with no start node are left to the walls-in rules (true).
+     */
+    internal fun leavesPocket(level: Level, from: BlockPos, away: Vec3, solid: Long, also: PretendSolids?, surfaceUp: Vector3dc): Boolean {
+        if (frameShipId != -1L) return true
+        pretendSolid = solid
+        pretendAlso = also
+        try {
+            return withPlanCache {
+                val start = nearestNode(level, from, avoidOccupied = false, supportFace(level, surfaceUp))
+                    ?: return@withPlanCache true
+                val goal = nearestGoalNode(level, away) ?: return@withPlanCache true
+                val search = Search(start, goal)
+                search.step(level, POCKET_NODES + 1)
+                search.reached != null || !search.exhausted
+            }
+        } finally {
+            pretendSolid = NO_CELL
+            pretendAlso = null
+        }
+    }
 
     /** A route search toward the destination still runs. */
     fun isSearching(): Boolean = session != null || retrySearch != null || pendingLeg != null
@@ -802,6 +832,7 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
     ): Boolean {
         shareAnchor = anchor
         routeWalker = walker.uuid
+        forgetStalls(level.gameTime)
         if (!level.isClientSide) ConstriliarPathShare.of(level).refresh(level.gameTime)
         // Frame election first — switching frames invalidates any kept route.
         val fromCentreWorld = Vec3.atCenterOf(from)
@@ -835,9 +866,10 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         val planned = withPlanCache {
             val legDest = preparePlan(level, fromCentre, destF, ownShipId, occupiedSpots, walker)
             wholeLeg = legDest == destF
-            val start = nearestNode(
-                level, BlockPos.containing(fromCentre.x, fromCentre.y, fromCentre.z), avoidOccupied = false, startFace,
-            ) ?: run {
+            val fromCell = BlockPos.containing(fromCentre.x, fromCentre.y, fromCentre.z)
+            // A body that fell under the hull's belly found no node within NEAR_RADIUS and stood 18 min (night2 run 14).
+            val start = nearestNode(level, fromCell, avoidOccupied = false, startFace)
+                ?: nearestNode(level, fromCell, avoidOccupied = false, startFace, radius = NEAR_RADIUS_WIDE) ?: run {
                 planResult = PLAN_NO_START
                 return@withPlanCache null
             }
@@ -1070,10 +1102,13 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
     private var stallNode: Node? = null
 
     /** Waypoints a stall dropped the plan at (plan frame): how often, and until when the
-     *  search still pays for them. A cost, not a ban: a squeeze with no other way in is
-     *  tried again. */
+     *  search still pays for them. [STALL_BAN_COUNT] stalls in one cell close it to routes until
+     *  forgotten: as a cost only, a squeeze the body cannot pass drew every later order back in. */
     private val stallCounts = Object2IntOpenHashMap<Node>()
     private val stallUntil = Object2LongOpenHashMap<Node>()
+    /** Stalls per cell over all faces: a body that cannot pass a cell on its floor cannot pass it on a wall. */
+    private val stallCells = Long2IntOpenHashMap()
+    private var stallFrame = -1L
 
     /** Ticks without progress toward the current waypoint. */
     fun stallTicks(): Int = stuckTicks
@@ -1086,13 +1121,18 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
 
     private fun markStall(now: Long, node: Node) {
         forgetStalls(now)
-        if (stallCounts.size >= MAX_STALL_MARKS) {
+        if (stallCounts.size >= MAX_STALL_MARKS || stallFrame != frameShipId) {
             stallCounts.clear()
             stallUntil.clear()
+            stallCells.clear()
         }
+        stallFrame = frameShipId
         stallCounts.addTo(node, 1)
         stallUntil.put(node, now + STALL_MEMORY_TICKS)
+        stallCells.addTo(node.pos.asLong(), 1)
     }
+
+    internal fun stallForTest(level: Level, node: Node) = markStall(level.gameTime, node)
 
     private fun forgetStalls(now: Long) {
         if (stallUntil.isEmpty()) return
@@ -1100,10 +1140,18 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         while (iter.hasNext()) {
             val e = iter.next()
             if (e.longValue > now) continue
-            stallCounts.removeInt(e.key)
+            val count = stallCounts.removeInt(e.key)
+            val cell = e.key.pos.asLong()
+            if (stallCells.addTo(cell, -count) <= count) stallCells.remove(cell)
             iter.remove()
         }
     }
+
+    private fun stallBanned(pos: BlockPos): Boolean = stallCells.get(pos.asLong()) >= STALL_BAN_COUNT
+
+    /** Cell ([x], [y], [z]) of plan frame [frameId] (-1: the world) is closed to routes by stalls there. */
+    internal fun stallBlocks(frameId: Long, x: Int, y: Int, z: Int): Boolean =
+        frameId == stallFrame && stallCells.get(BlockPos.asLong(x, y, z)) >= STALL_BAN_COUNT
 
     /** Advance past reached waypoints and return the current one. Looks ahead several
      *  nodes (same attachment face only) and jumps to the furthest already in reach —
@@ -1221,9 +1269,28 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
     /** Knocked or fallen far off the route: its faces no longer apply to the body. A
      *  fall the hover rode down a wall kept a ceiling node and rolled the body over. */
     private fun offRoute(bodyPos: Vec3, node: Node): Boolean {
-        if (bodyPos.distanceToSqr(Vec3.atCenterOf(node.pos)) <= OFF_ROUTE_SQ) return false
+        if (segmentDistSq(bodyPos, node) <= OFF_ROUTE_SQ) return false
         stop()
         return true
+    }
+
+    /** Body to the segment that ends at [node]. A deep drop's landing is more than the off-route radius below its
+     *  take-off: measured to the node, the route was dropped at each take-off and the carrier never left the ledge. */
+    private fun segmentDistSq(bodyPos: Vec3, node: Node): Double {
+        val bx = node.pos.x + 0.5
+        val by = node.pos.y + 0.5
+        val bz = node.pos.z + 0.5
+        val from = path.getOrNull(index - 1) ?: return bodyPos.distanceToSqr(bx, by, bz)
+        val ax = from.pos.x + 0.5
+        val ay = from.pos.y + 0.5
+        val az = from.pos.z + 0.5
+        val dx = bx - ax
+        val dy = by - ay
+        val dz = bz - az
+        val lenSq = dx * dx + dy * dy + dz * dz
+        val t = if (lenSq == 0.0) 0.0 else
+            (((bodyPos.x - ax) * dx + (bodyPos.y - ay) * dy + (bodyPos.z - az) * dz) / lenSq).coerceIn(0.0, 1.0)
+        return bodyPos.distanceToSqr(ax + dx * t, ay + dy * t, az + dz * t)
     }
 
     private fun lineOpen(level: Level, from: Vec3, cell: BlockPos): Boolean {
@@ -1308,6 +1375,14 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
                 if (!fits(level, cell, Direction.DOWN)) return false
                 cell.move(Direction.DOWN)
                 if (!isSolid(level, cell)) return false
+            }
+            // On a diagonal the body turns to its heading: its corners point along the axes, past the strip.
+            if (dx == 0.0 || dz == 0.0) continue
+            for (side in 0..3) {
+                val ax = if (side < 2) (if (side == 0) STEER_YAW_REACH else -STEER_YAW_REACH) else 0.0
+                val az = if (side < 2) 0.0 else (if (side == 2) STEER_YAW_REACH else -STEER_YAW_REACH)
+                cell.set(Mth.floor(px + ax), from.y, Mth.floor(pz + az))
+                if (!fits(level, cell, Direction.DOWN)) return false
             }
         }
         return true
@@ -1477,7 +1552,7 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
             done: Set<Node>, queue: PriorityQueue<OpenEntry>,
         ) {
             forEachNeighbor(level, cur) { nb ->
-                if (nb in done || occupantBlocks(nb)) return@forEachNeighbor
+                if (nb in done || occupantBlocks(nb) || stallBanned(nb.pos)) return@forEachNeighbor
                 val stance = stance(level, nb)
                 if (stands(stance, nb) && supportHolds(level, nb)) {
                     val ng = g.getDouble(cur) + stepCost(level, cur, nb, stance)
@@ -1506,7 +1581,7 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
     private fun tailHolds(level: Level, portal: ConstriliarPathShare.Portal): Boolean {
         val nodes = portal.route.nodes
         for (i in portal.index + 1 until nodes.size) {
-            if (!nodeHolds(level, nodes[i])) return false
+            if (stallBanned(nodes[i].pos) || !nodeHolds(level, nodes[i])) return false
         }
         return true
     }
@@ -1537,7 +1612,7 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         val longCost = when {
             stepDist <= 1.8 || isNotch(nb, cur) || isNotch(cur, nb) || isWallDrop(cur, nb) -> 0.0
             isStride(cur, nb) -> STRIDE_COST
-            else -> JUMP_COST
+            else -> JUMP_COST + DROP_COST * maxOf(0, cur.pos.y - nb.pos.y - DROP_MIN + 1)
         }
         return stepDist +
             (if (nb.face == Direction.DOWN) 0.0 else FACE_BIAS) +
@@ -1659,8 +1734,10 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
                 val stride = probeStride(level, n.pos, d)
                 if (stride != null) {
                     action(stride)
-                } else if (!walkable) {
-                    probeJumpLanding(level, n.pos, d)?.let(action)
+                } else {
+                    val jump = if (walkable) null else probeJumpLanding(level, n.pos, d)
+                    // A walkable lip may lead only round onto a wall with no way down: the drop stays an option.
+                    (jump ?: probeDeepDrop(level, n.pos, d))?.let(action)
                 }
             }
         }
@@ -2004,6 +2081,33 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         return null
     }
 
+    /**
+     * A drop off a ledge along [d], 1..2 cells out, onto footing 3..[DROP_MAX] below down a clear column: the only
+     * way off a perch with no climb down and no jump landing within 2 below.
+     */
+    private fun probeDeepDrop(level: Level, from: BlockPos, d: Direction): Node? {
+        if (frameShipId != -1L || !liftClear(level, from)) return null
+        val lane = dropLane
+        val cell = dropCell
+        val floor = dropFloor
+        for (dist in 1..2) {
+            lane.setWithOffset(from, d.stepX * dist, d.stepY * dist, d.stepZ * dist)
+            if (!isFree(level, lane) || !fits(level, lane, Direction.DOWN)) return null
+            for (k in 1..DROP_MAX) {
+                cell.setWithOffset(lane, 0, -k, 0)
+                if (!isFree(level, cell)) break
+                if (k >= DROP_MIN && isSolid(level, floor.setWithOffset(cell, 0, -1, 0)) && fits(level, cell, Direction.DOWN)) {
+                    return Node(cell.immutable(), Direction.DOWN)
+                }
+            }
+        }
+        return null
+    }
+
+    private val dropLane = BlockPos.MutableBlockPos()
+    private val dropCell = BlockPos.MutableBlockPos()
+    private val dropFloor = BlockPos.MutableBlockPos()
+
     /** Drop a clamped leg goal onto the surface below it (fluid and ship decks count);
      *  above void or unloaded space it stays where it was. */
     private fun surfaceSnap(
@@ -2229,10 +2333,23 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         var blocked = 0
         for (d in DIRECTIONS) {
             if (d.axis == node.face.axis) continue
-            if (closesIn(level, node, d)) blocked++
+            if (closesIn(level, node, d) || loadCloses(level, node, d)) blocked++
         }
         return blocked
     }
+
+    /** A block beside a load layer toward [d]: with only the body cell's sides counted, routes hugged
+     *  blocks at the Clawhod's height and it scraped them. */
+    private fun loadCloses(level: Level, node: Node, d: Direction): Boolean {
+        val out = node.face.opposite
+        for (layer in 1 until clearHeight) {
+            tightCursor.set(node.pos).move(out, layer).move(d, maxOf(layerRadius[layer], 0) + 1)
+            if (!isFree(level, tightCursor)) return true
+        }
+        return false
+    }
+
+    private val tightCursor = BlockPos.MutableBlockPos()
 
     /** The cell beside [node] toward [d] blocks travel and its shape reaches the shared
      *  face: a fence post in the middle of its cell leaves the body room. */
@@ -2427,7 +2544,10 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
     // any ship block occupies its centre (world→shipyard transform, cell-centre sample —
     // approximate for rotated ships, exact for resting axis-aligned ones). Fluids count
     // as support too — the hover walks on water and lava.
+    private fun pretends(key: Long): Boolean = key == pretendSolid || pretendAlso?.contains(key) == true
+
     private fun computeCellFlags(level: Level, pos: BlockPos): Int {
+        if (pretendSolid != NO_CELL && pretends(pos.asLong())) return COMPUTED or SOLID or BLOCKS_GROUND or BLOCKS_OTHER
         val terrain = terrainFlags(level, pos)
         // Unloaded (neither solid nor free): a fence, with no ship laid over it.
         if (terrain and (SOLID or FREE) == 0) return terrain
@@ -2607,6 +2727,9 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         /** Heuristic inflation (weighted A*). */
         private const val H_WEIGHT = 1.4
         private const val NEAR_RADIUS = 2
+        private const val NEAR_RADIUS_WIDE = 4
+        private const val POCKET_NODES = 48
+        private const val NO_CELL = Long.MIN_VALUE
         /** Dominant normal component needed to prefer the stood-on face for a start node. */
         private const val START_FACE_MIN_AXIS = 0.9
         /** Repath threshold scales with remaining distance (splicing handles drift). */
@@ -2627,12 +2750,15 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         private const val STEER_LOOKAHEAD = 6
         private const val STEER_SAMPLE_STEP = 0.25
         private const val STEER_HALF_WIDTH = 0.45
+        /** Half the diagonal of the one-block body, plus a hair. */
+        private const val STEER_YAW_REACH = 0.72
         /** Stalled-progress budget before dropping the plan. */
         private const val STUCK_TICKS = 40
-        /** A waypoint that stalled the plan: cost per stall there (blocks), how long the
-         *  search remembers it, and how many it keeps. */
+        /** A waypoint that stalled the plan: cost per stall there (blocks), stalls in one cell that close it,
+         *  how long the search remembers it, and how many it keeps. */
         private const val STALL_COST = 8.0
-        private const val STALL_MEMORY_TICKS = 400L
+        private const val STALL_BAN_COUNT = 2
+        private const val STALL_MEMORY_TICKS = 2400L
         private const val MAX_STALL_MARKS = 32
         private const val PROGRESS_EPS_SQ = 0.01
         private const val SHIP_REGION_MARGIN = 8.0
@@ -2668,6 +2794,10 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
          *  short gap stays preferred), and the segment length that marks a jump. */
         private const val JUMP_RANGE = 4
         private const val JUMP_COST = 3.0
+        /** Deep drops: depth range, and a cost per block that leaves them for when no climb or walk exists. */
+        private const val DROP_MIN = 3
+        private const val DROP_MAX = 12
+        private const val DROP_COST = 4.0
         private const val FEET = 4
         private const val SPREAD = 256
         private const val GRIP_UNIT = 512

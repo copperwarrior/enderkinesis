@@ -3,9 +3,11 @@ package org.shipwrights.enderkinesis.construction
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.shouldBe
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap
 import net.minecraft.SharedConstants
 import net.minecraft.core.BlockPos
 import net.minecraft.server.Bootstrap
+import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.Blocks
@@ -317,5 +319,188 @@ class ClawhodHandsTest {
         placeDip(0.0) shouldBe 0.0
         placeDip(0.5) shouldBe (PLACE_DIP plusOrMinus 1e-9)
         placeDip(1.0) shouldBe 0.0
+    }
+
+    private fun pending(vararg counts: Pair<Item, Int>) = Reference2IntOpenHashMap<Item>().apply { for ((i, n) in counts) put(i, n) }
+
+    @Test
+    fun `a second hand takes the first item again while one hand cannot hold all it needs`() {
+        val p = pending(Items.PURPUR_BLOCK to 300, Items.PURPUR_STAIRS to 40)
+        secondStockItem(p, Items.PURPUR_BLOCK, 128) { true } shouldBe Items.PURPUR_BLOCK
+    }
+
+    @Test
+    fun `a second hand takes the most needed other item when one hand covers the first`() {
+        val p = pending(Items.PURPUR_PILLAR to 80, Items.PURPUR_STAIRS to 40, Items.PURPUR_BLOCK to 200)
+        secondStockItem(p, Items.PURPUR_PILLAR, 128) { true } shouldBe Items.PURPUR_BLOCK
+    }
+
+    @Test
+    fun `a second hand skips items the supply does not have`() {
+        val p = pending(Items.PURPUR_PILLAR to 80, Items.PURPUR_STAIRS to 40, Items.PURPUR_BLOCK to 200)
+        secondStockItem(p, Items.PURPUR_PILLAR, 128) { it != Items.PURPUR_BLOCK } shouldBe Items.PURPUR_STAIRS
+    }
+
+    @Test
+    fun `a second hand takes nothing when no other item is open`() {
+        secondStockItem(pending(Items.PURPUR_PILLAR to 80), Items.PURPUR_PILLAR, 128) { true } shouldBe null
+    }
+
+    @Test
+    fun `a second hand takes what the destination needs over the job-wide top item`() {
+        val near = pending(Items.PURPUR_PILLAR to 5, Items.PURPUR_STAIRS to 12)
+        val all = pending(Items.PURPUR_PILLAR to 80, Items.PURPUR_STAIRS to 40, Items.PURPUR_BLOCK to 200)
+        nearSecondStockItem(near, all, Items.PURPUR_PILLAR, 128) { true } shouldBe Items.PURPUR_STAIRS
+    }
+
+    @Test
+    fun `a second hand falls back to the job counts when the destination needs nothing else`() {
+        val near = pending(Items.PURPUR_PILLAR to 5)
+        val all = pending(Items.PURPUR_PILLAR to 80, Items.PURPUR_BLOCK to 200)
+        nearSecondStockItem(near, all, Items.PURPUR_PILLAR, 128) { true } shouldBe Items.PURPUR_BLOCK
+    }
+
+    @Test
+    fun `a second hand skips a near item the supply does not have`() {
+        val near = pending(Items.PURPUR_PILLAR to 5, Items.PURPUR_STAIRS to 12, Items.PURPUR_SLAB to 3)
+        val all = pending(Items.PURPUR_BLOCK to 200)
+        nearSecondStockItem(near, all, Items.PURPUR_PILLAR, 128) { it != Items.PURPUR_STAIRS } shouldBe Items.PURPUR_SLAB
+    }
+
+    @Test
+    fun `a quarter stack or less is a remnant, none and more are not`() {
+        isRemnant(0, 64) shouldBe false
+        isRemnant(1, 64) shouldBe true
+        isRemnant(16, 64) shouldBe true
+        isRemnant(17, 64) shouldBe false
+        isRemnant(1, 1) shouldBe true
+        isRemnant(4, 16) shouldBe true
+        isRemnant(5, 16) shouldBe false
+    }
+
+    @Test
+    fun `blocks fetched since the last carrier move are no remnant to put back`() {
+        putsRemnantBack(held = 3, stack = 64, fetchMove = 7, movesSent = 7) shouldBe false
+        putsRemnantBack(held = 3, stack = 64, fetchMove = 6, movesSent = 7) shouldBe true
+        putsRemnantBack(held = 3, stack = 64, fetchMove = -1, movesSent = 0) shouldBe true
+        putsRemnantBack(held = 40, stack = 64, fetchMove = 6, movesSent = 7) shouldBe false
+    }
+
+    @Test
+    fun `a remnant check refuses bad input`() {
+        shouldThrow<IllegalArgumentException> { isRemnant(-1, 64) }
+        shouldThrow<IllegalArgumentException> { isRemnant(1, 0) }
+    }
+
+    @Test
+    fun `a hand with blocks left goes on to its next place, an empty one goes home`() {
+        chainsOn(TaskKind.PLACE, toolLeft = false, blocksLeft = 5) shouldBe true
+        chainsOn(TaskKind.FIX, toolLeft = false, blocksLeft = 1) shouldBe true
+        chainsOn(TaskKind.PLACE, toolLeft = false, blocksLeft = 0) shouldBe false
+    }
+
+    @Test
+    fun `a cut chains only with its tool, and a scoop never chains`() {
+        chainsOn(TaskKind.CUT, toolLeft = true, blocksLeft = 0) shouldBe true
+        chainsOn(TaskKind.CUT, toolLeft = false, blocksLeft = 9) shouldBe false
+        chainsOn(TaskKind.SCOOP, toolLeft = true, blocksLeft = 9) shouldBe false
+    }
+
+    @Test
+    fun `a hand tops up only at half a stack or less, to one stack`() {
+        topUpCount(held = 40, room = 88, stack = 64, free = 500) shouldBe 0
+        topUpCount(held = 32, room = 96, stack = 64, free = 500) shouldBe 32
+        topUpCount(held = 3, room = 125, stack = 64, free = 500) shouldBe 61
+    }
+
+    @Test
+    fun `a top-up stays within the room and the free stock`() {
+        topUpCount(held = 10, room = 20, stack = 64, free = 500) shouldBe 20
+        topUpCount(held = 10, room = 118, stack = 64, free = 7) shouldBe 7
+        topUpCount(held = 10, room = 118, stack = 64, free = -4) shouldBe 0
+        shouldThrow<IllegalArgumentException> { topUpCount(held = -1, room = 0, stack = 64, free = 0) }
+    }
+
+    @Test
+    fun `a moving gem reaches a cell ahead of it at the place ticks`() {
+        // Gem at x 0 walks +x at 0.1 a tick; the cell at x 9 is out of reach now and in reach from tick 20.
+        reachesWhileMoving(0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 9.0, 0.0, 0.0, arrive = 20, dwell = 14, reach = 8.0) shouldBe true
+        reachesWhileMoving(0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 9.0, 0.0, 0.0, arrive = 2, dwell = 14, reach = 8.0) shouldBe false
+    }
+
+    @Test
+    fun `a moving gem leaves a cell behind it before the clip ends`() {
+        // The cell at x -6 is in reach now; by tick 30 + 14 the gem is at x 4.4, 10.4 away.
+        reachesWhileMoving(0.0, 0.0, 0.0, 0.1, 0.0, 0.0, -6.0, 0.0, 0.0, arrive = 30, dwell = 14, reach = 8.0) shouldBe false
+        reachesWhileMoving(0.0, 0.0, 0.0, 0.1, 0.0, 0.0, -6.0, 0.0, 0.0, arrive = 4, dwell = 10, reach = 8.0) shouldBe true
+    }
+
+    @Test
+    fun `a still gem keeps the margin inside the reach`() {
+        reachesWhileMoving(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.4, 0.0, 0.0, arrive = 5, dwell = 14, reach = 8.0) shouldBe true
+        reachesWhileMoving(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.6, 0.0, 0.0, arrive = 5, dwell = 14, reach = 8.0) shouldBe false
+        shouldThrow<IllegalArgumentException> {
+            reachesWhileMoving(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, arrive = -1, dwell = 0, reach = 8.0)
+        }
+    }
+
+    @Test
+    fun `a floor order arrives at once from the spot's own top and from a body a block lower`() {
+        val spot = BlockPos.asLong(23, -51, 28)
+        // Round 10: the body stood with its feet in -51 (a slab top) under a spot whose top is -50.
+        floorOrderArrived(spot, 23.5, -50.0, 28.5, 1.25) shouldBe true
+        floorOrderArrived(spot, 23.6, -50.9, 28.4, 1.25) shouldBe true
+        floorOrderArrived(spot, 25.5, -50.0, 28.5, 1.25) shouldBe false
+        floorOrderArrived(spot, 23.5, -52.0, 28.5, 1.25) shouldBe false
+        shouldThrow<IllegalArgumentException> { floorOrderArrived(spot, 0.0, 0.0, 0.0, -1.0) }
+    }
+
+    @Test
+    fun `the idle move guard trips after orders in a row with no task and no move`() {
+        val guard = IdleMoveGuard(limit = 3, stillSq = 1.0)
+        // The first order has nothing to compare with.
+        guard.record(0.0, 0.0, 0.0, tasks = 0)
+        guard.count shouldBe 0
+        repeat(2) { guard.record(0.2, 0.0, 0.0, tasks = 0) }
+        guard.tripped shouldBe false
+        guard.record(0.0, 0.3, 0.0, tasks = 0)
+        guard.tripped shouldBe true
+        guard.reset()
+        guard.tripped shouldBe false
+        guard.count shouldBe 0
+    }
+
+    @Test
+    fun `a task or a real move clears the idle move guard`() {
+        val guard = IdleMoveGuard(limit = 2, stillSq = 1.0)
+        guard.record(0.0, 0.0, 0.0, tasks = 0)
+        guard.record(0.0, 0.0, 0.0, tasks = 0)
+        guard.record(0.0, 0.0, 0.0, tasks = 2)
+        guard.count shouldBe 0
+        guard.record(0.0, 0.0, 0.0, tasks = 0)
+        guard.record(3.0, 0.0, 0.0, tasks = 0)
+        guard.count shouldBe 0
+        guard.tripped shouldBe false
+        shouldThrow<IllegalArgumentException> { IdleMoveGuard(limit = 0, stillSq = 1.0) }
+    }
+
+    @Test
+    fun `stock put back before a move is unused only for the stocked block`() {
+        val far = BlockPos(31, -49, 39).asLong()
+        stockPutBackUnused(far, 5, 5, Items.PURPUR_STAIRS, Items.PURPUR_STAIRS) shouldBe true
+        stockPutBackUnused(far, 5, 5, Items.PURPUR_STAIRS, Items.PURPUR_BLOCK) shouldBe false
+        stockPutBackUnused(far, 5, 6, Items.PURPUR_STAIRS, Items.PURPUR_STAIRS) shouldBe false
+        stockPutBackUnused(NO_POS, 5, 5, Items.PURPUR_STAIRS, Items.PURPUR_STAIRS) shouldBe false
+        stockPutBackUnused(far, 5, 5, null, null) shouldBe false
+    }
+
+    @Test
+    fun `only cells at or below the target layer and near it vote for its spot`() {
+        val target = BlockPos.asLong(10, 5, 10)
+        votesFor(BlockPos.asLong(10, 5, 10), target, 5, 16) shouldBe true
+        votesFor(BlockPos.asLong(-6, 0, 26), target, 5, 16) shouldBe true
+        votesFor(BlockPos.asLong(10, 6, 10), target, 5, 16) shouldBe false
+        votesFor(BlockPos.asLong(27, 5, 10), target, 5, 16) shouldBe false
+        votesFor(BlockPos.asLong(10, -12, 10), target, 5, 16) shouldBe false
     }
 }

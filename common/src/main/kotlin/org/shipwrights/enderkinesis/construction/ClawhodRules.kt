@@ -63,3 +63,46 @@ internal fun pickupInsert(slots: MutableList<ItemStack>, stack: ItemStack, limit
     }
     return minOf(limit, stack.count) - left
 }
+
+/**
+ * Cells a pocket test reads as solid besides the cell it tests: taken PLACE cells near the carrier that no hand
+ * placed yet. r24 run 3: each crow's-nest floor cell passed alone, and the batches of 3-4 shut the carrier in.
+ */
+internal class PretendSolids(capacity: Int) {
+    init {
+        require(capacity > 0) { "Capacity must be positive: $capacity" }
+    }
+
+    private val cells = LongArray(capacity)
+
+    var size = 0
+        private set
+
+    /** A cell did not fit: the set is short of the cells taken, so the test cannot prove a way out. */
+    var overflow = false
+        private set
+
+    fun clear() {
+        size = 0
+        overflow = false
+    }
+
+    fun add(cell: Long) {
+        if (contains(cell)) return
+        if (size == cells.size) {
+            overflow = true
+            return
+        }
+        cells[size++] = cell
+    }
+
+    fun contains(cell: Long): Boolean {
+        for (i in 0 until size) if (cells[i] == cell) return true
+        return false
+    }
+}
+
+/** Cell ([x], [y], [z]) lies within [range] (Chebyshev) of the carrier's feet ([fx], [fy], [fz]). */
+@Suppress("LongParameterList") // Two unpacked cells and a range: a BlockPos pair would allocate in the pick loop.
+internal fun nearFeet(fx: Int, fy: Int, fz: Int, x: Int, y: Int, z: Int, range: Int): Boolean =
+    maxOf(Math.abs(x - fx), Math.abs(y - fy), Math.abs(z - fz)) <= range

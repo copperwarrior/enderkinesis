@@ -112,12 +112,8 @@ class ClawhodBlock(props: BlockBehaviour.Properties) : Block(props), EntityBlock
         /** The way the hands rest when the column is vertical. */
         val HEADING: DirectionProperty = DirectionProperty.create("heading", Direction.Plane.HORIZONTAL)
 
-        // The core model's boxes (px along the column from the base, then half-width): the 45-degree tier is its
-        // square footprint. The shape for each facing turns the column onto that axis.
-        private val BOXES = arrayOf(
-            doubleArrayOf(0.0, 2.0, 7.0), doubleArrayOf(2.0, 4.0, 7.0),
-            doubleArrayOf(4.0, 6.0, 3.5), doubleArrayOf(6.0, 13.0, 2.5),
-        )
+        // Two tiers (px along the column from the base, then half-width): VS2 makes a block with more boxes a full cube.
+        private val BOXES = arrayOf(doubleArrayOf(0.0, 4.0, 7.0), doubleArrayOf(4.0, 13.0, 2.5))
 
         private val SHAPES: Array<VoxelShape> = Array(Direction.values().size) { i -> shapeFor(Direction.values()[i]) }
 

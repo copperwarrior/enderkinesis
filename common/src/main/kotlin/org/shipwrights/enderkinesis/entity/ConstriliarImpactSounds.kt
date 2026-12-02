@@ -13,9 +13,9 @@ import org.valkyrienskies.core.api.physics.ContactPoint
 import org.valkyrienskies.mod.api.vsApi
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.shipObjectWorld
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.function.BiFunction
-import kotlin.math.abs
 import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.core.api.VsBeta
 
@@ -66,8 +66,8 @@ object ConstriliarImpactSounds {
             if (contact.separation > ConstriliarContacts.TOUCH_SEPARATION) continue
             val v = contact.velocity
             val n = contact.normal
-            // VS2 does not fix which body is A, so the sign of v·n means nothing.
-            val approach = abs(v.x() * n.x() + v.y() * n.y() + v.z() * n.z())
+            // Normal points B to A and velocity is vA - vB, so a positive value is approach.
+            val approach = -(v.x() * n.x() + v.y() * n.y() + v.z() * n.z())
             if (approach > peak) {
                 peak = approach
                 at = contact
@@ -127,6 +127,9 @@ object ConstriliarImpactSounds {
         // VS2 puts the point on either surface: step it toward the centre of mass until it meets a block.
         val local = ship.transform.worldToShip.transformPosition(Vector3d(hit.x, hit.y, hit.z))
         val com = ship.inertiaData.centerOfMass
+        // Body axes from the centre of mass: +y is the top, so a ceiling scrape and a side scrape read apart.
+        val rel = String.format(Locale.ROOT, "rel=(%.1f,%.1f,%.1f)", local.x - com.x(), local.y - com.y(), local.z - com.z())
+        val touched = BuiltInRegistries.BLOCK.getKey(level.getBlockState(BlockPos.containing(hit.x, hit.y, hit.z)).block).path
         val step = Vector3d(com).sub(local)
         if (step.lengthSquared() > 1.0e-8) step.normalize(WHERE_STEP)
         val cell = BlockPos.MutableBlockPos()
@@ -134,10 +137,10 @@ object ConstriliarImpactSounds {
             cell.set(local.x, local.y, local.z)
             val state = level.getBlockState(cell)
             if (!state.isAir) return "at ${BuiltInRegistries.BLOCK.getKey(state.block).path} " +
-                "${state.values.entries.joinToString(",") { e -> "${e.key.name}=${e.value}" }} against $against"
+                "${state.values.entries.joinToString(",") { e -> "${e.key.name}=${e.value}" }} against $against $rel world=$touched"
             local.add(step)
         }
-        return "at ? against $against"
+        return "at ? against $against $rel world=$touched"
     }
 
     /** In singleplayer the JVM lives across worlds, and VS2 ids start again in each save. */

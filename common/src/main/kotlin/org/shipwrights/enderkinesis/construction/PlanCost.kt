@@ -12,29 +12,43 @@ import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.CandleBlock
 import net.minecraft.world.level.block.CandleCakeBlock
+import net.minecraft.world.level.block.CarpetBlock
+import net.minecraft.world.level.block.CrossCollisionBlock
 import net.minecraft.world.level.block.DirtPathBlock
 import net.minecraft.world.level.block.EndGatewayBlock
 import net.minecraft.world.level.block.EndPortalBlock
 import net.minecraft.world.level.block.FarmBlock
+import net.minecraft.world.level.block.FenceGateBlock
 import net.minecraft.world.level.block.FlowerPotBlock
 import net.minecraft.world.level.block.GameMasterBlock
+import net.minecraft.world.level.block.HugeMushroomBlock
 import net.minecraft.world.level.block.LeverBlock
 import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.NetherPortalBlock
 import net.minecraft.world.level.block.PinkPetalsBlock
+import net.minecraft.world.level.block.PipeBlock
+import net.minecraft.world.level.block.RedStoneWireBlock
 import net.minecraft.world.level.block.SeaPickleBlock
 import net.minecraft.world.level.block.SlabBlock
 import net.minecraft.world.level.block.SnowLayerBlock
+import net.minecraft.world.level.block.SnowyDirtBlock
 import net.minecraft.world.level.block.SpawnerBlock
+import net.minecraft.world.level.block.StairBlock
+import net.minecraft.world.level.block.TripWireBlock
 import net.minecraft.world.level.block.TurtleEggBlock
+import net.minecraft.world.level.block.WallBlock
 import net.minecraft.world.level.block.piston.MovingPistonBlock
 import net.minecraft.world.level.block.piston.PistonHeadBlock
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.BedPart
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
+import net.minecraft.world.level.block.state.properties.BooleanProperty
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
+import net.minecraft.world.level.block.state.properties.EnumProperty
 import net.minecraft.world.level.block.state.properties.Property
+import net.minecraft.world.level.block.state.properties.RedstoneSide
 import net.minecraft.world.level.block.state.properties.SlabType
+import net.minecraft.world.level.block.state.properties.WallSide
 
 sealed interface PlanCost {
     /** Nothing to place: air, or the second half of a two-block part. */
@@ -141,7 +155,41 @@ private fun <T : Comparable<T>> BlockState.resetUnless(property: Property<T>, pl
  */
 fun BlockState.forPlanMatch(): BlockState = PLAN_MATCHES.getOrPut(this) { computePlanMatch() }
 
-private fun BlockState.computePlanMatch(): BlockState = paidState().withoutWater().withoutPower().withDefault(BlockStateProperties.LIT)
+private fun BlockState.computePlanMatch(): BlockState =
+    paidState().withoutWater().withoutPower().withDefault(BlockStateProperties.LIT).withoutNeighbourShape()
+
+/**
+ * Properties that `updateShape` sets from the neighbours (fence and pane links, stair corners, carpet drapes). A
+ * structure file keeps whatever its save held, so a correct block never matched it.
+ */
+private fun BlockState.withoutNeighbourShape(): BlockState = when (block) {
+    is CrossCollisionBlock, is CarpetBlock, is TripWireBlock -> withDefaults(SIDE_LINKS)
+    is PipeBlock, is HugeMushroomBlock -> withDefaults(ALL_LINKS)
+    is WallBlock -> withDefault(BlockStateProperties.UP).withDefaults(WALL_SIDES)
+    is StairBlock -> withDefault(BlockStateProperties.STAIRS_SHAPE)
+    is FenceGateBlock -> withDefault(BlockStateProperties.IN_WALL)
+    is SnowyDirtBlock -> withDefault(BlockStateProperties.SNOWY)
+    is RedStoneWireBlock -> withDefaults(WIRE_SIDES)
+    else -> this
+}
+
+private fun <T : Comparable<T>> BlockState.withDefaults(properties: List<Property<T>>): BlockState {
+    var out = this
+    for (property in properties) out = out.withDefault(property)
+    return out
+}
+
+private val SIDE_LINKS: List<BooleanProperty> = listOf(
+    BlockStateProperties.NORTH, BlockStateProperties.EAST, BlockStateProperties.SOUTH, BlockStateProperties.WEST,
+)
+private val ALL_LINKS: List<BooleanProperty> = SIDE_LINKS + listOf(BlockStateProperties.UP, BlockStateProperties.DOWN)
+private val WALL_SIDES: List<EnumProperty<WallSide>> = listOf(
+    BlockStateProperties.NORTH_WALL, BlockStateProperties.EAST_WALL, BlockStateProperties.SOUTH_WALL, BlockStateProperties.WEST_WALL,
+)
+private val WIRE_SIDES: List<EnumProperty<RedstoneSide>> = listOf(
+    BlockStateProperties.NORTH_REDSTONE, BlockStateProperties.EAST_REDSTONE,
+    BlockStateProperties.SOUTH_REDSTONE, BlockStateProperties.WEST_REDSTONE,
+)
 
 private fun <T : Comparable<T>> BlockState.withDefault(property: Property<T>): BlockState =
     if (hasProperty(property)) setValue(property, block.defaultBlockState().getValue(property)) else this

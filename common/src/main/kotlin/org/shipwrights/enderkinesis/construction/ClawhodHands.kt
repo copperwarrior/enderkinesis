@@ -1,5 +1,7 @@
 package org.shipwrights.enderkinesis.construction
 
+import it.unimi.dsi.fastutil.objects.Reference2IntMap
+import it.unimi.dsi.fastutil.objects.Reference2IntMaps
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.world.item.Item
@@ -49,6 +51,58 @@ internal fun withinReach(x: Double, y: Double, z: Double, bx: Int, by: Int, bz: 
     val dy = by + 0.5 - y
     val dz = bz + 0.5 - z
     return dx * dx + dy * dy + dz * dz <= reach * reach
+}
+
+/** A walking carrier's gem keeps a cell this far inside the reach at the hand's predicted place ticks (blocks). */
+const val MOVING_REACH_MARGIN = 0.5
+
+/** The gem moves at least this fast (blocks per tick) before picks plan for where it will be. */
+const val MOVING_GEM_SPEED = 0.02
+
+/**
+ * True when a gem at ([gx], [gy], [gz]) that moves ([vx], [vy], [vz]) blocks per tick reaches the point ([px], [py],
+ * [pz]), [margin] inside [reach], at tick [arrive] and at tick [arrive] + [dwell]. The path is straight, so the two
+ * ends bound the whole place clip: a hand of a walking carrier finishes a cell behind it or starts one ahead of it.
+ */
+@Suppress("LongParameterList") // Plain values keep it testable without a level.
+internal fun reachesWhileMoving(
+    gx: Double, gy: Double, gz: Double, vx: Double, vy: Double, vz: Double,
+    px: Double, py: Double, pz: Double, arrive: Int, dwell: Int, reach: Double, margin: Double = MOVING_REACH_MARGIN,
+): Boolean {
+    require(arrive >= 0 && dwell >= 0) { "Ticks must not be negative: arrive=$arrive dwell=$dwell" }
+    val r = reach - margin
+    if (r <= 0.0) return false
+    val end = (arrive + dwell).toDouble()
+    return pointWithin(gx + vx * arrive, gy + vy * arrive, gz + vz * arrive, px, py, pz, r) &&
+        pointWithin(gx + vx * end, gy + vy * end, gz + vz * end, px, py, pz, r)
+}
+
+@Suppress("LongParameterList") // Two points and a radius.
+private fun pointWithin(x: Double, y: Double, z: Double, px: Double, py: Double, pz: Double, r: Double): Boolean {
+    val dx = px - x
+    val dy = py - y
+    val dz = pz - z
+    return dx * dx + dy * dy + dz * dz <= r * r
+}
+
+/**
+ * A hand goes on from its last cell to its next pick, not home: a cut while it has its tool (a broken tool sends it
+ * home for a new one), a place or fix while it has blocks left.
+ */
+internal fun chainsOn(kind: TaskKind, toolLeft: Boolean, blocksLeft: Int): Boolean = when (kind) {
+    TaskKind.CUT -> toolLeft
+    TaskKind.PLACE, TaskKind.FIX -> blocksLeft > 0
+    TaskKind.SCOOP -> false
+}
+
+/**
+ * How many more a hand that holds [held] of a block takes at a supply: none while it holds over half a [stack],
+ * else up to one stack, within its [room] and the supply's [free] stock.
+ */
+internal fun topUpCount(held: Int, room: Int, stack: Int, free: Int): Int {
+    require(held >= 0 && room >= 0 && stack > 0) { "Bad top-up input: held=$held room=$room stack=$stack" }
+    if (held * 2 > stack) return 0
+    return maxOf(0, minOf(stack - held, room, free))
 }
 
 /** Ticks a hand needs to fly [distance] blocks: at least one. */
@@ -122,6 +176,53 @@ internal fun handTake(slots: MutableList<ItemStack>, item: Item, count: Int): In
 
 private const val DEFAULT_STACK = 64
 
+/**
+ * The item a stock-up gives a second empty hand: [first] again while the plan needs more of it than [oneHand]
+ * holds; else the other item with the largest [pending] count that [inSupply] has. Null for none: a second hand of
+ * [first] that one hand covers comes back to be unloaded.
+ */
+internal fun <T : Any> secondStockItem(pending: Reference2IntMap<T>, first: T, oneHand: Int, inSupply: (T) -> Boolean): T? {
+    require(oneHand >= 0) { "One hand's room must not be negative: $oneHand" }
+    if (pending.getInt(first) > oneHand) return first
+    var best: T? = null
+    var bestCount = 0
+    for (e in Reference2IntMaps.fastIterable(pending)) {
+        val item = e.key
+        if (item === first || e.intValue <= bestCount || !inSupply(item)) continue
+        best = item
+        bestCount = e.intValue
+    }
+    return best
+}
+
+/**
+ * [secondStockItem] by the [near] counts of the open cells round the carrier's destination first, then by [all] the
+ * job's counts: the job-wide top item often had no cell at the destination, and that hand idled there.
+ */
+@Suppress("LongParameterList") // Two counts, the first item, one hand's room and the supply test.
+internal fun <T : Any> nearSecondStockItem(
+    near: Reference2IntMap<T>, all: Reference2IntMap<T>, first: T, oneHand: Int, inSupply: (T) -> Boolean,
+): T? = secondStockItem(near, first, oneHand, inSupply) ?: secondStockItem(all, first, oneHand, inSupply)
+
+/** A leftover fills at most this part of a stack: 1 / [REMNANT_DIVISOR]. */
+const val REMNANT_DIVISOR = 4
+
+/**
+ * True when a hand's [held] blocks are a remnant of a [stack]. At a stock-up a remnant goes back to the supply: one
+ * stair held for a far cell kept the hand from every stock-up for minutes.
+ */
+internal fun isRemnant(held: Int, stack: Int): Boolean {
+    require(held >= 0 && stack > 0) { "Bad remnant input: held=$held stack=$stack" }
+    return held in 1..maxOf(1, stack / REMNANT_DIVISOR)
+}
+
+/**
+ * A remnant goes back only when it is left over from work. Blocks fetched since the carrier's last move ([fetchMove]
+ * equals [movesSent]) are the load for the next stop: putting them back made a fetch / put-back loop at the supply.
+ */
+internal fun putsRemnantBack(held: Int, stack: Int, fetchMove: Int, movesSent: Int): Boolean =
+    fetchMove != movesSent && isRemnant(held, stack)
+
 /** Rings of [WORK_SPOT_OFFSETS] at scale 1: a floor further out than the reach less the stop margin never reaches. */
 const val WORK_SPOT_RINGS = 6
 
@@ -155,6 +256,9 @@ internal fun spotRank(spotClass: Byte): Int = if (spotClass == SPOT_TOP) 1 else 
 
 /** Pending cells of a layer that one spot choice counts at most. */
 const val COVER_CAP = 256
+
+/** Cells a far cell opens ([openedCells]) that one spot choice counts at most. */
+const val OPEN_CAP = 16
 
 /**
  * The best floor (packed pos, in the walk frame) to stand the carrier on, or [NO_POS]. A floor puts the gem at its
@@ -209,6 +313,11 @@ internal fun chooseWorkSpot(
     }
     return best
 }
+
+/** Plan cell [pos] may vote for a spot round [target]: no higher than layer [maxY] and within [box] on every axis. */
+internal fun votesFor(pos: Long, target: Long, maxY: Int, box: Int): Boolean =
+    BlockPos.getY(pos) <= maxY && Math.abs(BlockPos.getY(pos) - BlockPos.getY(target)) <= box &&
+        Math.abs(BlockPos.getX(pos) - BlockPos.getX(target)) <= box && Math.abs(BlockPos.getZ(pos) - BlockPos.getZ(target)) <= box
 
 /** How many of the other [targets] and of the [cover] points a gem planned at ([x], [y], [z]) reaches. */
 @Suppress("LongParameterList") // Plain values keep it testable without a level.
@@ -296,6 +405,63 @@ internal fun plannedReachTo(
     val dz = pz - z
     val h = Math.sqrt(dx * dx + dz * dz) + margin
     return h * h + dy * dy <= reach * reach
+}
+
+/**
+ * Stock fetched for cell [far] goes back in the hand that holds it ([held] is [stocked]) before the carrier made a
+ * move since the stock-up: the search there found no cell for that block.
+ */
+internal fun stockPutBackUnused(far: Long, stockMoves: Int, movesSent: Int, stocked: Item?, held: Item?): Boolean =
+    far != NO_POS && stockMoves == movesSent && stocked != null && held === stocked
+
+/**
+ * A floor order to [spot] from a body at ([x], [y], [z]) arrives at once ([radius] is the order's arrival radius):
+ * the carrier does not move, so the planned gem there says nothing the real gem does not.
+ */
+internal fun floorOrderArrived(spot: Long, x: Double, y: Double, z: Double, radius: Double): Boolean {
+    require(radius >= 0.0) { "Radius must not be negative: $radius" }
+    val dx = BlockPos.getX(spot) + 0.5 - x
+    val dy = BlockPos.getY(spot) + 1.0 - y
+    val dz = BlockPos.getZ(spot) + 0.5 - z
+    return dx * dx + dy * dy + dz * dz <= radius * radius
+}
+
+/**
+ * Counts carrier orders in a row that gave no task and left the body where the order before left it. Round 10 sent
+ * the carrier to the spot it stood on 171 times in 13 minutes.
+ */
+internal class IdleMoveGuard(private val limit: Int, private val stillSq: Double) {
+    init {
+        require(limit > 0 && stillSq >= 0.0) { "Bad guard limit $limit or still distance $stillSq" }
+    }
+
+    var count = 0
+        private set
+    private var lastX = Double.NaN
+    private var lastY = Double.NaN
+    private var lastZ = Double.NaN
+
+    val tripped: Boolean get() = count >= limit
+
+    /** Records one order sent from ([x], [y], [z]) after [tasks] tasks since the last order. */
+    fun record(x: Double, y: Double, z: Double, tasks: Int) {
+        val dx = x - lastX
+        val dy = y - lastY
+        val dz = z - lastZ
+        // NaN on the first order fails the compare, so it never counts.
+        val still = dx * dx + dy * dy + dz * dz <= stillSq
+        count = if (tasks == 0 && still) count + 1 else 0
+        lastX = x
+        lastY = y
+        lastZ = z
+    }
+
+    fun reset() {
+        count = 0
+        lastX = Double.NaN
+        lastY = Double.NaN
+        lastZ = Double.NaN
+    }
 }
 
 private fun contains(values: LongArray, count: Int, value: Long): Boolean {

@@ -641,6 +641,9 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
     /** The Clawhod (worker id) whose move order this walker carries out now, so Clawhods on one body take turns. */
     internal var moveClaim: UUID? = null
 
+    /** The route planner closed cell ([x], [y], [z]) of frame [frameId] (-1: the world) after stalls there. */
+    internal fun stallBlocks(frameId: Long, x: Int, y: Int, z: Int): Boolean = surfaceNav.stallBlocks(frameId, x, y, z)
+
     /** The cells the body and its whole load fill, per layer, as the route planner needs them free. */
     internal fun navShape(): ConstriliarCargoShape {
         updateNavClearance()
@@ -1005,6 +1008,8 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
     }
 
     override fun tick() {
+        // noPhysics is not synced: without it the client hull sweep (VS2 27cfa7da) pushes the riding brain out of its own ship.
+        if (level().isClientSide) noPhysics = hasBackShip()
         super.tick()
         if (!level().isClientSide) {
             refreshTrackedGoTarget(level() as ServerLevel)
@@ -2418,7 +2423,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
                     jump.ticks + 1 < JUMP_CROUCH_TICKS -> jump.copy(ticks = jump.ticks + 1)
                     // The legs push off: without two feet down there is nothing to push on.
                     serverGait.stanceCount() < JUMP_MIN_STANCE -> ConstriliarJumpState.Idle
-                    else -> ConstriliarJumpState.Flight(launchToward(controller, jump.target))
+                    else -> launchToward(controller, jump.target)
                 }
             }
             is ConstriliarJumpState.Flight -> {
@@ -2432,10 +2437,18 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
     private fun approachJump(level: ServerLevel, moveVel: Vector3d) {
         if (isSitting()) return
         val segment = surfaceNav.activeJumpSegment() ?: return
-        val takeoff = surfaceNav.nodeWorldCenter(level, segment.first)
-        if (position().distanceToSqr(takeoff) < JUMP_TAKEOFF_ARRIVE_SQ) {
+        val landing = surfaceNav.nodeWorldCenter(level, segment.second)
+        val takeoff = jumpTakeoffPoint(surfaceNav.nodeWorldCenter(level, segment.first), landing)
+        val arrived = if (takeoff.y - landing.y >= JUMP_DROP_FALL) {
+            val dx = takeoff.x - x
+            val dz = takeoff.z - z
+            dx * dx + dz * dz < JUMP_DROP_ARRIVE_SQ
+        } else {
+            position().distanceToSqr(takeoff) < JUMP_TAKEOFF_ARRIVE_SQ
+        }
+        if (arrived) {
             voice(EKSounds.CONSTRILIAR_JUMP, 0.6f)
-            jumpState = ConstriliarJumpState.Crouch(segment.second, surfaceNav.nodeWorldCenter(level, segment.second))
+            jumpState = ConstriliarJumpState.Crouch(segment.second, landing)
             return
         }
         // Re-aim the walk at the take-off, not across the gap.
@@ -2447,17 +2460,32 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         }
     }
 
-    /** Queues a ballistic launch that lands on [target]; returns the hover-suppress ticks. */
-    private fun launchToward(controller: ConstriliarShipController, target: Vec3): Int {
+    /** Queues a ballistic launch that lands on [target]; returns the flight with its hover hold. */
+    private fun launchToward(controller: ConstriliarShipController, target: Vec3): ConstriliarJumpState.Flight {
         val dx = target.x - x
         val dz = target.z - z
-        val flightTime = JUMP_TIME_BASE + JUMP_TIME_PER_BLOCK * Math.sqrt(dx * dx + dz * dz)
+        val gravity = level().gravity()
+        val fall = y - target.y
+        val flightTime = jumpFlightTime(Math.sqrt(dx * dx + dz * dz), fall, gravity)
         controller.queueLaunch(
             dx / flightTime,
-            (target.y - y) / flightTime + 0.5 * level().gravity() * flightTime,
+            (target.y - y) / flightTime + 0.5 * gravity * flightTime,
             dz / flightTime,
         )
-        return Math.max(4, (flightTime * 20.0 * 0.5).toInt())
+        val suppress = Math.max(4, (flightTime * 20.0 * 0.5).toInt())
+        val release = if (fall >= JUMP_DROP_FALL) y - JUMP_DROP_CLEAR else Double.POSITIVE_INFINITY
+        return ConstriliarJumpState.Flight(suppress, releaseBelowY = release)
+    }
+
+    /** A deep drop past its hover hold that stopped above the take-off lies on the ledge: the flight ends, the hover
+     *  takes the ledge again, and the follower replans. Else it waited out the whole flight cap. */
+    private fun watchFlight(loaded: ServerShip) {
+        val jump = jumpState as? ConstriliarJumpState.Flight ?: return
+        val vy = loaded.velocity.y()
+        val rested = jump.releaseBelowY.isFinite() && jump.ticks >= jump.suppressTicks && y > jump.releaseBelowY &&
+            Math.abs(vy) < JUMP_REST_VY
+        if (!rested) return
+        jumpState = ConstriliarJumpState.Idle
     }
 
     private fun driveOnSurface(
@@ -2469,6 +2497,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         node: ConstriliarSurfaceNavigator.Node?,
     ) {
         val lift = currentLift()
+        watchFlight(loaded)
         val surface = supportSurface(level, plate, moveVel, lift)
         if (surface != null) {
             setRideHover(controller, rideBase(surface), lift)
@@ -2622,21 +2651,21 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
     /** Where the body is held up this tick, or null in free fall: the plate's rays, else
      *  the standing feet, else a leg that catches a surface as the body falls past it. */
     private fun supportSurface(level: ServerLevel, plate: Vector3d, moveVel: Vector3d, lift: Double): Vec3? {
+        // Mid-jump: the hover must not fight the ballistic arc — suppress it until the
+        // arc is past its apex, then let it reacquire and cushion the landing.
+        val jump = jumpState
+        if (jump is ConstriliarJumpState.Flight && (jump.ticks < jump.suppressTicks || y > jump.releaseBelowY)) {
+            feetCarry = false
+            return null
+        }
         var surface = sampleHoverSurface(level, plate, moveVel, lift)
         feetCarry = surface == null
         if (surface == null) surface = footSupport(plate, lift)
         feetCarry = feetCarry && surface != null
-        // Mid-jump: the hover must not fight the ballistic arc — suppress it until the
-        // arc is past its apex, then let it reacquire and cushion the landing.
-        val jump = jumpState
-        if (jump is ConstriliarJumpState.Flight) {
-            if (jump.ticks < jump.suppressTicks) {
-                surface = null
-            } else if (surface != null) {
-                voice(EKSounds.CONSTRILIAR_LAND, 0.6f)
-                lastLandSoundAt = level.gameTime
-                jumpState = ConstriliarJumpState.Idle
-            }
+        if (jump is ConstriliarJumpState.Flight && surface != null) {
+            voice(EKSounds.CONSTRILIAR_LAND, 0.6f)
+            lastLandSoundAt = level.gameTime
+            jumpState = ConstriliarJumpState.Idle
         }
         if (surface != null) serverGait.releaseCatch()
         // Falling: a leg that meets a surface grips it, and the body hangs there.
@@ -3493,6 +3522,33 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         private const val JUMP_TIME_BASE = 0.35
         private const val JUMP_TIME_PER_BLOCK = 0.07
         private const val JUMP_FLIGHT_MAX_TICKS = 60
+        /** A launch this far down is a deep drop; its hover stays off until the body is this far under the take-off. */
+        private const val JUMP_DROP_FALL = 2.5
+        private const val JUMP_DROP_CLEAR = 1.5
+        /** Lift-off height (m) of a deep drop. */
+        private const val JUMP_DROP_LIFT = 0.4
+        /** Vertical speed (m/s) under which a drop past its hover hold, still above the take-off, has come to rest there. */
+        private const val JUMP_REST_VY = 0.3
+        /** Horizontal reach (m) at which a deep drop counts as over its landing column. */
+        private const val JUMP_DROP_ARRIVE_SQ = 0.25 * 0.25
+
+        /**
+         * A deep drop leaves from over its landing column, not from the ledge node: in r36, 194 of 218 drop launches
+         * from the ledge node came to rest on the lip.
+         */
+        internal fun jumpTakeoffPoint(takeoff: Vec3, landing: Vec3): Vec3 =
+            if (takeoff.y - landing.y >= JUMP_DROP_FALL) Vec3(landing.x, takeoff.y, landing.z) else takeoff
+
+        /**
+         * A flight shorter than the free fall to a lower landing launches down into the take-off ledge and bounces. A deep
+         * drop also lifts off by [JUMP_DROP_LIFT]: launched level, the planted feet and the ledge ate the sideways push.
+         */
+        internal fun jumpFlightTime(horizontal: Double, fall: Double, gravity: Double): Double {
+            val base = JUMP_TIME_BASE + JUMP_TIME_PER_BLOCK * horizontal
+            if (fall <= 0.0 || gravity <= 0.0) return base
+            val vy0 = if (fall >= JUMP_DROP_FALL) Math.sqrt(2.0 * gravity * JUMP_DROP_LIFT) else 0.0
+            return maxOf(base, (vy0 + Math.sqrt(vy0 * vy0 + 2.0 * gravity * fall)) / gravity)
+        }
 
         /** Face-transition steering: below this smoothUp·pathUp agreement the walker is
          *  mid-corner (stall detection pauses), and up to TRANSITION_DRIVE_KEEP of the

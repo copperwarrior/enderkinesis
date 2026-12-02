@@ -44,4 +44,44 @@ class ClawhodRulesTest {
     fun `a negative held count is refused`() {
         shouldThrow<IllegalArgumentException> { FetchRefusal().refuse(ballast, epoch = 0, held = null, count = -1) }
     }
+
+    @Test
+    fun `pretend solids hold each cell once`() {
+        val set = PretendSolids(3)
+        set.add(7L)
+        set.add(7L)
+        set.add(-2L)
+        set.size shouldBe 2
+        set.contains(7L) shouldBe true
+        set.contains(-2L) shouldBe true
+        set.contains(8L) shouldBe false
+        set.overflow shouldBe false
+    }
+
+    @Test
+    fun `a full pretend set marks overflow`() {
+        val set = PretendSolids(2)
+        set.add(1L)
+        set.add(2L)
+        set.add(3L)
+        set.overflow shouldBe true
+        set.contains(3L) shouldBe false
+        set.clear()
+        set.size shouldBe 0
+        set.overflow shouldBe false
+        set.contains(1L) shouldBe false
+    }
+
+    @Test
+    fun `a pretend set needs room`() {
+        shouldThrow<IllegalArgumentException> { PretendSolids(0) }
+    }
+
+    @Test
+    fun `near feet is a cube round the feet`() {
+        nearFeet(25, -35, 28, 23, -37, 30, 2) shouldBe true
+        nearFeet(25, -35, 28, 22, -37, 30, 2) shouldBe false
+        nearFeet(25, -35, 28, 25, -32, 28, 3) shouldBe true
+        nearFeet(25, -35, 28, 25, -31, 28, 3) shouldBe false
+    }
 }
