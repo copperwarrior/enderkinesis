@@ -1,9 +1,9 @@
 {
-  "feature": "enderkinesis:mundane_ore",
+  "feature": "enderkinesis:mundane_concretion",
   "placement": [
     {
       "type": "minecraft:rarity_filter",
-      "chance": 2
+      "chance": 128
     },
     {
       "type": "minecraft:in_square"

@@ -206,10 +206,6 @@
     "mass": 20.0
   },
   {
-    "block": "enderkinesis:mundane_ore",
-    "mass": 2700.0
-  },
-  {
     "block": "enderkinesis:ender_astrolabe",
     "mass": 1600.0
   },

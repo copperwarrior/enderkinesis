@@ -41,7 +41,7 @@ val canSpawnIn: TagKey<Biome> = TagKey.create(
         BiomeModifications.addFeature(
             BiomeSelectors.tag(BiomeTags.IS_OVERWORLD),
             GenerationStep.Decoration.UNDERGROUND_ORES,
-            ResourceKey.create(Registries.PLACED_FEATURE, EnderkinesisMod.id("mundane_ore"))
+            ResourceKey.create(Registries.PLACED_FEATURE, EnderkinesisMod.id("mundane_concretion"))
         )
     }
 }

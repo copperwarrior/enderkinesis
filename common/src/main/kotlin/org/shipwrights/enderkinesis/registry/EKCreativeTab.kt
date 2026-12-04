@@ -250,7 +250,6 @@ object EKCreativeTab {
             output.accept(EKItems.CROWN_OF_THE_DARK_STAR.get())
 
             // General: materials, tools
-            output.accept(EKItems.MUNDANE_ORE_ITEM.get())
             output.accept(EKItems.MUNDANE_STONE.get())
             output.accept(EKItems.ULDER_CITRINE.get())
             output.accept(EKItems.ULDER_ONYX.get())

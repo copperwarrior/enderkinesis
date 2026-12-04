@@ -3,9 +3,11 @@ package org.shipwrights.enderkinesis.mixin;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.shipwrights.enderkinesis.body.GamylanCageEntityCollision;
+import org.shipwrights.enderkinesis.body.MundaneConcretionEntityCollision;
 import org.shipwrights.enderkinesis.body.OrbEntityCollision;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -48,11 +50,13 @@ public abstract class EntityOrbCollisionMixin {
     private Vec3 enderkinesis$collideWithOrbBodies(
         Entity self, Vec3 movement, Operation<Vec3> collide
     ) {
-        // Most worlds have no orb and no cage; each entity move goes through here on the two sides.
-        if (!OrbEntityCollision.mayCollide(self.level()) && !GamylanCageEntityCollision.mayCollide(self.level())) {
+        // Worldgen concretions exist in most worlds, so cull them by distance.
+        final AABB box = self.getBoundingBox();
+        final Level level = self.level();
+        if (!OrbEntityCollision.mayCollide(level) && !GamylanCageEntityCollision.mayCollide(level)
+            && !MundaneConcretionEntityCollision.INSTANCE.mayMeet(box, movement, level)) {
             return collide.call(self, movement);
         }
-        final AABB box = self.getBoundingBox();
         // Subdivide long sweeps so a high-speed entity can't tunnel
         // through the orb sphere in one tick. 0.5 m per substep is a
         // good balance — finer than the orb radius (1.5) so a single
@@ -73,6 +77,9 @@ public abstract class EntityOrbCollisionMixin {
             );
             partial = GamylanCageEntityCollision.adjustMovement(
                 self, partial, sweptBox, self.level()
+            );
+            partial = MundaneConcretionEntityCollision.INSTANCE.adjustMovement(
+                self, partial, sweptBox, self.level(), movement
             );
             if (partial.distanceToSqr(substep) > 1.0e-12) {
                 finalMovement = previousMovement.add(partial);

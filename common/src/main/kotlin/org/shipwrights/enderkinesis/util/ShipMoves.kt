@@ -12,6 +12,7 @@ import org.joml.Matrix3d
 import org.joml.Matrix4d
 import org.joml.Vector3d
 import org.shipwrights.enderkinesis.block.HeartOfTheWildManager
+import org.shipwrights.enderkinesis.body.MundaneConcretionMoves
 import org.shipwrights.enderkinesis.blockentity.OrbOfLinkingBlockEntity
 import org.shipwrights.enderkinesis.item.ShipCloakingTracker
 import org.shipwrights.enderkinesis.item.WyllandTomeManager
@@ -33,7 +34,7 @@ object ShipMoves {
 
     /** Called at once: a weld deletes the source ship before the end of the tick. */
     private val MANAGERS: List<ShipMoveListener> =
-        listOf(HeartOfTheWildManager, WyllandTomeManager, ShipCloakingTracker)
+        listOf(HeartOfTheWildManager, WyllandTomeManager, ShipCloakingTracker, MundaneConcretionMoves)
 
     // Game thread only, cleared at the end of each level tick.
     private val pending = ArrayList<Pair<ServerLevel, ShipBlockMove>>()

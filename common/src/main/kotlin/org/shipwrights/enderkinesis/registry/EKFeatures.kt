@@ -25,6 +25,12 @@ object EKFeatures {
     val CREPUSCULITE_GEODE: RegistrySupplier<Feature<*>> =
         FEATURES.register("crepusculite_geode") { CrepusculiteGeodeFeature(NoneFeatureConfiguration.CODEC) }
 
+    /** Referenced by `data/enderkinesis/worldgen/configured_feature/mundane_concretion.json`. */
+    val MUNDANE_CONCRETION: RegistrySupplier<Feature<*>> =
+        FEATURES.register("mundane_concretion") {
+            org.shipwrights.enderkinesis.worldgen.MundaneConcretionFeature(NoneFeatureConfiguration.CODEC)
+        }
+
     val WOHLON_UNDERSTORY: RegistrySupplier<Feature<*>> =
         FEATURES.register("wohlon_understory") { WohlonUnderstoryFeature(NoneFeatureConfiguration.CODEC) }
 

@@ -1,6 +1,6 @@
 {
   "type": "forge:add_features",
   "biomes": "#minecraft:is_overworld",
-  "features": "enderkinesis:mundane_ore",
+  "features": "enderkinesis:mundane_concretion",
   "step": "underground_ores"
 }

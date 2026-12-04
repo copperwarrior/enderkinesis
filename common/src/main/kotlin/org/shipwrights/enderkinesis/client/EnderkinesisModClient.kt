@@ -172,6 +172,7 @@ object EnderkinesisModClient {
 
         // Wand of Ga'Mylan cage S2C receivers (added / removed / hp).
         org.shipwrights.enderkinesis.client.GamylanCageNetworkClient.init()
+        MundaneConcretionClient.init()
         SpellNetworkClient.init()
         ConcealmentNetworkClient.init()
         FramedSketches.init()

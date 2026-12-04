@@ -9,4 +9,5 @@ fun GamylanCageData.holdsOwnGravity(): Boolean =
 
 /** True when the body's own controller cancels its gravity, so a second cancel would lift it. */
 fun ServerLevel.bodyHoldsOwnGravity(bodyId: Long): Boolean =
-    OrbBodyRegistry.contains(this, bodyId) || GamylanCageRegistry.get(this, bodyId)?.holdsOwnGravity() == true
+    OrbBodyRegistry.contains(this, bodyId) || GamylanCageRegistry.get(this, bodyId)?.holdsOwnGravity() == true ||
+        MundaneConcretions.get(this, bodyId) != null

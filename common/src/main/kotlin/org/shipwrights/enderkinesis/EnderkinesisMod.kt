@@ -187,10 +187,17 @@ object EnderkinesisMod {
                 .useJacksonSerializer()
                 .build()
         )
+        // Saved with the concretion body: VS2's body list is the only concretion record.
+        vsCore.registerAttachment(
+            vsCore.newAttachmentRegistrationBuilder(org.shipwrights.enderkinesis.body.MundaneConcretionHold::class.java)
+                .useJacksonSerializer()
+                .build()
+        )
         org.shipwrights.enderkinesis.body.OrbGravityCanceller.register()
         org.shipwrights.enderkinesis.physics.BodyForceQueue.register()
         org.shipwrights.enderkinesis.physics.HeldPushes.register()
         org.shipwrights.enderkinesis.physics.BodyBuoyancy.register()
+        org.shipwrights.enderkinesis.physics.ConcretionLift.register()
         dev.architectury.event.events.common.LifecycleEvent.SERVER_LEVEL_LOAD.register { level ->
             org.shipwrights.enderkinesis.body.OrbBodyRegistry.rehydrate(level)
         }
@@ -263,6 +270,7 @@ object EnderkinesisMod {
         org.shipwrights.enderkinesis.block.WohlonRollingWaters.init()
         org.shipwrights.enderkinesis.block.WohlonReachingRoot.init()
         org.shipwrights.enderkinesis.util.ShipMoves.init()
+        org.shipwrights.enderkinesis.body.MundaneConcretions.init()
         org.shipwrights.enderkinesis.physics.WindGales.init()
         org.shipwrights.enderkinesis.worldgen.YgannAnchorShipifyProcessor.init()
         org.shipwrights.enderkinesis.worldgen.RoamingEndShipShipifyProcessor.init()
@@ -383,6 +391,8 @@ object EnderkinesisMod {
             org.shipwrights.enderkinesis.physics.BodyForceQueue.clearSession()
             org.shipwrights.enderkinesis.physics.HeldPushes.clearSession()
             org.shipwrights.enderkinesis.physics.BodyBuoyancy.clearSession()
+            org.shipwrights.enderkinesis.physics.ConcretionLift.clearSession()
+            org.shipwrights.enderkinesis.body.MundaneConcretions.clearSession()
             org.shipwrights.enderkinesis.item.CrepusculiteCharmManager.clearSession()
             org.shipwrights.enderkinesis.item.ScalesManager.clearSession()
             org.shipwrights.enderkinesis.dimension.MothClothShipRegistry.clearSession()

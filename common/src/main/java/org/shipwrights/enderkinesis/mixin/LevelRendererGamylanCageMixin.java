@@ -9,6 +9,7 @@ import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
 import org.joml.Matrix4f;
 import org.shipwrights.enderkinesis.client.GamylanCageRenderer;
+import org.shipwrights.enderkinesis.client.MundaneConcretionRenderer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -54,6 +55,7 @@ public abstract class LevelRendererGamylanCageMixin {
         CallbackInfo ci
     ) {
         GamylanCageRenderer.INSTANCE.render(poseStack, camera, partialTick);
+        MundaneConcretionRenderer.INSTANCE.render(poseStack, camera);
         // The captured ghost entity emits into vanilla entity render
         // types (armor cutout, held-item BakedModels, glint, name-tag
         // billboard). Those queue in the shared bufferSource; vanilla
