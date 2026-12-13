@@ -1,5 +1,6 @@
 package org.shipwrights.enderkinesis.entity
 
+import it.unimi.dsi.fastutil.HashCommon
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
@@ -60,7 +61,20 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
     }
 
     /** [face] points from the air cell toward its supporting solid block. */
-    data class Node(val pos: BlockPos, val face: Direction)
+    data class Node(val pos: BlockPos, val face: Direction) {
+        // Vec3i's hash ((y + 31z)·31 + x) is equal for many cells of one plan box, and the A* maps spent 22 µs/tick in
+        // equals on those chains (m18 spark). A mixed packed position spreads them; equals stays the data-class one.
+        private val hash = HashCommon.long2int(HashCommon.mix(pos.asLong() * FACES + face.ordinal))
+
+        override fun hashCode(): Int = hash
+
+        override fun equals(other: Any?): Boolean =
+            this === other || other is Node && hash == other.hash && face == other.face && pos == other.pos
+
+        private companion object {
+            const val FACES = 6L
+        }
+    }
 
     private var path: List<Node> = emptyList()
         set(value) {
@@ -74,6 +88,7 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
     private var targetFace: Direction? = null
     /** Cells other walkers' routes still cross (world frame): a pack spreads over routes. */
     private var crowdCells: LongOpenHashSet? = null
+    private val crowdScratch = LongOpenHashSet()
 
     /** Carried-ship footprint: layers of clearance away from the surface (body + cargo) and
      *  the chebyshev reach on each ([layerRadius], -1 on the plate layer = the node cell only).
@@ -611,10 +626,26 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         return mask
     }
 
-    /** The cells this walker's route still crosses, into [out]; world frame only. */
-    fun routeCells(out: LongOpenHashSet) {
-        if (frameShipId != -1L) return
+    /** The cells this walker's route still crosses, into [out], when it walks in frame [frame] (-1: the world). */
+    fun routeCells(out: LongOpenHashSet, frame: Long) {
+        if (frameShipId != frame) return
         for (i in index until path.size) out.add(path[i].pos.asLong())
+    }
+
+    /**
+     * The index in [others] (world points) of a walker on an open floor node of the next [PEER_AHEAD] nodes, or -1.
+     * The goal node is left out: the stand-spot claims keep goals apart. A narrow stretch is [narrowAheadTaken]'s.
+     */
+    fun openPeerAhead(level: Level, others: List<Vec3>): Int {
+        val node = currentNode() ?: return -1
+        if (node.face != Direction.DOWN || isTight(level, node)) return -1
+        for (i in index + 1 until minOf(index + PEER_AHEAD, path.size - 1)) {
+            val n = path[i]
+            if (n.face != Direction.DOWN) continue
+            val c = nodeWorldCenter(level, n)
+            for (k in others.indices) if (others[k].distanceToSqr(c) < PEER_ON_ROUTE_SQ) return k
+        }
+        return -1
     }
 
     /** Off a floor or in a squeeze the route is one walker wide: the index in [others]
@@ -827,7 +858,7 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         walker: net.minecraft.world.entity.Entity,
         surfaceUp: org.joml.Vector3dc,
         destFace: Direction? = null,
-        crowd: LongOpenHashSet? = null,
+        crowd: List<ConstriliarSurfaceNavigator> = emptyList(),
         anchor: Vec3? = null,
     ): Boolean {
         shareAnchor = anchor
@@ -845,7 +876,9 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         }
         // The clicked face is in world axes: on a deck it turns into the ship's grid.
         targetFace = destFace?.let { face -> frameShip(level)?.let { faceInShip(it, face) } ?: face }
-        crowdCells = if (frameShipId == -1L) crowd else null
+        crowdScratch.clear()
+        for (other in crowd) other.routeCells(crowdScratch, frameShipId)
+        crowdCells = crowdScratch
         val destF = toFrame(level, dest)
         val prev = target
         if (keepRoute(level, fromCentreWorld, destF)) return true
@@ -878,8 +911,18 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
                 planResult = if (wholeLeg) PLAN_NO_GOAL else PLAN_NO_PATH
                 return@withPlanCache null
             }
-            val route = aStar(level, start, goal)
-            startSession(level, start, goal, destF)
+            var first = start
+            var route = aStar(level, first, goal)
+            // m18 r5: the nearest node had no neighbour the body fits (one expansion), every order failed as trapped
+            // and the carrier stood 25 min on the last block. A node next to it may still lead out.
+            var isolated: ArrayList<Node>? = null
+            while (lastSearch?.exhausted == true && lastExpansions <= 1 && (isolated?.size ?: 0) < START_RETRIES) {
+                val skip = isolated ?: ArrayList<Node>(START_RETRIES).also { isolated = it }
+                skip.add(first)
+                first = nearestNode(level, fromCell, avoidOccupied = false, startFace, skip = skip) ?: break
+                route = aStar(level, first, goal)
+            }
+            startSession(level, first, goal, destF)
             // Near the goal only a whole route is walked; the search goes on meanwhile.
             if (lastReachedGoal || mayStitch(fromCentre, destF)) route else emptyList()
         } ?: return false
@@ -1045,7 +1088,9 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
     private fun restartSession(level: Level, bodyPosWorld: Vec3, old: Search) {
         val body = toFrame(level, bodyPosWorld)
         val start = currentNode() ?: withPlanCache {
-            nearestNode(level, BlockPos.containing(body.x, body.y, body.z), avoidOccupied = false)
+            // A start that was a pocket of one is not taken again: the next nearest node may lead out.
+            val skip = if (old.expansions <= 1) listOf(old.start) else null
+            nearestNode(level, BlockPos.containing(body.x, body.y, body.z), avoidOccupied = false, skip = skip)
         }
         session = if (start == null) null else Search(start, old.goal)
         retrySearch = null
@@ -1399,6 +1444,7 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         standOnly: Boolean = false,
         onlyFace: Direction? = null,
         radius: Int = NEAR_RADIUS,
+        skip: List<Node>? = null,
     ): Node? {
         val preferred = preferFace ?: Direction.DOWN
         var best: Node? = null
@@ -1411,6 +1457,7 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
                     if (avoidOccupied && isOccupied(cursor)) continue
                     for (face in DIRECTIONS) {
                         if (onlyFace != null && face != onlyFace) continue
+                        if (skip != null && skip.any { it.face == face && it.pos == cursor }) continue
                         if (!isSolid(level, cursor.relative(face))) continue
                         if (!fits(level, cursor, face)) continue
                         if (face != Direction.DOWN && isFluidCell(level, cursor.relative(face))) continue
@@ -1619,7 +1666,7 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
             (if (nb.face == Direction.UP) CEILING_COST else 0.0) + longCost +
             (FEET - legsOf(stance)) * MISSING_LEG_COST + (RING - ringOf(stance)) * NARROW_COST +
             gripsOf(stance) * GRIP_COST +
-            TIGHT_COST * tightSides(level, nb) +
+            TIGHT_COST * tightSides(level, nb) + HEAD_CORNER_COST * headCorners(level, nb) +
             (if (crowdCells?.contains(nb.pos.asLong()) == true) CROWD_COST else 0.0) +
             STALL_COST * stallCounts.getInt(nb) + occupiedCost(nb) + planCellCost(level, nb)
     }
@@ -1629,10 +1676,10 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
 
     /**
      * A soft cost for a node whose body base or the cell over it is an unbuilt plan cell of a build job: routes go
-     * round the build when a fair detour exists, and walk over it when not. World frame only.
+     * round the build when a fair detour exists, and walk over it when not. Plus a cost on another walker's claimed
+     * body, in either frame; the plan-cell part is world frame only.
      */
     private fun planCellCost(level: Level, n: Node): Double {
-        if (frameShipId != -1L) return 0.0
         val server = level as? ServerLevel ?: return 0.0
         if (planJobsAt != server.gameTime) {
             planJobs = BuildJobs.get(server)
@@ -1640,6 +1687,13 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         }
         val jobs = planJobs ?: return 0.0
         val p = n.pos
+        if (frameShipId != -1L) {
+            // A deck node is a shipyard cell; the stand claims meet in the world.
+            val ship = frameShip(level) ?: return 0.0
+            val w = ship.transform.shipToWorld.transformPosition(costPt.set(p.x + 0.5, p.y + 0.5, p.z + 0.5))
+            val onBody = jobs.claimedBodyAt(server, Mth.floor(w.x), Mth.floor(w.y), Mth.floor(w.z), routeWalker)
+            return if (onBody) CLAIMED_BODY_COST else 0.0
+        }
         val inPlan = jobs.unbuiltPlanCell(server, p.x, p.y, p.z) || jobs.unbuiltPlanCell(server, p.x, p.y + 1, p.z)
         // Another walker parks its body on a claimed stand spot: a route over or through it pushes this one onto its back.
         val onBody = jobs.claimedBodyAt(server, p.x, p.y, p.z, routeWalker)
@@ -1647,6 +1701,7 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
     }
 
     private var routeWalker: java.util.UUID? = null
+    private val costPt = Vector3d()
 
     /** One whole plan from [start] to [goal] with no order, ships or time budget. */
     /** Puts [route] on as the walked path at node [at], as [adopt] does for a found route. */
@@ -2313,6 +2368,8 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         val dx = spot.x - (pos.x + 0.5)
         val dy = spot.y - (pos.y + 0.5)
         val dz = spot.z - (pos.z + 0.5)
+        // A cell over a peer's body is its column: m9 r2 and m8 r1 walked or stepped down onto a sibling's back.
+        if (dy < 0.0 && dy > -OCCUPIED_COLUMN_UP) return dx * dx + dz * dz < OCCUPIED_RADIUS_SQ
         return dx * dx + dy * dy + dz * dz < OCCUPIED_RADIUS_SQ
     }
 
@@ -2350,6 +2407,29 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
     }
 
     private val tightCursor = BlockPos.MutableBlockPos()
+
+    /**
+     * Blocks at the top load layer on the 4 diagonals of [node]'s face plane. m19: the Clawhod head took 1.4-3 m/s
+     * side hits a metre over the plate as the body cut corners, and the lever spun it at 3 rad/s; loadCloses sees
+     * only the 4 straight sides.
+     */
+    private fun headCorners(level: Level, node: Node): Int {
+        val top = clearHeight - 1
+        if (top < 1) return 0
+        val out = node.face.opposite
+        val reach = maxOf(layerRadius[top], 0) + 1
+        var blocked = 0
+        for (a in DIRECTIONS) {
+            if (a.axis == node.face.axis) continue
+            for (b in DIRECTIONS) {
+                // Each diagonal once: b after a in the other in-plane axis.
+                if (b.axis == node.face.axis || b.axis == a.axis || b.ordinal < a.ordinal) continue
+                tightCursor.set(node.pos).move(out, top).move(a, reach).move(b, reach)
+                if (!isFree(level, tightCursor)) blocked++
+            }
+        }
+        return blocked
+    }
 
     /** The cell beside [node] toward [d] blocks travel and its shape reaches the shared
      *  face: a fence post in the middle of its cell leaves the body room. */
@@ -2497,6 +2577,7 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
 
     private fun clearPlanCaches() {
         sharedLookups = null
+        planFlatStale = true
         cellCache.clear()
         stanceCache.clear()
         fitsCache.clear()
@@ -2520,10 +2601,13 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         fitsCache = search.fitsMemo
         sideShapeCache = search.sideShapes
         cacheActive = true
+        val wasInSearch = inSearch
+        inSearch = true
         try {
             return plan()
         } finally {
             cacheActive = false
+            inSearch = wasInSearch
             sharedLookups = null
             cellCache = cells
             stanceCache = stances
@@ -2532,12 +2616,48 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         }
     }
 
+    /** In-box memo in front of [cellCache]: m3 spark put a third of cellFlags in the map's own get. */
+    private var flatCells: ConstriliarFlatCells? = null
+    /** The search cell map [flatCells] mirrors; only a slice of another search starts it again. */
+    private var flatOwner: Long2IntOpenHashMap? = null
+    /** Inside a background search slice: m6 flat memo gave no cut while every plan-cache query between slices reset it. */
+    private var inSearch = false
+
+    /** The same memo for a plan cache, which every [clearPlanCaches] empties: m19 spark put 2 s of cellFlags in
+     *  first plans and route floods. Smaller, as those stay near the body. */
+    private var planFlat: ConstriliarFlatCells? = null
+    private var planFlatStale = true
+
     private fun cellFlags(level: Level, pos: BlockPos): Int {
         if (!cacheActive) return computeCellFlags(level, pos)
+        val flat = if (inSearch) {
+            val f = flatCells ?: ConstriliarFlatCells().also { flatCells = it }
+            if (flatOwner !== cellCache) {
+                f.recentre(pos.x, pos.y, pos.z)
+                flatOwner = cellCache
+            }
+            f
+        } else {
+            val f = planFlat ?: ConstriliarFlatCells(PLAN_FLAT_SIDE_XZ, PLAN_FLAT_SIDE_Y).also { planFlat = it }
+            if (planFlatStale) {
+                f.recentre(pos.x, pos.y, pos.z)
+                planFlatStale = false
+            }
+            f
+        }
+        val slot = flat.slot(pos.x, pos.y, pos.z)
+        if (slot >= 0) {
+            val hit = flat.get(slot)
+            if (hit != 0) return hit
+        }
         val key = pos.asLong()
-        val cached = cellCache.get(key)
-        if (cached != 0) return cached
-        return computeCellFlags(level, pos).also { cellCache.put(key, it) }
+        var flags = cellCache.get(key)
+        if (flags == 0) {
+            flags = computeCellFlags(level, pos)
+            cellCache.put(key, flags)
+        }
+        if (slot >= 0) flat.put(slot, flags)
+        return flags
     }
 
     // Solidity queries see the world grid PLUS nearby ships: a cell counts solid when
@@ -2608,25 +2728,28 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
 
     private fun shipCellState(level: Level, pos: BlockPos): BlockState? {
         if (nearbyShips.isEmpty()) return null
-        for (ship in nearbyShips) {
-            val local = ship.worldToShip.transformPosition(
-                cellScratch.set(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5),
-            )
-            // Ship-local AABB in shipyard space = an OBB test in world space (the
-            // transform carries the rotation): a cheap, rotation-exact broad phase
-            // that skips the shipyard block lookup for cells outside the hull bounds.
-            val bounds = ship.shipAABB ?: continue
-            if (local.x < bounds.minX() - OBB_MARGIN || local.x > bounds.maxX() + OBB_MARGIN ||
-                local.y < bounds.minY() - OBB_MARGIN || local.y > bounds.maxY() + OBB_MARGIN ||
-                local.z < bounds.minZ() - OBB_MARGIN || local.z > bounds.maxZ() + OBB_MARGIN
-            ) {
-                continue
-            }
-            val shipPos = BlockPos.containing(local.x, local.y, local.z)
-            val state = blocks.state(level, shipPos)
-            if (!blocks.shape(level, shipPos, state).isEmpty) return state
-        }
+        for (ship in nearbyShips) shipStateAt(level, ship, pos)?.let { return it }
         return null
+    }
+
+    /** The solid block of [ship] at world cell [pos], or null. */
+    private fun shipStateAt(level: Level, ship: Ship, pos: BlockPos): BlockState? {
+        val local = ship.worldToShip.transformPosition(
+            cellScratch.set(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5),
+        )
+        // Ship-local AABB in shipyard space = an OBB test in world space (the
+        // transform carries the rotation): a cheap, rotation-exact broad phase
+        // that skips the shipyard block lookup for cells outside the hull bounds.
+        val bounds = ship.shipAABB ?: return null
+        if (local.x < bounds.minX() - OBB_MARGIN || local.x > bounds.maxX() + OBB_MARGIN ||
+            local.y < bounds.minY() - OBB_MARGIN || local.y > bounds.maxY() + OBB_MARGIN ||
+            local.z < bounds.minZ() - OBB_MARGIN || local.z > bounds.maxZ() + OBB_MARGIN
+        ) {
+            return null
+        }
+        val shipPos = BlockPos.containing(local.x, local.y, local.z)
+        val state = blocks.state(level, shipPos)
+        return if (blocks.shape(level, shipPos, state).isEmpty) null else state
     }
 
     private class OpenEntry(val node: Node, val f: Double)
@@ -2780,7 +2903,14 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         private const val STALL_PLACE_RANGE = 2
         /** Slack on the ship-local bounds test for cells straddling the hull edge. */
         private const val OBB_MARGIN = 0.5
-        private const val OCCUPIED_RADIUS_SQ = 1.6 * 1.6
+        private const val OCCUPIED_RADIUS_SQ = 2.2 * 2.2
+        /** How far above a peer's brain (blocks) its body and Clawhod still fill the column. */
+        private const val OCCUPIED_COLUMN_UP = 3.5
+        /** Other start nodes tried when the nearest one is a pocket of one. */
+        private const val START_RETRIES = 3
+        /** Plan-cache memo box (blocks): a first plan's reach round the body. */
+        private const val PLAN_FLAT_SIDE_XZ = 48
+        private const val PLAN_FLAT_SIDE_Y = 24
         /** Cost (blocks) of a ground node beside another walker. */
         private const val OCCUPIED_COST = 12.0
         /** A sibling pressed against the start must not wall in the escape route. */
@@ -2790,6 +2920,8 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         private const val FACE_BIAS = 1.5
         /** Per blocked lateral neighbour: tight squeezes route around unless clearly shorter. */
         private const val TIGHT_COST = 4.0
+        /** Per block on a diagonal at the Clawhod's height: half a side, as the body only cuts that corner. */
+        private const val HEAD_CORNER_COST = 2.0
         /** Gap jumping: max landing distance, its planning surcharge (walking around a
          *  short gap stays preferred), and the segment length that marks a jump. */
         private const val JUMP_RANGE = 4
@@ -2874,6 +3006,10 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         private const val CROWD_COST = 2.0
         /** A narrow route counts as taken this many nodes ahead, within this gap (blocks²). */
         private const val QUEUE_AHEAD = 3
+        /** Route nodes ahead in which a sibling on open floor makes the walker plan round it. */
+        private const val PEER_AHEAD = 6
+        /** A sibling's plate this near a node's centre stands on it: a leg span (2 x LEG_REACH, about 3.3 m) less a margin. */
+        private const val PEER_ON_ROUTE_SQ = 2.0 * 2.0
         private const val QUEUE_GAP_SQ = 1.5 * 1.5
         /** How far into the clicked block a face-order point is read (blocks). */
         private const val FACE_PROBE = 0.05

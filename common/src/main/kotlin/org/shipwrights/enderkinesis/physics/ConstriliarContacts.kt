@@ -68,13 +68,33 @@ internal object ConstriliarContacts {
         val forB = isWalker(ids, b)
         if (!forA && !forB) return
         val points = event.contactPoints
-        val count = min(points.size, MAX_POINTS)
+        // vs-core 46a29515: the points come from every substep. An early approach point kept its depth after the solve
+        // pushed the bodies apart, and fed the overlap spring: keep only the deepest point and the newest.
+        var deepest = -1
+        var deepestSep = Float.MAX_VALUE
+        var newest = -1
+        var i = 0
+        for (p in points) {
+            if (p.separation < deepestSep) {
+                deepestSep = p.separation
+                deepest = i
+            }
+            newest = i
+            i++
+        }
+        if (newest < 0) return
+        val count = if (deepest == newest) 1 else 2
         val data = DoubleArray(count * STRIDE)
         val separation = FloatArray(count)
         val pairs = LongArray(count * 2)
         var k = 0
+        i = 0
         for (p in points) {
-            if (k >= count) break
+            if (i != deepest && i != newest) {
+                i++
+                continue
+            }
+            i++
             val pos = p.position
             val n = p.normal
             data[k * STRIDE] = pos.x()
@@ -84,8 +104,9 @@ internal object ConstriliarContacts {
             data[k * STRIDE + 4] = n.y()
             data[k * STRIDE + 5] = n.z()
             val v = p.velocity
-            // VS2 does not fix which body is A, so only the size of v·n means something.
-            data[k * STRIDE + 6] = abs(v.x() * n.x() + v.y() * n.y() + v.z() * n.z())
+            // vs-core ContactPoint: velocity is A - B before the solve and the normal points B to A, so -(v·n) is the
+            // closing speed whichever body is A: positive while they close, negative while they part.
+            data[k * STRIDE + 6] = -(v.x() * n.x() + v.y() * n.y() + v.z() * n.z())
             data[k * STRIDE + 7] = if (start) 1.0 else 0.0
             separation[k] = p.separation
             pairs[2 * k] = a
@@ -104,11 +125,14 @@ internal object ConstriliarContacts {
     }
 
     /** One event per touching pair: the terrain and another body in the same frame both
-     *  belong to the snapshot. An older one is replaced. */
+     *  belong to the snapshot. An older frame is replaced; a full one keeps its pairs and drops the newest points. */
     private fun sameFrame(old: Snapshot, new: Snapshot): Snapshot {
-        if (new.nanos - old.nanos > FRAME_NANOS || old.count + new.count > MAX_POINTS) return new
+        if (new.nanos - old.nanos > FRAME_NANOS) return new
+        val keep = min(new.count, MAX_POINTS - old.count)
+        if (keep <= 0) return old
         return Snapshot(
-            new.nanos, old.count + new.count, old.data + new.data, old.separation + new.separation, old.pairs + new.pairs,
+            new.nanos, old.count + keep, old.data + new.data.copyOf(keep * STRIDE),
+            old.separation + new.separation.copyOf(keep), old.pairs + new.pairs.copyOf(keep * 2),
         )
     }
 
@@ -137,7 +161,7 @@ internal object ConstriliarContacts {
         return abs(normalUp) >= MIN_SIDE
     }
 
-    /** Position (0-2), normal (3-5), VS2 approach speed |v·n| (6), 1 for a START point (7). */
+    /** Position (0-2), normal (3-5), VS2 signed approach speed -(v·n), positive while closing (6), 1 for a START point (7). */
     const val STRIDE = 8
     const val SPEED = 6
     const val START = 7

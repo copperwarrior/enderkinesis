@@ -280,6 +280,7 @@
     "LevelChunkWorldgenVinesMixin",
     "ServerPlayerVineChunkTrackMixin",
     "LevelChunkLatticeHullVolumeMixin",
+    "LevelChunkConstriliarPathShareMixin",
     "ServerLevelSureibjinWakeMixin",
     "ServerLevelVentriloquismSoundMixin",
     "ServerPlayerCrossDimEffectSyncMixin",

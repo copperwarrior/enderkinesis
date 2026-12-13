@@ -1,30 +1,28 @@
 package org.shipwrights.enderkinesis.entity
 
-import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
-import net.minecraft.resources.ResourceKey
 import net.minecraft.server.level.ServerLevel
-import net.minecraft.util.Mth
-import net.minecraft.world.entity.item.FallingBlockEntity
-import net.minecraft.world.item.ItemStack
-import net.minecraft.world.level.Level
+import net.minecraft.world.level.BlockGetter
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.state.BlockState
-import org.joml.Vector3d
+import org.shipwrights.enderkinesis.block.ConstriliarPlatformBlock
+import org.shipwrights.enderkinesis.physics.ConstriliarShipController
+import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.core.api.ships.ServerShip
+import org.valkyrienskies.core.api.ships.Ship
+import org.valkyrienskies.mod.common.assembly.ShipAssembler
+import org.valkyrienskies.mod.common.shipObjectWorld
+import org.valkyrienskies.mod.common.util.settings
 
 object ConstriliarCargo {
 
-    private const val DROP_SCAN_BUDGET = 100_000
-    private const val SPAWNS_PER_TICK = 256
-    private const val TICKS_PER_SECOND = 20.0
+    private const val RELEASE_SCAN_BUDGET = 100_000
 
     /** [action] gets a reused cursor: call `immutable()` on any position it keeps. */
     internal inline fun forEachShipBlock(
-        level: ServerLevel,
-        ship: ServerShip,
+        level: BlockGetter,
+        ship: Ship,
         cellBudget: Int,
         action: (BlockPos, BlockState) -> Unit,
     ) {
@@ -44,63 +42,68 @@ object ConstriliarCargo {
         }
     }
 
-    private class Piece(val worldPos: Long, val state: BlockState, val vx: Double, val vy: Double, val vz: Double)
+    /** What a walker's body holds besides the plate at its own platform position. */
+    internal enum class BodyRest { EMPTY, CARGO, OTHER_WALKER }
 
-    // Game thread only.
-    private val pending = HashMap<ResourceKey<Level>, ArrayDeque<Piece>>()
-    private val spawnCursor = BlockPos.MutableBlockPos()
-
-    fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(TickEvent.ServerLevelTick { level -> drain(level, SPAWNS_PER_TICK) })
-        // SERVER_STOPPING runs before the final save, so the spawned blocks are saved as entities.
-        LifecycleEvent.SERVER_STOPPING.register { server -> server.allLevels.forEach { drain(it, Int.MAX_VALUE) } }
-        LifecycleEvent.SERVER_STOPPED.register { pending.clear() }
+    internal fun bodyRest(level: BlockGetter, ship: Ship, platformPos: BlockPos): BodyRest {
+        var cargo = false
+        forEachShipBlock(level, ship, RELEASE_SCAN_BUDGET) { pos, state ->
+            if (pos == platformPos) return@forEachShipBlock
+            if (state.block is ConstriliarPlatformBlock) return BodyRest.OTHER_WALKER
+            cargo = true
+        }
+        return if (cargo) BodyRest.CARGO else BodyRest.EMPTY
     }
 
     /**
-     * Clears each block of [ship], but not the plate at [platformPos], and queues it to fall. Each piece keeps the
-     * world position and body velocity of this tick, so the queue does not need the ship after this call.
+     * The walker lets go of [ship]: its plate at [platformPos] and its controller go, and the ship stays a plain VS2
+     * ship with its blocks, position and velocity. A ship with nothing left is deleted, as a dynamic mass-0 body
+     * crashes the physics thread ("invMass is not finite"). A body that carries another walker's plate stays that
+     * walker's body. One server-thread call, so no tick sees a half state.
      */
-    fun dropShipCargo(level: ServerLevel, ship: ServerShip, platformPos: BlockPos) {
-        check(level.server.isSameThread) { "dropShipCargo must run on the server thread" }
-        val queue = pending.getOrPut(level.dimension()) { ArrayDeque() }
-        val shipToWorld = ship.shipToWorld
-        val origin = ship.transform.positionInWorld
-        val v = ship.velocity
-        val w = ship.angularVelocity
-        val world = Vector3d()
-        forEachShipBlock(level, ship, DROP_SCAN_BUDGET) { pos, state ->
-            if (pos == platformPos) return@forEachShipBlock
-            level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL)
-            shipToWorld.transformPosition(world.set(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5))
-            val rx = world.x - origin.x()
-            val ry = world.y - origin.y()
-            val rz = world.z - origin.z()
-            queue.addLast(
-                Piece(
-                    BlockPos.asLong(Mth.floor(world.x), Mth.floor(world.y), Mth.floor(world.z)),
-                    state,
-                    (v.x() + w.y() * rz - w.z() * ry) / TICKS_PER_SECOND,
-                    (v.y() + w.z() * rx - w.x() * rz) / TICKS_PER_SECOND,
-                    (v.z() + w.x() * ry - w.y() * rx) / TICKS_PER_SECOND,
-                ),
-            )
+    fun releaseBody(level: ServerLevel, ship: ServerShip, platformPos: BlockPos) {
+        check(level.server.isSameThread) { "releaseBody must run on the server thread" }
+        when (bodyRest(level, ship, platformPos)) {
+            BodyRest.EMPTY -> deleteBody(level, ship)
+            BodyRest.OTHER_WALKER -> removePlate(level, platformPos)
+            BodyRest.CARGO -> {
+                val body = loaded(level, ship)
+                // Releasing first: the physics thread may still run it this frame, and the plate's onRemove must not
+                // take the plate for an orphan and release this ship again.
+                body?.getAttachment(ConstriliarShipController::class.java)?.let {
+                    it.releasing = true
+                    it.active = false
+                }
+                removePlate(level, platformPos)
+                body?.let {
+                    it.removeAttachment(ConstriliarShipController::class.java)
+                    // The walker turned portal travel off for its ghost brain; a plain ship travels as VS2 sets it.
+                    it.settings.changeDimensionOnTouchPortals = true
+                }
+            }
         }
     }
 
-    private fun drain(level: ServerLevel, budget: Int) {
-        val queue = pending[level.dimension()] ?: return
-        var left = budget
-        while (left-- > 0) {
-            val piece = queue.removeFirstOrNull() ?: break
-            spawnCursor.set(piece.worldPos)
-            if (level.getBlockState(spawnCursor).isAir) {
-                // push, not setDeltaMovement: push marks hasImpulse, so the client gets the velocity next tick.
-                FallingBlockEntity.fall(level, spawnCursor, piece.state).push(piece.vx, piece.vy, piece.vz)
-            } else {
-                Block.popResource(level, spawnCursor, ItemStack(piece.state.block))
-            }
+    /**
+     * Deletes [ship] with every block on it. The controller marks the body as releasing first, so a plate of another
+     * walker on it reads the delete as the loss of a shared body.
+     */
+    fun deleteBody(level: ServerLevel, ship: ServerShip) {
+        loaded(level, ship)?.getAttachment(ConstriliarShipController::class.java)?.let {
+            it.releasing = true
+            it.active = false
         }
-        if (queue.isEmpty()) pending.remove(level.dimension())
+        ShipAssembler.deleteShip(level, ship, false, false)
+    }
+
+    // allShips holds the saved ship data; attachments live on the loaded ship object.
+    private fun loaded(level: ServerLevel, ship: ServerShip): LoadedServerShip? =
+        ship as? LoadedServerShip ?: level.shipObjectWorld.loadedShips.getById(ship.id)
+
+    // The plate's onRemove skips a walker that is releasing; an orphan plate is already air here.
+    private fun removePlate(level: ServerLevel, platformPos: BlockPos) {
+        if (level.getBlockState(platformPos).block is ConstriliarPlatformBlock) {
+            level.setBlock(platformPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL)
+        }
     }
 }

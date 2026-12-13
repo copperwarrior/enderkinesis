@@ -160,6 +160,11 @@ internal class WorkerPick(var pattern: BuildPattern) {
     /** Pass ends seen since the last find; it spans pick calls, as one call's scan budget ends early on big sections. */
     private var passEnds = 0
 
+    /** Pass ends and pick calls since the last find or restart, for the idle-stall line. */
+    internal val passEndsSeen: Int get() = passEnds
+    internal var looks = 0
+        private set
+
     /** Why cells gave nothing since the last find or window swap. */
     internal val tally = PickTally()
 
@@ -216,6 +221,7 @@ internal class WorkerPick(var pattern: BuildPattern) {
         extraCount = 0
         kitLeg = false
         searchedAll = false
+        looks++
         capacities.clear()
         val nowHeld = worker.heldBlock()
         if (nowHeld != held) {
@@ -255,6 +261,7 @@ internal class WorkerPick(var pattern: BuildPattern) {
     /** The reach moved: pass ends and the far cell from the old reach no longer prove that nothing is open. */
     fun restartSearch() {
         passEnds = 0
+        looks = 0
         clearTallies()
         clearFar()
     }

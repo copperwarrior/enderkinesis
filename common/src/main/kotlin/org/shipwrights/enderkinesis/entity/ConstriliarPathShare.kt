@@ -45,13 +45,23 @@ internal class ConstriliarPathShare private constructor() {
     var version = 0L
         private set
 
-    /** Blocks change: the shared lookups last [CACHE_TICKS], then start again. */
+    /**
+     * Stances read the cells round a node, so they last [CACHE_TICKS]. Cell flags read one block each, and a changed
+     * block drops its own flags ([onBlockChanged]), so they last [CELL_TICKS]: m2 profiles put the walkers' plan
+     * time in recomputing them after each clear.
+     */
     fun refresh(now: Long) {
-        if (now - cacheBorn <= CACHE_TICKS && cells.size < MAX_CELLS) return
-        cells.clear()
-        stances.clear()
-        cacheBorn = now
+        if (now - cacheBorn > CACHE_TICKS) {
+            stances.clear()
+            cacheBorn = now
+        }
+        if (now - cellsBorn > CELL_TICKS || cells.size >= MAX_CELLS) {
+            cells.clear()
+            cellsBorn = now
+        }
     }
+
+    private var cellsBorn = Long.MIN_VALUE / 2
 
     fun publish(now: Long, nodes: List<Node>, anchor: Vec3?) {
         if (nodes.size < 2) return
@@ -101,12 +111,21 @@ internal class ConstriliarPathShare private constructor() {
             return byLevel.getOrPut(level) { ConstriliarPathShare() }
         }
 
+        /** Server block change at [pos]: its cached flags go. Off the server thread the cell waits for [CELL_TICKS]. */
+        @JvmStatic
+        fun onBlockChanged(level: Level, pos: BlockPos) {
+            if (level.isClientSide || level.server?.isSameThread != true) return
+            byLevel[level]?.cells?.remove(pos.asLong())
+        }
+
         /** Drops [level]'s share: the next [of] starts an empty one. */
         fun forget(level: Level) {
             byLevel.remove(level)
         }
 
         private const val CACHE_TICKS = 100L
+        /** A safety bound for a block change no hook sees (a change off the server thread). */
+        private const val CELL_TICKS = 1200L
         private const val MAX_CELLS = 400_000
         private const val ROUTE_TICKS = 1200L
         private const val MAX_ROUTES = 16

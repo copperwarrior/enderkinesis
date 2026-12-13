@@ -76,8 +76,8 @@ class ConstriliarShipController(
     @Transient val strutHipZ = DoubleArray(4)
     @Transient val strutStance = BooleanArray(4)
     @Transient var strutsActive = false
-    /** Server thread. Set while a releaseShip clears this body, so other owners' platforms do not delete it again. */
-    @Transient var releasing = false
+    /** Set while a release clears or frees this body. Read on the physics thread: a freed ship keeps its own motion. */
+    @Transient @Volatile var releasing = false
     /** No hover share: only the stance feet hold the body. */
     @Transient var legOnly = false
     /** The walker's own mass (its body, no cargo), kg: grip scales with it. */
@@ -169,6 +169,8 @@ class ConstriliarShipController(
     @Transient private val kneeWY = DoubleArray(4)
     @Transient private val kneeWZ = DoubleArray(4)
     @Transient private val relVel = Vector3d()
+    @Transient private val contactPt = Vector3d()
+    @Transient private val otherVel = Vector3d()
     @Transient private val deckPoint = Vector3d()
     @Transient private val comWorld = Vector3d()
     @Transient private val hipWorld = Vector3d()
@@ -307,6 +309,8 @@ class ConstriliarShipController(
         physTick(physShip, physLevel, DEFAULT_STEP_SECONDS)
 
     override fun physTick(physShip: PhysShip, physLevel: PhysLevel, delta: Double) {
+        // VS2 runs the old listener list until the removal reaches the physics frame: no hold may brake the cargo ship.
+        if (releasing) return
         gravity = physLevel.gravity()
         val c = command
         if (physShip.mass <= 0.0) {
@@ -326,7 +330,7 @@ class ConstriliarShipController(
         physShip.transform.shipToWorld.transformPosition(plateWorld.set(c.platformX, c.platformY, c.platformZ))
         followDeck(physLevel, c)
         applyPendingLaunch(physShip, c, delta)
-        bumpAway(physShip, c, physicsStepSeconds(delta))
+        bumpAway(physShip, physLevel, c, physicsStepSeconds(delta))
 
         val force = bodyForce(physShip, c, bodyForceScratch)
         val torque = bodyTorque(physShip, c, physicsStepSeconds(delta), bodyTorqueScratch)
@@ -414,7 +418,7 @@ class ConstriliarShipController(
      *  plane: it rebounds by a share of the hit speed and resists the approach still left and
      *  the overlap. keepClear only steers the walk target, so the two do not add up. A top
      *  contact pushes down the same way and lowers the ride target while it lasts. */
-    private fun bumpAway(physShip: PhysShip, c: Command, dt: Double) {
+    private fun bumpAway(physShip: PhysShip, physLevel: PhysLevel, c: Command, dt: Double) {
         if (!c.feelBumps) {
             topHoldFrames = 0
             return
@@ -424,7 +428,6 @@ class ConstriliarShipController(
         if (snap === bumpSeen) return
         bumpSeen = snap
         up.set(cmdUp)
-        val vel = relVel.set(physShip.velocity).sub(deckVel)
         val data = snap.data
         bumpDir.zero()
         var strongest = 0.0
@@ -433,11 +436,15 @@ class ConstriliarShipController(
             if (snap.separation[k] > ConstriliarContacts.TOUCH_SEPARATION) continue
             val i = k * ConstriliarContacts.STRIDE
             val depth = Math.max(0.0, -snap.separation[k].toDouble())
-            // A lasting contact repeats its speed in each PERSIST frame: only a new hit rebounds.
-            val hit = if (data[i + ConstriliarContacts.START] > 0.0) data[i + ConstriliarContacts.SPEED] else 0.0
-            val rebound = if (hit < BUMP_MIN_HIT) 0.0 else BUMP_REBOUND * hit / dt
+            // A lasting contact repeats its speed in each PERSIST frame: only a new hit rebounds. VS2's own pre-solve
+            // approach decides it; the velocity read here is post-solve and was ~0 on 80% of m17's real hits.
+            val approach = data[i + ConstriliarContacts.SPEED]
+            val hit = if (data[i + ConstriliarContacts.START] > 0.0) Math.max(0.0, approach) else 0.0
+            // vs-core ContactPoint: relative velocity is A - B at the point. A peer that runs into a still walker closes too.
+            val vel = contactRelVel(physShip, physLevel, snap.other(k, physShip.id), data, i)
             if (ConstriliarContacts.awayFromContact(data, i, plateWorld, up, bumpLateral, bumpNormal)) {
-                val a = rebound + BUMP_DAMPING * Math.max(0.0, -vel.dot(bumpNormal)) + BUMP_STIFFNESS * depth
+                val closing = Math.max(0.0, -vel.dot(bumpNormal))
+                val a = rebound(hit, dt) + BUMP_DAMPING * closing + BUMP_STIFFNESS * depth
                 if (a <= 0.0) continue
                 bumpDir.fma(a, bumpNormal)
                 strongest = Math.max(strongest, a)
@@ -446,7 +453,8 @@ class ConstriliarShipController(
             ) {
                 // A walker that lands on this one or rests on it is not a ceiling.
                 topHoldFrames = TOP_HOLD_FRAMES
-                top = Math.max(top, rebound + BUMP_DAMPING * Math.max(0.0, vel.dot(up)) + BUMP_STIFFNESS * depth)
+                val closing = Math.max(0.0, vel.dot(up))
+                top = Math.max(top, rebound(hit, dt) + BUMP_DAMPING * closing + BUMP_STIFFNESS * depth)
             }
         }
         val cap = BUMP_FORCE_SHARE * LEG_STRENGTH * c.strengthScale
@@ -458,6 +466,17 @@ class ConstriliarShipController(
         if (top > 0.0) force.fma(-Math.min(mass * Math.min(top, BUMP_MAX_ACCEL), cap), up)
         if (force.lengthSquared() > 0.0) push(physShip, force)
     }
+
+    /** This body's velocity less the other body's, at contact [i] of [data]; terrain and static bodies stand still. */
+    private fun contactRelVel(physShip: PhysShip, physLevel: PhysLevel, otherId: Long, data: DoubleArray, i: Int): Vector3d {
+        contactPt.set(data[i], data[i + 1], data[i + 2])
+        physShip.pointVelocity(contactPt, relVel)
+        val other = physLevel.getShipById(otherId)
+        if (other != null && !other.isStatic) relVel.sub(other.pointVelocity(contactPt, otherVel))
+        return relVel
+    }
+
+    private fun rebound(hit: Double, dt: Double): Double = if (hit < BUMP_MIN_HIT) 0.0 else BUMP_REBOUND * hit / dt
 
     private fun sameMatrix(a: Matrix3dc, b: Matrix3dc): Boolean =
         a.m00() == b.m00() && a.m01() == b.m01() && a.m02() == b.m02() &&
@@ -821,7 +840,7 @@ class ConstriliarShipController(
         /** Steeper than about 45°, the feet grip: they may pull and do not slip. */
         const val CONE_MIN_UP_Y = 0.7
         /** Share of LEG_TORQUE left for torque the full stance cannot make. */
-        const val BALANCE_TORQUE_SHARE = 0.25
+        const val BALANCE_TORQUE_SHARE = 0.5
         /** Leg-only: turning moment one loaded foot's contact patch can give (N·m). */
         const val FOOT_MOMENT = 4_000.0
         /** Hip to foot, short of the drawn leg's 1.79-block reach from its thigh pivot,
@@ -846,7 +865,7 @@ class ConstriliarShipController(
         /** A mass change past this share resets the load estimate. */
         const val MASS_CHANGE_SHARE = 0.05
         /** Share of LEG_TORQUE limb swing gives a body with nothing to push on. */
-        const val AIR_TORQUE_SHARE = 0.1
+        const val AIR_TORQUE_SHARE = 0.3
         /** Share of the weight the knees lift while they roll an upset body. */
         const val KNEE_LIFT_SHARE = 0.5
         /** Upset past 60° from the target up; upright again inside 30°. */

@@ -37,6 +37,9 @@ internal object Yard {
 
     // The walker body needs a free cell between it and the plan box.
     const val WALKER_GAP = 2
+
+    // Walker n stands this far along z from the first: more than two leg spans apart, so none starts in contact.
+    val WALKER_Z_STEPS = listOf(0, -6, 6, -12)
     const val SUPPLY_X = 11
 
     // One free cell between chests, so no two single chests join into a double chest.
@@ -47,6 +50,7 @@ internal object Yard {
 internal object TestPlan {
     const val PLAN_PROPERTY = "ek.gametest.plan"
     const val OFFSET_PROPERTY = "ek.gametest.offset"
+    const val WALKERS_PROPERTY = "ek.gametest.walkers"
     private const val DEFAULT_PLAN = "roaming_end_ship"
     private const val AXES = 3
 
@@ -55,6 +59,15 @@ internal object TestPlan {
         val raw = System.getProperty(PLAN_PROPERTY)?.trim().orEmpty().ifEmpty { DEFAULT_PLAN }
         val full = if (':' in raw) raw else "enderkinesis:structures/${raw.removeSuffix(".nbt")}.nbt"
         return ResourceLocation.tryParse(full) ?: gameTestFail("-D$PLAN_PROPERTY=$raw is no resource id")
+    }
+
+    /** How many walkers, each with a Clawhod, build the plan: `-PekWalkers` / `-Dek.gametest.walkers`, default 1. */
+    fun walkers(): Int {
+        val raw = System.getProperty(WALKERS_PROPERTY)?.trim().orEmpty()
+        if (raw.isEmpty()) return 1
+        val n = raw.toIntOrNull() ?: gameTestFail("-D$WALKERS_PROPERTY=$raw is not a number")
+        if (n !in 1..Yard.WALKER_Z_STEPS.size) gameTestFail("-D$WALKERS_PROPERTY=$n is not in 1..${Yard.WALKER_Z_STEPS.size}")
+        return n
     }
 
     /** The table-to-plan offset given on the command line, or null to derive it from the plan size. */
@@ -93,7 +106,7 @@ internal fun gameTestFail(message: String): Nothing = throw GameTestAssertExcept
 
 class ConstriliarShipBuildGameTest {
 
-    /** One Constriliar with one Clawhod builds the whole [TestPlan] from a drafting table, with VS2 physics on. */
+    /** [TestPlan.walkers] Constriliars, each with a Clawhod, build the whole [TestPlan] from a drafting table, with VS2 physics. */
     @GameTest(template = TEMPLATE, timeoutTicks = BUILD_TIME_LIMIT_TICKS)
     fun buildsPlan(helper: GameTestHelper) {
         val run = ShipBuildRun(helper)

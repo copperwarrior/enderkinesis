@@ -39,13 +39,15 @@ import org.valkyrienskies.mod.common.IShipObjectWorldServerProvider
 internal class ShipBuildRun(private val helper: GameTestHelper) {
     private val level: ServerLevel = helper.level
     private val logTail = BuildLogTail.install()
+    private val contacts = WalkerContacts.install()
+    private val walkerCount = TestPlan.walkers()
     private val tablePos = helper.absolutePos(Yard.TABLE)
     private lateinit var placement: TablePlacement
     private lateinit var builder: MockBuilder
     private lateinit var plan: PlanRef
     private lateinit var sections: PlanSections
-    private lateinit var walkerBody: BlockPos
-    private lateinit var walker: ConstriliarEntity
+    private lateinit var walkerBodies: List<BlockPos>
+    private lateinit var walkers: List<ConstriliarEntity>
     private var job: BuildJob? = null
     private var buildStartTick = 0L
     private var ended: String? = null
@@ -75,14 +77,14 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
         val offset = TestPlan.offset() ?: TestPlan.derivedOffset(plan.size)
         TestPlan.requireInReach(offset, plan.size)
         placement = TestPlan.placementOf(offset)
-        walkerBody = walkerBodyFor(id)
+        walkerBodies = walkerBodiesFor(id)
         LOG.info(
-            "[EkGameTest] plan {} size {} offset {} walker {}",
-            id, plan.size.toShortString(), placement.offset.toShortString(), walkerBody.toShortString(),
+            "[EkGameTest] plan {} size {} offset {} walkers {}",
+            id, plan.size.toShortString(), placement.offset.toShortString(), walkerBodies.joinToString { it.toShortString() },
         )
         loadPlan()
         stockSupplies()
-        walker = animateWalker()
+        walkers = walkerBodies.map(::animateWalker)
     }
 
     private fun startWatchdog() {
@@ -124,6 +126,18 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
         return body
     }
 
+    /** [walkerBodyFor] for the first walker, then [Yard.WALKER_Z_STEPS] along z, each in the yard and in crew reach. */
+    private fun walkerBodiesFor(id: ResourceLocation): List<BlockPos> {
+        val first = walkerBodyFor(id)
+        val box = placement.box(Yard.TABLE, plan.size)
+        return Yard.WALKER_Z_STEPS.take(walkerCount).map { dz ->
+            val body = first.offset(0, 0, dz)
+            if (body.z !in 1 until Yard.SIZE_Z - 1) gameTestFail("walker at z ${body.z} is outside the yard")
+            if (!inCrewReach(body, box)) gameTestFail("the walker's Clawhod at ${body.toShortString()} is beyond the crew reach of plan $id")
+            body
+        }
+    }
+
     // The Clawhod rides on the walker's back plate, one cell above the body.
     private fun inCrewReach(body: BlockPos, box: BoundingBox): Boolean =
         Vec3.atCenterOf(body.above()).distanceTo(crewCentre(box)) <= crewRadius(plan.size)
@@ -143,13 +157,19 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
             helper.absolutePos(BlockPos(0, Yard.FLOOR_Y + 1, 0)),
             helper.absolutePos(BlockPos(Yard.SIZE_X - 1, Yard.SIZE_Y, Yard.SIZE_Z - 1)),
         )
-        val clear = listOf(tablePos, helper.absolutePos(walkerBody), BlockPos.containing(helper.absoluteVec(Yard.BUILDER))) + supplyCells()
+        val clear = listOf(tablePos, BlockPos.containing(helper.absoluteVec(Yard.BUILDER))) + walkerBodies.map(helper::absolutePos) +
+            supplyCells()
         if (!yard.isInside(BlockPos(box.minX(), box.minY(), box.minZ())) || !yard.isInside(BlockPos(box.maxX(), box.maxY(), box.maxZ())) ||
             clear.any { box.isInside(it) }
         ) {
             gameTestFail("the yard layout does not fit the plan box $box (size ${plan.size})")
         }
     }
+
+    private fun yardBox(): AABB = AABB(
+        helper.absolutePos(BlockPos(0, Yard.FLOOR_Y, 0)),
+        helper.absolutePos(BlockPos(Yard.SIZE_X, Yard.SIZE_Y + 1, Yard.SIZE_Z)),
+    )
 
     /** The chest cells within the table's supply radius, nearest-first by [Yard.SUPPLY_Z] order. */
     private fun supplyCells(): List<BlockPos> {
@@ -180,7 +200,7 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
         LOG.info("[EkGameTest] stocked {} stacks for {}: {}", stacks.size, plan.name, materials.items)
     }
 
-    private fun animateWalker(): ConstriliarEntity {
+    private fun animateWalker(walkerBody: BlockPos): ConstriliarEntity {
         val body = helper.absolutePos(walkerBody)
         level.setBlockAndUpdate(body, Blocks.PURPUR_BLOCK.defaultBlockState())
         val result = builder.useItemOn(EKItems.SCROLL_OF_ANIMATION.get(), body, Direction.UP)
@@ -190,18 +210,21 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
     }
 
     fun awaitWalkerShip() {
-        if (!walker.hasBackShip()) throw GameTestAssertException("the walker has no VS2 back ship yet")
+        if (walkers.any { !it.hasBackShip() }) throw GameTestAssertException("a walker has no VS2 back ship yet")
     }
 
     fun startBuild() = asTestFailure("startBuild") {
-        val mounted = builder.interactWith(walker, EKItems.CLAWHOD_ITEM.get())
-        if (!mounted.consumesAction()) gameTestFail("the walker did not take the Clawhod ($mounted)")
+        for (walker in walkers) {
+            val mounted = builder.interactWith(walker, EKItems.CLAWHOD_ITEM.get())
+            if (!mounted.consumesAction()) gameTestFail("the walker at ${walker.blockPosition().toShortString()} did not take the Clawhod ($mounted)")
+        }
         level.buildAt(builder.player, tablePos)
         val data = BuildJobs.get(level)
         val started = data.jobAt(tablePos)
             ?: gameTestFail("Build started no job: refusal=${level.tableRefusal(tablePos, plan.size, placement)}")
         val tableId = table()?.tableId ?: gameTestFail("the drafting table is gone")
-        if (data.crewOf(tableId).isEmpty()) gameTestFail("Build recruited no Clawhod\n${report()}")
+        val crew = data.crewOf(tableId).size
+        if (crew != walkerCount) gameTestFail("Build recruited $crew Clawhod(s) of $walkerCount\n${report()}")
         buildStartTick = helper.tick
         job = started
         LOG.info("[EkGameTest] build started at tick {}: {}", buildStartTick, started.summary())
@@ -214,8 +237,12 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
     fun awaitBuildEnd() {
         val job = job ?: return
         val elapsed = helper.tick - buildStartTick
+        contacts.logHard(level, elapsed)
         if (elapsed > 0 && elapsed % PROGRESS_TICKS == 0L) {
-            LOG.info("[EkGameTest] progress t={} remaining={}", elapsed, checkPlanCells(level, sections, job.anchor).wrong)
+            LOG.info(
+                "[EkGameTest] progress t={} remaining={} {}", elapsed, checkPlanCells(level, sections, job.anchor).wrong,
+                itemLedger(level, sections, job.anchor, supplyCells(), yardBox(), shortOnly = true),
+            )
         }
         try {
             when {
@@ -228,8 +255,8 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
                     ended = "the build job ended before it finished: ${logTail?.lastJobEnd()}"
                     return
                 }
-                !walker.isAlive -> {
-                    ended = "the walker is gone (${walker.removalReason})"
+                walkers.any { !it.isAlive } -> {
+                    ended = "a walker is gone (${walkers.first { !it.isAlive }.removalReason})"
                     return
                 }
             }
@@ -247,13 +274,14 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
             val cells = checkPlanCells(level, sections, job.anchor)
             if (cells.wrong > 0) gameTestFail("the job reports complete, but the world does not match the plan\n${report()}")
             LOG.info(
-                "[EkGameTest] {} built in {} ticks (job finished={}, world check first={})",
-                plan.name, helper.tick - buildStartTick, job.isFinished, builtEarly,
+                "[EkGameTest] {} built in {} ticks (job finished={}, world check first={}) {}",
+                plan.name, helper.tick - buildStartTick, job.isFinished, builtEarly, teamwork(),
             )
         } finally {
             // The hands and the walker stop at once; the job's own end may still be clearing up.
             if (BuildJobs.get(level).job(job.id) === job) BuildJobs.get(level).cancel(level, job.id)
             watchdog?.interrupt()
+            contacts.uninstall()
             logTail?.uninstall()
             builder.leave()
         }
@@ -263,12 +291,25 @@ internal class ShipBuildRun(private val helper: GameTestHelper) {
         appendLine("elapsed: ${helper.tick - buildStartTick} build ticks, limit $BUILD_TIME_LIMIT_TICKS")
         val job = job
         if (job != null) appendLine("job: ${job.summary()} complete sections=${job.progress.completeCount}/${job.grid.count}")
-        appendLine(
-            "walker: at ${walker.blockPosition().toShortString()} alive=${walker.isAlive} " +
-                "backShip=${walker.hasBackShip()} sitting=${walker.isSitting()}",
-        )
-        if (job != null && ::sections.isInitialized) append(checkPlanCells(level, sections, job.anchor).describe(sections))
+        for (walker in walkers) {
+            appendLine(
+                "walker: at ${walker.blockPosition().toShortString()} alive=${walker.isAlive} " +
+                    "backShip=${walker.hasBackShip()} sitting=${walker.isSitting()}",
+            )
+        }
+        appendLine(teamwork())
+        if (job != null && ::sections.isInitialized) {
+            append(checkPlanCells(level, sections, job.anchor).describe(sections))
+            appendLine(itemLedger(level, sections, job.anchor, supplyCells(), yardBox(), shortOnly = false))
+        }
         append(logTail?.describe() ?: "no log capture: the logging back end is not log4j core\n")
+    }
+
+    /** The multi-walker numbers of the run: one line the run stats read. Hard contacts count when drained. */
+    private fun teamwork(): String {
+        contacts.logHard(level, helper.tick - buildStartTick)
+        return "walkers=$walkerCount contacts=${contacts.count} hardContacts=${contacts.hardCount} " +
+            BuildLogTail.COUNTED_REASONS.joinToString(" ") { "${it.lowercase()}=${logTail?.reasonCount(it) ?: -1}" }
     }
 
     // A sequence step catches only GameTestAssertException; any other exception escapes into the server tick.

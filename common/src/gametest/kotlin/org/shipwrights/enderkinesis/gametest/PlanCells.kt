@@ -141,3 +141,17 @@ private fun wrongCell(
     if (planMatches(wanted, level.getBlockState(pos))) return null
     return if (finished.cannotStand(x, y, z)) null else pos
 }
+
+/** What the cells [checkPlanCells] counts as wrong still cost, by item; one pass over the plan box. */
+internal fun planNeeds(level: ServerLevel, sections: PlanSections, anchor: PlanAnchor): Map<Item, Int> {
+    val size = sections.size
+    val needs = HashMap<Item, Int>()
+    val finished = FinishedPlan(level, sections, anchor)
+    for (y in 0 until size.y) for (z in 0 until size.z) for (x in 0 until size.x) {
+        if (wrongCell(level, finished, sections, anchor, x, y, z) == null) continue
+        val cost = (sections.stateAt(x, y, z) ?: AIR).planCost() as? PlanCost.Items ?: continue
+        needs.merge(cost.item, cost.count, Integer::sum)
+        cost.extra?.let { needs.merge(it, cost.extraCount, Integer::sum) }
+    }
+    return needs
+}

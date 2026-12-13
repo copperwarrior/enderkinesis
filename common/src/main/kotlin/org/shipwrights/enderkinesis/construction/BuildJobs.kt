@@ -242,7 +242,7 @@ class BuildJobs : SavedData() {
                     watchStale = true
                 }
             }
-            job.picksLeft = tuning.picksPerTick
+            job.startPickTick(tuning.picksPerTick)
             val owner = level.server.playerList.getPlayer(job.owner)
             noteTick(job, owner)
             sync(owner, job)

@@ -28,6 +28,8 @@ internal class RelayTask(
     val prev: ClawhodWorker? = null,
     /** A broken chain's items on their way back: a break returns them again, unlike a miner's own load. */
     val returning: Boolean = false,
+    /** A courier: the one link's carrier walks to the supply and on to the requester, instead of standing in reach. */
+    val walks: Boolean = false,
 )
 
 /** The loaded Clawhod workers of one level, for item chains. Server thread only; not saved. */

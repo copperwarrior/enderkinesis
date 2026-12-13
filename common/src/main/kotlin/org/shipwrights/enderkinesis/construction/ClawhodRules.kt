@@ -1,5 +1,6 @@
 package org.shipwrights.enderkinesis.construction
 
+import it.unimi.dsi.fastutil.HashCommon
 import net.minecraft.world.item.ItemStack
 
 /** The last fetch that gave a hand nothing. It holds while the supply epoch and what the hand holds stay the same,
@@ -100,9 +101,26 @@ internal class PretendSolids(capacity: Int) {
         for (i in 0 until size) if (cells[i] == cell) return true
         return false
     }
+
+    /** An order-free hash of the cells and the overflow flag, for memo keys. */
+    fun signature(): Long {
+        var sig = if (overflow) OVERFLOW_SIG else 0L
+        for (i in 0 until size) sig += HashCommon.mix(cells[i])
+        return sig
+    }
+
+    private companion object {
+        const val OVERFLOW_SIG = 0x5DEECE66DL
+    }
 }
 
 /** Cell ([x], [y], [z]) lies within [range] (Chebyshev) of the carrier's feet ([fx], [fy], [fz]). */
 @Suppress("LongParameterList") // Two unpacked cells and a range: a BlockPos pair would allocate in the pick loop.
 internal fun nearFeet(fx: Int, fy: Int, fz: Int, x: Int, y: Int, z: Int, range: Int): Boolean =
     maxOf(Math.abs(x - fx), Math.abs(y - fy), Math.abs(z - fz)) <= range
+
+/** The first cell of slab [rank] when [count] slabs share [span] cells from [min]; slab [count] starts past the end. */
+internal fun zoneSlabStart(min: Int, span: Int, rank: Int, count: Int): Int {
+    require(count > 0 && rank in 0..count) { "Slab $rank of $count" }
+    return min + span * rank / count
+}

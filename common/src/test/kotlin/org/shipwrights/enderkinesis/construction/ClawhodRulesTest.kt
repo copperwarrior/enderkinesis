@@ -84,4 +84,19 @@ class ClawhodRulesTest {
         nearFeet(25, -35, 28, 25, -32, 28, 3) shouldBe true
         nearFeet(25, -35, 28, 25, -31, 28, 3) shouldBe false
     }
+
+    @Test
+    fun `zone slabs cover the plan side once, in order, for any carrier count`() {
+        for (count in 1..4) {
+            var next = -5
+            for (rank in 0 until count) {
+                val lo = zoneSlabStart(-5, 17, rank, count)
+                val hi = zoneSlabStart(-5, 17, rank + 1, count) - 1
+                lo shouldBe next
+                (hi >= lo) shouldBe true
+                next = hi + 1
+            }
+            next shouldBe 12
+        }
+    }
 }

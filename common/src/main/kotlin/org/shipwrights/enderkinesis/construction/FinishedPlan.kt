@@ -1,29 +1,21 @@
 package org.shipwrights.enderkinesis.construction
 
 import net.minecraft.core.BlockPos
-import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.LevelReader
 import net.minecraft.world.level.LightLayer
 import net.minecraft.world.level.block.Blocks
-import net.minecraft.world.level.block.Mirror
-import net.minecraft.world.level.block.Rotation
 import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.state.BlockState
-import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate
 import net.minecraft.world.level.material.FluidState
 
 /**
  * The world as it will be when [plan] is built at [anchor]: plan cells read as the plan (air included), structure void
  * and cells outside the box read the real [level]. Light reads as dark, as the finished build's light is unknown.
  */
-class FinishedPlan(private val level: ServerLevel, private val plan: PlanSections, private val anchor: PlanAnchor) :
+class FinishedPlan(private val level: LevelReader, private val plan: PlanSections, private val anchor: PlanAnchor) :
     LevelReader by level {
 
-    private val unRotation = when (anchor.rotation) {
-        Rotation.CLOCKWISE_90 -> Rotation.COUNTERCLOCKWISE_90
-        Rotation.COUNTERCLOCKWISE_90 -> Rotation.CLOCKWISE_90
-        else -> anchor.rotation
-    }
+    private val skyCell = BlockPos.MutableBlockPos()
 
     /**
      * The user's rule: a plan cell is skipped only when its block's own survival rule fails in the finished plan
@@ -37,14 +29,26 @@ class FinishedPlan(private val level: ServerLevel, private val plan: PlanSection
     }
 
     override fun getBlockState(pos: BlockPos): BlockState {
-        val local = StructureTemplate.transform(
-            StructureTemplate.transform(pos.subtract(anchor.pos), Mirror.NONE, unRotation, BlockPos.ZERO),
-            anchor.mirror, Rotation.NONE, BlockPos.ZERO,
-        )
+        val packed = planLocal(anchor, pos.x, pos.z)
+        val x = planLocalX(packed)
+        val y = pos.y - anchor.pos.y
+        val z = planLocalZ(packed)
         val size = plan.size
-        if (local.x !in 0 until size.x || local.y !in 0 until size.y || local.z !in 0 until size.z) return level.getBlockState(pos)
-        if (plan.isKeep(local.x, local.y, local.z)) return level.getBlockState(pos)
-        return plan.stateAt(local.x, local.y, local.z)?.let(anchor::cellWorldState) ?: Blocks.AIR.defaultBlockState()
+        if (x !in 0 until size.x || y !in 0 until size.y || z !in 0 until size.z) return level.getBlockState(pos)
+        if (plan.isKeep(x, y, z)) return level.getBlockState(pos)
+        return plan.stateAt(x, y, z)?.let(anchor::cellWorldState) ?: Blocks.AIR.defaultBlockState()
+    }
+
+    // The delegate would read these from the live world: chorus survival asks isEmptyBlock, crops fall back to canSeeSky.
+    override fun isEmptyBlock(pos: BlockPos): Boolean = getBlockState(pos).isAir
+
+    /** No plan or kept block over [pos] up to the plan's top, and open sky over that in the real world. */
+    override fun canSeeSky(pos: BlockPos): Boolean {
+        val top = anchor.pos.y + plan.size.y - 1
+        for (y in pos.y + 1..top) {
+            if (!getBlockState(skyCell.set(pos.x, y, pos.z)).isAir) return false
+        }
+        return level.canSeeSky(skyCell.set(pos.x, if (pos.y >= top) pos.y else top + 1, pos.z))
     }
 
     override fun getFluidState(pos: BlockPos): FluidState = getBlockState(pos).fluidState

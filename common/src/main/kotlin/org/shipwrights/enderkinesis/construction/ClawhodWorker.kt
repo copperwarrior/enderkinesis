@@ -2,6 +2,8 @@
 
 package org.shipwrights.enderkinesis.construction
 
+import it.unimi.dsi.fastutil.HashCommon
+import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue
 import it.unimi.dsi.fastutil.longs.LongArrayList
@@ -43,6 +45,7 @@ import org.valkyrienskies.mod.common.util.ShipCollisionQuery
 import org.shipwrights.enderkinesis.registry.EKBlocks
 import org.shipwrights.enderkinesis.spell.SpellPlatform
 import org.shipwrights.enderkinesis.util.TICKS_PER_SECOND
+import org.shipwrights.enderkinesis.util.pointVelocity
 import org.valkyrienskies.mod.common.getShipsIntersecting
 import org.shipwrights.enderkinesis.block.ClawhodBlock
 import org.shipwrights.enderkinesis.blockentity.ClawhodBlockEntity
@@ -106,6 +109,17 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     private val failedSpots = SpotBlacklist(FAILED_SPOTS, FAILED_SPOT_TICKS)
     /** Carrier trips per far cell since the job last progressed; past [FAR_TRIPS_MAX] the cell joins [farGivenUp]. */
     private val farTrips = Long2IntOpenHashMap()
+    /** Stock walks per in-reach cell since the job last progressed; they do not count as [farTrips]. */
+    private val supplyTrips = Long2IntOpenHashMap()
+
+    /** Retries per given-up far cell since the job last progressed; at [FAR_RETRY_MAX] it logs CELL_UNREACHABLE. */
+    private val farRetries = Long2IntOpenHashMap()
+
+    /** Give-ups per far cell for the whole job: progress elsewhere does not reset it (m10 run1 cycled 62 give-ups). */
+    private val cellGiveUps = Long2IntOpenHashMap()
+
+    /** The tick the job's progress stamp last changed, as this Clawhod saw it. */
+    private var progressAt = 0L
     /** Far cells the hands skip until the job progresses: one far cell that no spot reached starved the rest. */
     private val farGivenUp = LongOpenHashSet()
     private var farStamp = Long.MIN_VALUE
@@ -157,6 +171,19 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     private var routeMaxZ = 0
     private var routeTarget = NO_POS
     private var routeFrame = -1L
+    private var routeStart = NO_POS
+    private var routePeers = 0L
+    private var routeStamp = Long.MIN_VALUE
+
+    /** An order-free hash of the job peers' carrier block positions. */
+    private fun peerBodiesSig(level: ServerLevel): Long {
+        var sig = 0L
+        for (w in jobPeers) {
+            val body = w.carrier(level) ?: continue
+            sig += HashCommon.mix(body.blockPosition().asLong())
+        }
+        return sig
+    }
     /** The frame of the flood that runs now: a ship's shipyard, or null for the world, where ship blocks count too. */
     private var roomFrame: Ship? = null
     /** Other walkers' bodies block the flood that runs now: yes for the route check, no for the walls-in flood. */
@@ -193,6 +220,19 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     /** The carrier of the current floor search, the walkers round it, and why its planner refused floors. */
     private var standWalker: ConstriliarEntity? = null
     private var standOthers: List<Vec3> = emptyList()
+
+    private var zoneCount = 1
+    private var zoneIndex = 0
+    private var zoneXAxis = true
+    private var zoneLo = 0
+    private var zoneHi = 0
+    private var zoneDryUntil = Long.MIN_VALUE
+
+    /** When the given-up far cells count again, while no far cell is left; [Long.MIN_VALUE] when no wait runs. */
+    private var farRetryAt = Long.MIN_VALUE
+
+    /** The carrier whose walk to a supply this Clawhod holds in the job's queue, or null. */
+    private var supplyWalker: UUID? = null
     private val standRejects = IntArray(ConstriliarSurfaceNavigator.STAND_NAMES.size)
 
     /** An item the hands fetch at [stockAt] before the carrier goes on to the cells that need it. */
@@ -347,7 +387,11 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         spotFailed = false
         failedSpots.clear()
         farTrips.clear()
+        supplyTrips.clear()
         farGivenUp.clear()
+        farRetries.clear()
+        cellGiveUps.clear()
+        farRetryAt = Long.MIN_VALUE
         farStamp = Long.MIN_VALUE
         tourFailed.clear()
         tourOffStamp = Long.MIN_VALUE
@@ -439,6 +483,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         tickRelay(level)
         val job = BuildJobs.get(level).job(id)
         if (relayWant != null && level.gameTime % IDLE_RETRY_TICKS == 0L) settleRelay(job)
+        if (brigadeItem != null && relayWant == null && level.gameTime % IDLE_RETRY_TICKS == 0L) checkBrigade(job)
         if (job == null) {
             val halted = forgetJob(level)
             say(null, ClawhodWhy.JOB_GONE) { "job finished or cancelled; the hands keep their items$halted" }
@@ -450,6 +495,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         // The user's rule: it builds while it moves. Picks use the gem where it will be when the hand gets there; a
         // cell that left the reach when the hand gets there goes back to the job.
         if (moveSpot != NO_POS) checkMove(level, job)
+        if (moveSpot == NO_POS) endSupplyWalk(job)
         // Stand spots are claimed per carrier, so clawhods that ride one body never crowd each other out.
         if (moveSpot == NO_POS && level.gameTime % IDLE_RETRY_TICKS == 0L) claimStandingFloor(job)
         floodJob = job
@@ -465,10 +511,13 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             jobPeers.add(w)
             if (w.holdsTool()) toolPeers.add(w)
         }
+        tickPost(level, job)
+        updateZone(job)
         for (h in hands) {
             when {
                 h.relaying -> Unit
-                h.stage == Stage.HOME -> startTrip(level, job, h)
+                // A courier takes no work of its own: a cell move would take its carrier off the errand.
+                h.stage == Stage.HOME -> if (relay?.walks != true && postFor == null) startTrip(level, job, h)
                 level.gameTime >= h.arriveAt -> arrive(level, job, h)
             }
         }
@@ -486,7 +535,8 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         say(job, ClawhodWhy.IDLE_STALL, (idle / IDLE_STALL_TICKS).toInt()) {
             val handsNote = hands.joinToString("; ") {
                 "hand ${it.index} ${it.stage.name} noWork=${it.noWork} searched=${it.pick.searchedAll} far=${it.pick.farCell != NO_POS} " +
-                    "held=${it.heldCount()} unloadDue=${it.unloadDue} idleIn=${maxOf(0L, it.idleUntil - now)}"
+                    "held=${it.heldCount()} unloadDue=${it.unloadDue} idleIn=${maxOf(0L, it.idleUntil - now)} " +
+                    "chain=${it.cutChain} ends=${it.pick.passEndsSeen} looks=${it.pick.looks}"
             }
             "no task and no carrier order for ${idle / TICKS_PER_SECOND} s: $handsNote; gem moves=${gemMoves()} " +
                 "speed=${"%.3f".format(gemVel.length())} b/t; move=${moveSpot != NO_POS}; tour planning=${tour.planning} " +
@@ -558,7 +608,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
 
     @Suppress("ReturnCount") // One return per pick outcome reads clearer than nested branches.
     private fun startTrip(level: ServerLevel, job: BuildJob, h: Hand) {
-        if (!job.isReady || job.picksLeft <= 0) return
+        if (!job.isReady || job.outOfPicks()) return
         // A supply changed (a tool may be back): the rest pass ends, so the next pass looks for the right tool.
         if (h.passes.restPass && h.restEpoch != job.supplyEpoch) h.passes.startPass()
         if (stockUp(job, h)) return
@@ -572,6 +622,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         shareStock(job, h)
         if (job.pick(level, job.actor(level), h, p)) return takeWork(job, h)
         if (!p.searchedAll) return
+        if (!h.hasCargo()) callBackGivenUp(job, h)
         if (passSwap(level, job, h)) return
         if (fillAtStop(level, job, h)) return
         // A move changes the reach: the hand keeps its block until the carrier settles, or it arrives empty-handed.
@@ -605,16 +656,113 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         val farHold = othersHoldForFar(null)
         if (!farHold && unloadWalk(level, job)) return
         // Far work first: that move also takes the body off the cells it blocks. A step-aside alone builds nothing.
-        val older = hands.filter { it.pick.farCell != NO_POS && !(farHold && it.unloadDue) }.minByOrNull { it.farSince }
+        val older = oldestFarHand(farHold)
         // The user's rule: a chain of idle Clawhods brings the item, and the carrier stays.
         if (older != null && requestRelay(level, job, older)) return
+        // A courier or a brigade is on its way: a tour stop or a cell move would take the carrier off its spot.
+        if (older != null && waitsForHelp()) return
         if (tourMove(level, job)) return
         if (older != null && askMove(level, job, older)) return
         if (farHold && unloadWalk(level, job)) return
         if (entityBlocks(level, job)) return
         if (carrierInWay(level, job)) return
         if (stepOutForOthers(level, job)) return
+        if (older == null && zoneRunsDry(job)) return
+        if (older == null && retryGivenUp(job)) return
         if (older == null) reportIdle(level, job, h)
+    }
+
+    /**
+     * Zone split: carrier n of k takes the n-th slab of the plan box along its longer side, so the carriers of one job
+     * walk apart. Carriers rank by Clawhod id; the slabs change when a carrier joins or leaves.
+     */
+    private fun updateZone(job: BuildJob) {
+        var count = 1
+        var rank = 0
+        if (carrierId != null) {
+            for (i in jobPeers.indices) {
+                val peer = jobPeers[i]
+                if (peer.carrierId == null) continue
+                count++
+                if (peer.id < id) rank++
+            }
+        }
+        if (count == zoneCount && rank == zoneIndex) return
+        zoneCount = count
+        zoneIndex = rank
+        if (count <= 1) return
+        val box = job.planBox()
+        zoneXAxis = box.xSpan >= box.zSpan
+        val min = if (zoneXAxis) box.minX() else box.minZ()
+        val span = if (zoneXAxis) box.xSpan else box.zSpan
+        zoneLo = zoneSlabStart(min, span, rank, count)
+        zoneHi = zoneSlabStart(min, span, rank + 1, count) - 1
+        say(job, ClawhodWhy.ZONE, rank) {
+            "zone ${rank + 1} of $count: ${if (zoneXAxis) "x" else "z"} $zoneLo..$zoneHi; far cells outside it wait while it has work"
+        }
+    }
+
+    /** A far cell outside this carrier's zone, while the zone has far work. */
+    private fun outsideZone(packed: Long): Boolean {
+        if (zoneCount <= 1 || level.gameTime < zoneDryUntil) return false
+        val c = if (zoneXAxis) BlockPos.getX(packed) else BlockPos.getZ(packed)
+        return c < zoneLo || c > zoneHi
+    }
+
+    /** Every pass found no far cell in the zone: far cells anywhere count for [ZONE_DRY_TICKS]. True when it starts. */
+    private fun zoneRunsDry(job: BuildJob): Boolean {
+        if (zoneCount <= 1 || level.gameTime < zoneDryUntil) return false
+        zoneDryUntil = level.gameTime + ZONE_DRY_TICKS
+        for (h in hands) {
+            h.pick.restartSearch()
+            h.resetIdle()
+        }
+        say(job, ClawhodWhy.ZONE_DRY, zoneIndex) {
+            "no far cell left in zone ${zoneIndex + 1} of $zoneCount; far cells anywhere count for ${ZONE_DRY_TICKS / TICKS_PER_SECOND} s"
+        }
+        return true
+    }
+
+    /**
+     * No far cell anywhere, and only given-up cells left: no progress can clear them, so after [FAR_RETRY_TICKS] of
+     * this the hands try them again (m1 run3: three carriers idle for 14 min on 17 given-up and waiting cells).
+     */
+    private fun retryGivenUp(job: BuildJob): Boolean {
+        if (farGivenUp.isEmpty()) return false
+        val now = level.gameTime
+        if (farRetryAt == Long.MIN_VALUE) farRetryAt = now + FAR_RETRY_TICKS
+        if (now < farRetryAt) return false
+        farRetryAt = Long.MIN_VALUE
+        val cells = farGivenUp.size
+        val it = farGivenUp.iterator()
+        while (it.hasNext()) {
+            val cell = it.nextLong()
+            if (farRetries.addTo(cell, 1) + 1 < FAR_RETRY_MAX) continue
+            farRetries.remove(cell)
+            say(job, ClawhodWhy.CELL_UNREACHABLE, BlockPos.getX(cell) xor BlockPos.getZ(cell)) {
+                "cell ${BlockPos.of(cell).toShortString()} stayed out of reach through $FAR_RETRY_MAX retries with no job progress; " +
+                    "it stays open and the hands try it again"
+            }
+        }
+        farGivenUp.clear()
+        farTrips.clear()
+        supplyTrips.clear()
+        for (h in hands) {
+            h.pick.restartSearch()
+            h.resetIdle()
+        }
+        say(job, ClawhodWhy.FAR_RETRY, cells) { "no far cell left but $cells given up with no job progress; the hands try them again" }
+        return true
+    }
+
+    /** The hand that waits longest on a far cell, but one with an unload due while another holds for far work. */
+    private fun oldestFarHand(farHold: Boolean): Hand? {
+        var best: Hand? = null
+        for (h in hands) {
+            if (h.pick.farCell == NO_POS || farHold && h.unloadDue) continue
+            if (best == null || h.farSince < best.farSince) best = h
+        }
+        return best
     }
 
     /**
@@ -636,7 +784,17 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             }
             "cell ${cell.toShortString()} waits: $who stands in it"
         }
-        if (!own) return false
+        if (!own) {
+            // MineColonies: no builder stands in its own build. A job peer's idle carrier steps out for this cell.
+            val peer = jobPeers.firstOrNull { it.carrier(level) === blocker } ?: return false
+            if (peer.hands.any { it.tasks.isNotEmpty() } || peer.relay != null || peer.postFor != null) return false
+            return peer.stepAside(level, job, cell, null)
+        }
+        return stepAside(level, job, cell, h)
+    }
+
+    /** Sends this Clawhod's carrier out of [cell] to a floor that still reaches it. True when the step is handled. */
+    private fun stepAside(level: ServerLevel, job: BuildJob, cell: BlockPos, h: Hand?): Boolean {
         val ready = readyCarrier(level, job, "the carrier stands in cell ${cell.toShortString()}") ?: return true
         clearFor(ready, job)
         remember(BlockPos.offset(walkerBase(ready), 0, -1, 0))
@@ -983,7 +1141,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     private fun chainWork(level: ServerLevel, job: BuildJob, h: Hand) {
         val p = h.pick
         if (job.isReady && stockItem == null) {
-            if (job.picksLeft <= 0) return waitHere(h)
+            if (job.outOfPicks()) return waitHere(h)
             if (job.pick(level, job.actor(level), h, p)) return takeWork(job, h)
             if (!p.searchedAll) return waitHere(h)
         }
@@ -1269,7 +1427,8 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         gem.setClawhodGem(p, facing)
         val ship = level.getShipManagingPos(p)
         ship?.shipToWorld?.transformPosition(gem)
-        if (ship == null) gemVel.zero() else pointVelocity(ship, gem, gemVel)
+        // VS2 gives m/s; the gem velocity is in blocks a tick.
+        if (ship == null) gemVel.zero() else ship.pointVelocity(gem, gemVel).mul(1.0 / TICKS_PER_SECOND)
         mineFacing.setClawhodFacingWorld(facing, ship?.shipToWorld)
         // The reach is measured in the scale of the ship that carries the Clawhod (the walker's body).
         // VS2 scaling is uniform, so one axis gives it.
@@ -1306,18 +1465,6 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         scratch.set(packed)
         if (!level.isBlockInShipyard(scratch)) return withinReach(gem.x, gem.y, gem.z, scratch.x, scratch.y, scratch.z, reachNow)
         return worldCentre(scratch, target) && target.distanceSquared(gem) <= reachNow * reachNow
-    }
-
-    /** World point [p] of [ship] moves at v + w x r; VS2 gives both per second. */
-    private fun pointVelocity(ship: Ship, p: Vector3dc, out: Vector3d) {
-        val v = ship.velocity
-        val w = ship.angularVelocity
-        val com = ship.transform.positionInWorld
-        val rx = p.x() - com.x()
-        val ry = p.y() - com.y()
-        val rz = p.z() - com.z()
-        out.set(v.x() + w.y() * rz - w.z() * ry, v.y() + w.z() * rx - w.x() * rz, v.z() + w.x() * ry - w.y() * rx)
-            .mul(1.0 / TICKS_PER_SECOND)
     }
 
     private fun gemMoves(): Boolean = gemVel.lengthSquared() > MOVING_GEM_SPEED * MOVING_GEM_SPEED
@@ -1394,11 +1541,16 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
      * only when no floor was found, so a step-aside may go out instead.
      */
     private fun askMove(level: ServerLevel, job: BuildJob, hand: Hand): Boolean {
+        // The carrier stays for a courier on its way; each look here would count a far trip that was never walked.
+        if (waitsForHelp()) return true
         val p = hand.pick
         val far = p.farCell
         val walker = readyCarrier(level, job, "nothing open in reach; next cell ${BlockPos.of(far).toShortString()}") ?: return true
-        // Counted only with a carrier: a clawhod with none makes no trip.
-        if (giveUpFar(job, far)) {
+        val need = neededItem(p)
+        // Counted only with a carrier: a clawhod with none makes no trip. m23 run1: a cell in reach that lacked only
+        // stock was given up on far trips made earlier, so the one carrier that reached it never walked for stock.
+        val supplyTrip = need != null && reaches(far) && supplyTrips.addTo(far, 1) < FAR_TRIPS_MAX
+        if (!supplyTrip && giveUpFar(job, far, hand)) {
             p.clearFar()
             hand.farSince = Long.MAX_VALUE
             return false
@@ -1406,13 +1558,66 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         clearFor(walker, job)
         noteInWay()
         val other = hands.firstOrNull { it !== hand && it.pick.farCell != NO_POS }?.pick?.farCell ?: NO_POS
-        val need = neededItem(p)
         val supplyPos = p.farSupply ?: need?.let { nearestSupply(level, job, it) }
         val spot = findSpot(level, job, far, supplyKeyOf(supplyPos), other, BlockPos.getY(far))
+        if (need != null && spot != NO_POS && !anySupplyHas(level, job, need)) callBackStock(job, need, far)
         val farCost = if (p.farBuild) p.farState?.planCost() as? PlanCost.Items else null
         return moveForCell(
             level, job, walker, MoveAim(far, other, need, supplyPos, farCost, "hand ${hand.index}'s cell"), spot, spotFace(spot),
         )
+    }
+
+    /**
+     * A cell in reach of [h] waits on an item no supply has, and a peer hand holds it for that very cell, which the peer
+     * gave up as out of its reach: that hand unloads. m26 run4 lost 1200+ ticks on the last block this way. Only a given-up
+     * cell counts: m27 called back on every NO_SUPPLY and stalled a run with working stock walking to and fro.
+     */
+    private fun callBackGivenUp(job: BuildJob, h: Hand) {
+        val tally = h.pick.reportTally()
+        if (!tally.has(WhyNot.NO_SUPPLY)) return
+        val item = tally.missingItem ?: return
+        val cell = tally.firstPackedOf(WhyNot.NO_SUPPLY)
+        for (i in jobPeers.indices) {
+            val peer = jobPeers[i]
+            if (peer.relay != null || peer.postFor != null || !peer.farGivenUp.contains(cell)) continue
+            for (o in peer.hands) {
+                if (o.unloadDue || o.relaying || o.tasks.isNotEmpty() || o.stage != Stage.HOME) continue
+                if (o.heldBlock()?.asItem() !== item) continue
+                o.unloadDue = true
+                o.holdBlock = null
+                o.resetIdle()
+                say(job, ClawhodWhy.STOCK_CALLED_BACK, BuildLog.itemId(item)) {
+                    "Clawhod ${BuildLog.short(peer.be.workerId)} hand ${o.index} gave up ${BlockPos.of(cell).toShortString()} and puts its " +
+                        "${o.heldCount()} ${BuildLog.itemName(item)} back; this carrier reaches the cell"
+                }
+            }
+        }
+    }
+
+    /**
+     * This carrier has a spot for [far] but no supply has [item]: idle peer hands that hold it go to unload, so the stock
+     * comes back. m24 run1/run5: plans with an exact stock lost 6000+ ticks to one carrier that held it for cells it could not reach.
+     */
+    private fun callBackStock(job: BuildJob, item: Item, far: Long) {
+        for (i in jobPeers.indices) {
+            val peer = jobPeers[i]
+            // m25 run5: a courier's load for another carrier was called back on its way; it brought nothing.
+            if (peer.relay != null || peer.postFor != null) continue
+            for (h in peer.hands) {
+                if (h.unloadDue || h.relaying || h.tasks.isNotEmpty() || h.stage != Stage.HOME) continue
+                if (h.heldBlock()?.asItem() !== item) continue
+                // m31 run2: two carriers with spots for the last block took it from each other for 2400 ticks. A peer
+                // that still tries this cell keeps it; one that gave the cell up does not.
+                if (h.pick.farCell == far && !peer.farGivenUp.contains(far)) continue
+                h.unloadDue = true
+                h.holdBlock = null
+                h.resetIdle()
+                say(job, ClawhodWhy.STOCK_CALLED_BACK, BuildLog.itemId(item)) {
+                    "Clawhod ${BuildLog.short(peer.be.workerId)} hand ${h.index} puts its ${h.heldCount()} ${BuildLog.itemName(item)} " +
+                        "back: this carrier has a spot for ${BlockPos.of(far).toShortString()} and no supply has the item"
+                }
+            }
+        }
     }
 
     /**
@@ -1446,7 +1651,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             for (t in o.tasks) if (!spotReaches(spot, t.pos.asLong(), face)) return
         }
         // Counted only for a move that goes out, as in askMove.
-        val givenUp = giveUpFar(job, far)
+        val givenUp = giveUpFar(job, far, h)
         h.pick.clearFar()
         h.farSince = Long.MAX_VALUE
         if (givenUp) return
@@ -1486,7 +1691,13 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         var why = ClawhodWhy.ASK_MOVE
         // The hands lack the item and the cell's spot does not reach its supply: they fill up at the supply first,
         // then the carrier goes on to the cell. A cell spot alone left them empty-handed at the cell for ever.
-        if (need != null && supplyPos != null && mustStockFirst(need, supplyKey, spot, face)) {
+        var supplyWalk: BlockPos? = null
+        // m30 run5/6: a carrier with no floor for the cell took all 16 ring stairs, climbed, and never reached it while a
+        // peer with a spot waited empty. With peers on the job, only a carrier that has a spot stocks first.
+        val mayStockFirst = spot != NO_POS || zoneCount <= 1
+        if (need != null && supplyPos != null && mayStockFirst && mustStockFirst(need, supplyKey, spot, face)) {
+            if (!reaches(supplyKey) && helpFromPeers(level, job, walker, need, supplyPos, far)) return true
+            if (!reaches(supplyKey) && queuesForSupply(job, walker, supplyPos)) return true
             prepareStock(level, job, aim, need, supplyPos)
             if (reaches(supplyKey)) {
                 stockHere(job, far, need, supplyPos)
@@ -1495,6 +1706,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             spot = findSpot(level, job, supplyKey, NO_POS)
             face = spotFace(spot)
             why = ClawhodWhy.ASK_MOVE_SUPPLY
+            supplyWalk = supplyPos
         }
         if (why == ClawhodWhy.ASK_MOVE && spot != NO_POS && fillEmptyHands(level, job, aim.farCost, far, spot, face)) return true
         if (spot == NO_POS) {
@@ -1504,7 +1716,29 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             face = spotFace(spot)
             why = ClawhodWhy.ASK_CLIMB
         }
-        return sendForCell(job, walker, aim, spot, face, why)
+        val sent = sendForCell(job, walker, aim, spot, face, why)
+        if (sent && supplyWalk != null && moveSpot != NO_POS) startSupplyWalk(job, walker, supplyWalk)
+        return sent
+    }
+
+    /** Another carrier of the job walks up to a chest near [to]: this one stays where it is. True while it waits. */
+    private fun queuesForSupply(job: BuildJob, walker: ConstriliarEntity, to: BlockPos): Boolean {
+        val holder = job.supplyWalkHolder(walker.uuid, to, level.gameTime) ?: return false
+        say(job, ClawhodWhy.SUPPLY_QUEUE, to.x xor to.z) {
+            "carrier ${BuildLog.short(holder)} walks up to the supplies by ${to.toShortString()}; this one waits its turn"
+        }
+        return true
+    }
+
+    private fun startSupplyWalk(job: BuildJob, walker: ConstriliarEntity, to: BlockPos) {
+        job.startSupplyWalk(walker.uuid, to, level.gameTime)
+        supplyWalker = walker.uuid
+    }
+
+    private fun endSupplyWalk(job: BuildJob) {
+        val walker = supplyWalker ?: return
+        job.endSupplyWalk(walker)
+        supplyWalker = null
     }
 
     private fun mustStockFirst(need: Item, supplyKey: Long, spot: Long, face: Int): Boolean =
@@ -1571,17 +1805,33 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         val stamp = job.progressStamp()
         if (stamp == farStamp) return
         farStamp = stamp
+        progressAt = level.gameTime
         farTrips.clear()
+        supplyTrips.clear()
         farGivenUp.clear()
+        farRetries.clear()
+        farRetryAt = Long.MIN_VALUE
     }
 
     /** Counts one more trip for far cell [far]. True when the trips made it no nearer and the hands go on to later cells. */
-    private fun giveUpFar(job: BuildJob, far: Long): Boolean {
+    private fun giveUpFar(job: BuildJob, far: Long, hand: Hand): Boolean {
         if (farTrips.addTo(far, 1) < FAR_TRIPS_MAX) return false
+        // m1 run3: a hand kept the last ladder for a cell it gave up, and no other carrier could get one. With other
+        // carriers on the job, the blocks go back to a supply, so one that reaches the cell can take them.
+        if (zoneCount > 1 && hand.hasCargo() && holdsForFarCell(hand)) hand.unloadDue = true
         markFarGivenUp(far)
         say(job, ClawhodWhy.FAR_GIVEN_UP, BlockPos.getX(far) xor BlockPos.getZ(far)) {
             "$FAR_TRIPS_MAX carrier trips left cell ${BlockPos.of(far).toShortString()} out of reach; the hands go for later cells " +
                 "until the job makes progress"
+        }
+        // m23 run1: a skip marked the cell done, so its section counted complete with 16 cells unbuilt. It stays open.
+        val stalled = level.gameTime - progressAt >= CELL_STALL_TICKS
+        if (cellGiveUps.addTo(far, 1) + 1 >= CELL_GIVE_UPS_MAX && stalled) {
+            cellGiveUps.remove(far)
+            say(job, ClawhodWhy.CELL_UNREACHABLE, BlockPos.getX(far) xor BlockPos.getZ(far)) {
+                "cell ${BlockPos.of(far).toShortString()} was given up $CELL_GIVE_UPS_MAX times in this job and the job made no " +
+                "progress for ${CELL_STALL_TICKS / TICKS_PER_SECOND} s; it stays open and the hands try it again"
+            }
         }
         return true
     }
@@ -1653,6 +1903,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         carrier(level)
         if (onCarrierShip(to)) return false
         val walker = readyCarrier(level, job, "the hands must $purpose") ?: return false
+        if (queuesForSupply(job, walker, to)) return true
         clearFor(walker, job)
         val spot = findSpot(level, job, to.asLong(), NO_POS)
         if (spot == NO_POS) {
@@ -1660,6 +1911,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             return false
         }
         sendCarrier(walker, spot)
+        startSupplyWalk(job, walker, to)
         say(job, ClawhodWhy.ASK_MOVE_SUPPLY, BlockPos.getX(spot) xor BlockPos.getZ(spot)) {
             "carrier walks to ${BlockPos.of(spot).toShortString()} to $purpose at ${to.toShortString()}${spotNote(job, spot)}"
         }
@@ -2446,11 +2698,22 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     private fun routeFlood(walker: ConstriliarEntity, job: BuildJob, tx: Int, ty: Int, tz: Int): WayOut {
         val key = BlockPos.asLong(tx, ty, tz)
         val frameId = walkShip?.id ?: -1L
-        if (routeAt == level.gameTime && routeTarget == key && routeFrame == frameId) return routeResult
+        val start = walkerBase(walker)
+        // m19 spark: 4.8 s of floods redone each tick on an unchanged scene. Walker bodies count here, so any peer
+        // moving a block, job progress or ROUTE_REUSE_TICKS floods again.
+        val peers = peerBodiesSig(level)
+        val stamp = job.progressStamp()
+        if (routeTarget == key && routeFrame == frameId && routeStart == start && routePeers == peers && routeStamp == stamp &&
+            level.gameTime - routeAt < ROUTE_REUSE_TICKS
+        ) {
+            return routeResult
+        }
         routeAt = level.gameTime
         routeTarget = key
         routeFrame = frameId
-        val start = walkerBase(walker)
+        routeStart = start
+        routePeers = peers
+        routeStamp = stamp
         val x = BlockPos.getX(start)
         val y = BlockPos.getY(start)
         val z = BlockPos.getZ(start)
@@ -2710,6 +2973,10 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             }
             if (!shipsClear(bx0, by0, bz0, bx1, by1, bz1, walkersBlock = true, frame = walkShip)) return false
         }
+        // m10 run1: the hover rides the body part of a block up; under a ceiling one layer above the body, the Clawhod on
+        // top hit it at every stop (427 bumps) and placed nothing.
+        if (!bodyLayer(x, y + 1, z, height, maxOf(shape?.radiusAt(height - 1) ?: 0, 0), bodyK)) return false
+        for (cx in lx0..lx1) for (cy in ly0..ly1) for (cz in lz0..lz1) if (!freeCell(level, job, cx, cy, cz)) return false
         // The walker's planner must take it as a goal too, or the carrier walks to the nearest node it does take
         // and never arrives.
         val walker = standWalker ?: return true
@@ -3472,8 +3739,27 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     /** The hand whose need the open request is for. */
     private var relayHand = 0
 
+    /** The open request went to a courier; its last load (or the ask) came at [relayAskedAt]. */
+    private var relayCourier = false
+    private var relayAskedAt = 0L
+
+    /** The item a brigade of [brigadeLinks] is posted for, and when; null with no brigade out. */
+    private var brigadeItem: Item? = null
+    private var brigadeLinks: List<ClawhodWorker> = emptyList()
+    private var brigadeAskedAt = 0L
+    /** When every link first stood, or [Long.MIN_VALUE]. */
+    private var brigadeStoodAt = Long.MIN_VALUE
+
+    /** As a brigade link: the Clawhod it stands for, the cell its spot must reach and the one it tries to, and its walk. */
+    private var postFor: ClawhodWorker? = null
+    private var postAim = NO_POS
+    private var postSecond = NO_POS
+    private var postSent = false
+
     /** The chain that last ended with nothing delivered, as [chainSig]: the same chain is not formed again. */
     private var relayBackoff = NO_SIG
+    /** A courier errand that brought nothing, as [courierSig]: no courier is asked again from here until the job progresses. */
+    private var courierBackoff = NO_SIG
     private var returnBackoff = NO_SIG
     private var returnTryAt = 0L
 
@@ -3492,10 +3778,22 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
      */
     internal fun relayIdle(): Boolean {
         if (relay != null || relayReturn != null || relayWant != null || mining || moveSpot != NO_POS) return false
-        if (!hands.all { it.stage == Stage.HOME && it.tasks.isEmpty() && (jobId == null || it.noWork) }) return false
+        // A brigade post is a link role: its hands do not search, so their noWork flags can be stale.
+        if (!hands.all { it.stage == Stage.HOME && it.tasks.isEmpty() && (jobId == null || it.noWork || postFor != null) }) return false
         if (!hands.any { h -> h.tool().isEmpty && h.slots.any { it.isEmpty } }) return false
         val walker = carrier(level) ?: return true
         return !carrierWalks(walker) && hands.none { it.pick.farCell != NO_POS }
+    }
+
+    /**
+     * Hand-off in reach: a Clawhod with work of its own may still be a link. Its carrier stands, and one home hand has
+     * no task, no tool and a free slot; the other hand keeps working. A walk of its carrier ends the link (linkEnds).
+     */
+    internal fun relayHelper(): Boolean {
+        if (relay != null || relayReturn != null || relayWant != null || mining || moveSpot != NO_POS) return false
+        val walker = carrier(level) ?: return false
+        if (carrierWalks(walker)) return false
+        return hands.any { h -> h.stage == Stage.HOME && !h.relaying && h.tasks.isEmpty() && h.tool().isEmpty && h.slots.any { it.isEmpty } }
     }
 
     private fun carrierWalks(walker: ConstriliarEntity): Boolean = !walker.orderSettled() && !walker.orderFailed()
@@ -3539,6 +3837,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         be.handsChanged()
         if (forMe) {
             relayGot += taken
+            if (relayCourier) relayAskedAt = level.gameTime
             for (x in hands) x.resetIdle()
             // Full hands: the last link holds the rest, so its link ends and returns them.
             if (taken < stack.count) endWant()
@@ -3559,9 +3858,11 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     }
 
     private fun endWant() {
+        if (brigadeItem != null && relayWant == brigadeItem) closeBrigade()
         relayWant = null
         relayChain = emptyList()
         relayGot = 0
+        relayCourier = false
     }
 
     /**
@@ -3575,10 +3876,21 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             say(job, ClawhodWhy.RELAY, BuildLog.itemId(now)) { "needs ${BuildLog.itemName(now)} now; the chain for ${BuildLog.itemName(want)} ends" }
             return endWant()
         }
+        if (relayCourier && level.gameTime - relayAskedAt > COURIER_WAIT_TICKS) {
+            if (relayGot == 0) {
+                relayBackoff = chainSig(relayChain, want)
+                courierBackoff = courierSig(job, want)
+            }
+            say(job, ClawhodWhy.COURIER_TIMEOUT, BuildLog.itemId(want)) {
+                "no ${BuildLog.itemName(want)} came from the courier in ${COURIER_WAIT_TICKS / TICKS_PER_SECOND} s; its errand ends and the carrier walks itself"
+            }
+            return endWant()
+        }
         val net = BuildJobs.get(level).relays
         if (relayChain.any { net.contains(it) && it.relayFor(this, want) }) return
         if (relayGot == 0) {
             relayBackoff = chainSig(relayChain, want)
+            if (relayCourier) courierBackoff = courierSig(job, want)
             say(job, ClawhodWhy.RELAY_BREAK, BuildLog.itemId(want)) {
                 "the chain for ${BuildLog.itemName(want)} ended with nothing delivered; it waits until a link or this Clawhod changes"
             }
@@ -3595,6 +3907,16 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             sig = sig * SIG_PRIME + w.busyEpoch
             sig = sig * SIG_PRIME + cellOf(w.gemWorld)
         }
+        return if (sig == NO_SIG) NO_SIG + 1 else sig
+    }
+
+    /**
+     * The item, this gem's cell and the job's progress, hashed. A courier fails on the hand-over spot by this carrier, so a
+     * new runner (its [chainSig] differs) failed the same way: m25 run5 sent 4 couriers to one mast top in 7000 ticks.
+     */
+    private fun courierSig(job: BuildJob?, item: Item): Long {
+        var sig = BuildLog.itemId(item).toLong() * SIG_PRIME + cellOf(gem)
+        sig = sig * SIG_PRIME + (job?.progressStamp() ?: 0L)
         return if (sig == NO_SIG) NO_SIG + 1 else sig
     }
 
@@ -3617,7 +3939,11 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         if (block == Blocks.AIR) return false
         settleRelay(job)
         if (relayWant == need) return true
-        if (relayWant != null) endWant()
+        if (relayWant != null) {
+            // m10 run1: the other hand's need ended a courier errand 1 s after it left; that hand waits its turn.
+            if (relayCourier) return false
+            endWant()
+        }
         // A link serves its chain first; it asks for its own when that ends.
         if (relay != null) return false
         val supply = hand.pick.farSupply?.takeIf { hand.pick.farItem == need } ?: nearestSupply(level, job, need) ?: return false
@@ -3645,6 +3971,260 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             "a chain of ${chain.size} idle Clawhod(s) brings $count ${BuildLog.itemName(need)} from ${supply.toShortString()}; the carrier stays"
         }
         return true
+    }
+
+    /** The idle Clawhod of the job on another body than [walker] nearest [supply], with no post: a courier; or null. */
+    private fun courierFor(level: ServerLevel, walker: ConstriliarEntity, supply: BlockPos): ClawhodWorker? {
+        var courier: ClawhodWorker? = null
+        var bestSq = Double.MAX_VALUE
+        for (w in jobPeers) {
+            if (w.postFor != null || !w.relayIdle()) continue
+            val body = w.carrier(level) ?: continue
+            if (body === walker) continue
+            val d = w.gemWorld.distanceSquared(supply.x + HALF, supply.y + HALF, supply.z + HALF)
+            if (d < bestSq) {
+                bestSq = d
+                courier = w
+            }
+        }
+        return courier
+    }
+
+    /**
+     * Runner: [runner] walks to [supply] and brings [need] here, so this carrier keeps its spot. True while it carries
+     * it; [settleRelay] ends the wait after [COURIER_WAIT_TICKS] with nothing come.
+     */
+    @Suppress("ReturnCount") // One return per reason no courier goes reads clearer than nested branches.
+    private fun requestCourier(level: ServerLevel, job: BuildJob, runner: ClawhodWorker, need: Item, supply: BlockPos): Boolean {
+        val block = Block.byItem(need)
+        if (block == Blocks.AIR) return false
+        val count = hands.maxOf { it.capacity(block) }
+        if (count <= 0) return false
+        val chain = listOf(runner)
+        if (relayBackoff != NO_SIG && chainSig(chain, need) == relayBackoff) return false
+        relayBackoff = NO_SIG
+        relayWant = need
+        relayChain = chain
+        relayGot = 0
+        relayHand = hands.indexOfFirst { neededItem(it.pick) == need }.coerceAtLeast(0)
+        relayCourier = true
+        relayAskedAt = level.gameTime
+        runner.assignRelay(RelayTask(need, count, supply, this, null, this, job.id, job.supplies, walks = true))
+        say(job, ClawhodWhy.COURIER, BuildLog.itemId(need)) {
+            "Clawhod ${BuildLog.short(runner.id)} walks to ${supply.toShortString()} and brings $count ${BuildLog.itemName(need)}; the carrier stays"
+        }
+        return true
+    }
+
+    /**
+     * Strategy pick for an item at an out-of-reach [supply], cell [far]: the own trip (D), a courier (B) or a brigade
+     * (C), by straight-line walk blocks; a tie keeps the own trip. In-reach chains (A) went first. True while help comes.
+     */
+    @Suppress("ReturnCount") // One return per outcome reads clearer than nested branches.
+    private fun helpFromPeers(level: ServerLevel, job: BuildJob, walker: ConstriliarEntity, need: Item, supply: BlockPos, far: Long): Boolean {
+        if (brigadeItem == need || relayCourier && relayWant == need) return true
+        if (brigadeItem != null || relayWant != null || relay != null) return false
+        val sx = supply.x + HALF
+        val sy = supply.y + HALF
+        val sz = supply.z + HALF
+        val gemToSupply = gem.distance(sx, sy, sz)
+        val fx = BlockPos.getX(far) + HALF
+        val fy = BlockPos.getY(far) + HALF
+        val fz = BlockPos.getZ(far) + HALF
+        val toCell = if (far == NO_POS) 0.0 else gem.distance(fx, fy, fz)
+        val own = gemToSupply + if (far == NO_POS) 0.0 else Math.sqrt((sx - fx) * (sx - fx) + (sy - fy) * (sy - fy) + (sz - fz) * (sz - fz))
+        val runner = if (courierBackoff != NO_SIG && courierSig(job, need) == courierBackoff) null else courierFor(level, walker, supply)
+        val viaCourier = if (runner == null) Double.MAX_VALUE else runner.gemWorld.distance(sx, sy, sz) + gemToSupply + toCell
+        val postWalk = brigadeFor(level, walker, supply)
+        val viaBrigade = if (postWalk.isNaN()) Double.MAX_VALUE else postWalk + BRIGADE_HOP_BLOCKS * (brigadePick.size + 1) + toCell
+        if (runner == null && postWalk.isNaN()) return false
+        val pick = when {
+            viaBrigade < own && viaBrigade <= viaCourier -> "C brigade"
+            viaCourier < own -> "B courier"
+            else -> "D own trip"
+        }
+        say(job, ClawhodWhy.STRATEGY, pick[0].code) {
+            "${BuildLog.itemName(need)} at ${supply.toShortString()}: own trip ${blocks(own)}, courier ${blocks(viaCourier)}, " +
+                "brigade ${blocks(viaBrigade)} blocks; picks $pick"
+        }
+        return when (pick[0]) {
+            'C' -> requestBrigade(level, job, need, supply)
+            'B' -> requestCourier(level, job, runner ?: return false, need, supply)
+            else -> false
+        }
+    }
+
+    private fun blocks(d: Double): String = if (d == Double.MAX_VALUE) "-" else "%.0f".format(d)
+
+    private fun waitsForHelp(): Boolean = (relayCourier && relayWant != null) || brigadeItem != null
+
+    /** The links [brigadeFor] picked last and their post cells. */
+    private val brigadePick = ArrayList<ClawhodWorker>()
+    private val brigadeAims = LongArray(BRIGADE_MAX_LINKS)
+
+    /**
+     * Bucket brigade plan: idle Clawhods of the job on other bodies (one per body) for posts on the line from this gem to
+     * [supply], under a reach apart, into [brigadePick] and [brigadeAims]. Returns the longest walk to a post, or NaN.
+     */
+    @Suppress("ReturnCount") // One return per reason no brigade forms reads clearer than nested branches.
+    private fun brigadeFor(level: ServerLevel, walker: ConstriliarEntity, supply: BlockPos): Double {
+        brigadePick.clear()
+        val dx = supply.x + HALF - gem.x
+        val dy = supply.y + HALF - gem.y
+        val dz = supply.z + HALF - gem.z
+        val links = Mth.ceil(Math.sqrt(dx * dx + dy * dy + dz * dz) / (reachNow * BRIGADE_SPAN)) - 1
+        if (links !in 1..BRIGADE_MAX_LINKS) return Double.NaN
+        val free = ArrayList<ClawhodWorker>()
+        val bodies = ArrayList<ConstriliarEntity>()
+        for (w in jobPeers) {
+            if (w.postFor != null || !w.relayIdle()) continue
+            val body = w.carrier(level) ?: continue
+            if (body === walker || bodies.any { it === body }) continue
+            free.add(w)
+            bodies.add(body)
+        }
+        if (free.size < links) return Double.NaN
+        var longest = 0.0
+        for (i in 0 until links) {
+            val t = (i + 1).toDouble() / (links + 1)
+            val px = gem.x + dx * t
+            val py = gem.y + dy * t
+            val pz = gem.z + dz * t
+            val w = free.minBy { it.gemWorld.distanceSquared(px, py, pz) }
+            free.remove(w)
+            brigadePick.add(w)
+            brigadeAims[i] = BlockPos.asLong(Mth.floor(px), Mth.floor(py), Mth.floor(pz))
+            longest = maxOf(longest, w.gemWorld.distance(px, py, pz))
+        }
+        return longest
+    }
+
+    /** Posts the links of the last [brigadeFor]; [requestRelay] finds them as a chain once they stand. True while posted. */
+    private fun requestBrigade(level: ServerLevel, job: BuildJob, need: Item, supply: BlockPos): Boolean {
+        if (brigadePick.isEmpty()) return false
+        val posted = ArrayList(brigadePick)
+        if (relayBackoff != NO_SIG && chainSig(posted, need) == relayBackoff) return false
+        // m17: a spot that only reached its own post left the gem past reach of the next link; each link aims at its
+        // supply-side neighbour and also tries to reach the requester-side one.
+        val gemCell = BlockPos.asLong(Mth.floor(gem.x), Mth.floor(gem.y), Mth.floor(gem.z))
+        for (i in posted.indices) {
+            val supplySide = if (i + 1 < posted.size) brigadeAims[i + 1] else supply.asLong()
+            val requesterSide = if (i > 0) brigadeAims[i - 1] else gemCell
+            posted[i].takePost(this, supplySide, requesterSide)
+        }
+        brigadeItem = need
+        brigadeLinks = posted
+        brigadeAskedAt = level.gameTime
+        brigadeStoodAt = Long.MIN_VALUE
+        say(job, ClawhodWhy.BRIGADE, BuildLog.itemId(need)) {
+            "${posted.size} idle Clawhod(s) line up between here and ${supply.toShortString()} to pass ${BuildLog.itemName(need)} " +
+                "hand to hand; the carrier stays"
+        }
+        return true
+    }
+
+    private fun takePost(requester: ClawhodWorker, aim: Long, second: Long) {
+        postFor = requester
+        postAim = aim
+        postSecond = second
+        postSent = false
+        busyEpoch++
+    }
+
+    private fun leavePost() {
+        postFor = null
+        postAim = NO_POS
+        postSecond = NO_POS
+        postSent = false
+    }
+
+    /** Its one walk went out and ended (or found no floor), and its carrier stands. */
+    private fun postStands(level: ServerLevel): Boolean =
+        postSent && moveSpot == NO_POS && relay == null && carrier(level)?.let { !carrierWalks(it) } != false
+
+    /** The courier took a load: its errand is alive, so the wait clock starts again. */
+    private fun courierProgress(item: Item) {
+        if (relayCourier && relayWant == item) relayAskedAt = level.gameTime
+    }
+
+    private fun brigadeWants(link: ClawhodWorker): Boolean = brigadeItem != null && brigadeLinks.any { it === link }
+
+    /** The posts end; each link leaves on its own next tick. */
+    private fun closeBrigade() {
+        brigadeItem = null
+        brigadeLinks = emptyList()
+    }
+
+    /** Ends a brigade whose need changed, or that formed no chain in [BRIGADE_WAIT_TICKS]; the carrier then walks itself. */
+    private fun checkBrigade(job: BuildJob?) {
+        val item = brigadeItem ?: return
+        val now = hands.firstNotNullOfOrNull { neededItem(it.pick) }
+        if (now != null && now != item) {
+            say(job, ClawhodWhy.BRIGADE, BuildLog.itemId(now)) { "needs ${BuildLog.itemName(now)} now; the brigade for ${BuildLog.itemName(item)} ends" }
+            return closeBrigade()
+        }
+        // m17: the posts stood for the whole 60 s with no chain. Once all stand, one more look is all a chain needs.
+        if (brigadeLinks.all { it.postStands(level) }) {
+            if (brigadeStoodAt == Long.MIN_VALUE) brigadeStoodAt = level.gameTime
+        } else {
+            brigadeStoodAt = Long.MIN_VALUE
+        }
+        val stoodLong = brigadeStoodAt != Long.MIN_VALUE && level.gameTime - brigadeStoodAt >= BRIGADE_STAND_GRACE
+        if (!stoodLong && level.gameTime - brigadeAskedAt <= BRIGADE_WAIT_TICKS) return
+        relayBackoff = chainSig(brigadeLinks, item)
+        say(job, ClawhodWhy.BRIGADE_TIMEOUT, BuildLog.itemId(item)) {
+            val why = if (stoodLong) "its links stand but no chain reaches" else "it formed no chain in ${BRIGADE_WAIT_TICKS / TICKS_PER_SECOND} s"
+            "the brigade for ${BuildLog.itemName(item)} ends: $why; the carrier walks itself"
+        }
+        closeBrigade()
+    }
+
+    /** A posted link walks once to its post, then stands as a relay link until the requester no longer wants it. */
+    private fun tickPost(level: ServerLevel, job: BuildJob) {
+        val owner = postFor ?: return
+        if (relay != null) return
+        if (!BuildJobs.get(level).relays.contains(owner) || !owner.brigadeWants(this)) return leavePost()
+        if (postSent || moveSpot != NO_POS) return
+        val walker = readyCarrier(level, job, "brigade post") ?: return
+        postSent = true
+        val spot = findSpot(level, job, postAim, NO_POS, postSecond)
+        if (spot == NO_POS) return
+        sendCarrier(walker, spot)
+        say(job, ClawhodWhy.BRIGADE_POST, BlockPos.getX(spot) xor BlockPos.getZ(spot)) {
+            "walks to ${BlockPos.of(spot).toShortString()} to stand in the brigade for Clawhod ${BuildLog.short(owner.id)}"
+        }
+    }
+
+    /** The requester's gem cell: where a courier's carrier must stand in reach of. */
+    private fun courierAim(task: RelayTask): Long {
+        val g = task.next?.gemWorld ?: return NO_POS
+        return BlockPos.asLong(Mth.floor(g.x()), Mth.floor(g.y()), Mth.floor(g.z()))
+    }
+
+    /**
+     * A courier's errand: true when [packed] is in reach. Else its carrier walks to a spot that reaches [aim]; one walk
+     * at a time, and [checkMove] ends a walk that fails.
+     */
+    private fun courierInReach(level: ServerLevel, task: RelayTask, packed: Long, aim: Long): Boolean {
+        val inReach = reaches(packed)
+        if (inReach || moveSpot != NO_POS) return inReach
+        val job = task.jobId?.let { BuildJobs.get(level).job(it) }
+        if (job == null || aim == NO_POS) {
+            breakLink("its errand has no job or no place to go")
+            return false
+        }
+        val walker = readyCarrier(level, job, "courier errand") ?: return false
+        val spot = findSpot(level, job, aim, NO_POS)
+        if (spot == NO_POS) {
+            breakLink("no floor reaches ${BlockPos.of(aim).toShortString()}")
+            return false
+        }
+        sendCarrier(walker, spot)
+        say(job, ClawhodWhy.COURIER_WALK, BlockPos.getX(spot) xor BlockPos.getZ(spot)) {
+            "courier carrier walks to ${BlockPos.of(spot).toShortString()} to reach ${BlockPos.of(aim).toShortString()} " +
+                "for ${BuildLog.itemName(task.item)}"
+        }
+        return false
     }
 
     /**
@@ -3707,7 +4287,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         val nodes = ArrayList<ClawhodWorker>()
         for (w in net.all) {
             if (nodes.size >= MAX_RELAY_NODES) break
-            if (w !== this && w.gemWorld.distanceSquared(gem) <= CHAIN_RANGE * CHAIN_RANGE && w.relayIdle()) nodes.add(w)
+            if (w !== this && w.gemWorld.distanceSquared(gem) <= CHAIN_RANGE * CHAIN_RANGE && (w.relayIdle() || w.relayHelper())) nodes.add(w)
         }
         if (nodes.isEmpty()) return null
         val n = nodes.size
@@ -3733,7 +4313,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         if (requester != null && !requester.wantsRelay(task.item)) return "the Clawhod it brings the items to wants no more (full hands or a new need)"
         val next = task.next
         if (next != null && !net.contains(next)) return "the next link unloaded"
-        if (carrier(level)?.let(::carrierWalks) == true) return "its carrier walks"
+        if (!task.walks && carrier(level)?.let(::carrierWalks) == true) return "its carrier walks"
         if (upstreamGone(level, task) && task.requester == null) return "the link before it ended without passing the items on"
         return null
     }
@@ -3766,7 +4346,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             relay = null
             return
         }
-        if (h == null) return startRelay(task)
+        if (h == null) return startRelay(level, task)
         when (h.stage) {
             Stage.FETCH -> if (lidReady(h)) relayFetch(level, h, task)
             Stage.HANDOFF -> if (task.next != null || lidReady(h, task.toChest)) relayGive(level, h, task)
@@ -3778,16 +4358,23 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     }
 
     /** The first link fetches at the supply; a later one waits until a hand holds the item. */
-    private fun startRelay(task: RelayTask) {
+    private fun startRelay(level: ServerLevel, task: RelayTask) {
         val holder = hands.firstOrNull { it.stage == Stage.HOME && it.tool().isEmpty && slotCount(it.slots, task.item) > 0 }
         if (holder != null) {
             val to = task.next?.blockPos ?: task.toChest ?: return breakLink("it has no next link and no chest")
+            if (task.walks && !courierInReach(level, task, to.asLong(), courierAim(task))) return
             holder.relaying = true
             holder.stage = Stage.HANDOFF
             return fly(holder, to)
         }
         val supply = task.supply ?: return
-        if (!reaches(supply.asLong())) return breakLink("the supply ${supply.toShortString()} is out of its reach")
+        if (task.walks) {
+            if (!courierInReach(level, task, supply.asLong(), supply.asLong())) return
+            // A load is on its way home: deliver it first. m10 run1: a second fetch at the emptied chest broke the errand.
+            if (slotCountAll(task.item) > 0) return
+        } else if (!reaches(supply.asLong())) {
+            return breakLink("the supply ${supply.toShortString()} is out of its reach")
+        }
         val free = hands.firstOrNull { it.stage == Stage.HOME && it.tool().isEmpty && relayRoom(it.slots, task.item) > 0 } ?: return
         free.relaying = true
         free.supply = supply
@@ -3807,10 +4394,20 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         if (taken <= 0 || !container.takeItems(task.item, taken)) {
             if (taken > 0) slotTake(h.slots, task.item, taken)
             be.handsChanged()
+            if (task.walks && slotCountAll(task.item) > 0) {
+                h.relaying = false
+                return flyHome(h)
+            }
             val loads = if (task.requester?.wantsRelay(task.item) == true) " after earlier loads" else ""
             return breakLink("the supply ${at.toShortString()} has no ${BuildLog.itemName(task.item)} it can take$loads")
         }
         be.handsChanged()
+        if (task.walks) {
+            task.requester?.courierProgress(task.item)
+            // The load goes home first: startRelay walks the carrier into the requester's reach, then hands it over.
+            h.relaying = false
+            return flyHome(h)
+        }
         val to = task.next?.blockPos ?: task.toChest ?: return breakLink("it has no next link and no chest")
         h.stage = Stage.HANDOFF
         fly(h, to)
@@ -3821,7 +4418,12 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         if (held == 0) return endLink(h)
         val next = task.next
         val to = next?.blockPos ?: task.toChest ?: return breakLink("it has no next link and no chest")
-        if (!reaches(to.asLong())) return breakLink("${to.toShortString()} is out of its reach")
+        if (!reaches(to.asLong())) {
+            if (!task.walks) return breakLink("${to.toShortString()} is out of its reach")
+            // The requester's carrier moved off: the load goes home, and the courier walks after it.
+            h.relaying = false
+            return flyHome(h)
+        }
         val n = if (next != null) next.receiveRelay(ItemStack(task.item, held)) else putInChest(level, task, to, held)
         if (n == 0) {
             // The next link has no free hand yet: wait. A full chest breaks the chain, so the items go back.
@@ -3841,6 +4443,10 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             return flyHome(h)
         }
         if (!requester.needsMore(task.item)) return endLink(h)
+        if (task.walks) {
+            h.relaying = false
+            return flyHome(h)
+        }
         h.supply = supply
         h.stage = Stage.FETCH
         fly(h, supply)
@@ -3849,7 +4455,17 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     private fun putInChest(level: ServerLevel, task: RelayTask, at: BlockPos, count: Int): Int {
         if (!reaches(at.asLong()) || !mayEdit(level, relayActor(level, task), at)) return 0
         val container = HopperBlockEntity.getContainerAt(level, at) ?: return 0
-        return count - HopperBlockEntity.addItem(null, container, ItemStack(task.item, count), null).count
+        // A chest slot clamps an oversize stack to 64 and still reports it all taken: m10 r1 and m18 r4 lost 33 of 97
+        // pillars here, and the build stalled short of them. One stack size at a time.
+        val max = task.item.maxStackSize
+        var put = 0
+        while (put < count) {
+            val chunk = minOf(max, count - put)
+            val rest = HopperBlockEntity.addItem(null, container, ItemStack(task.item, chunk), null).count
+            put += chunk - rest
+            if (rest > 0) break
+        }
+        return put
     }
 
     private fun endLink(h: Hand) {
@@ -3955,6 +4571,11 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         hands.any { toolRank(it.tool(), state) == TOOL_MATCH } && reaches(packed)
 
     internal fun reachesPos(packed: Long): Boolean = reaches(packed)
+
+    /** Adds every item in both hands to [out]: the GameTest item ledger. */
+    internal fun heldItems(out: MutableMap<Item, Int>) {
+        for (h in hands) for (stack in h.slots) if (!stack.isEmpty) out.merge(stack.item, stack.count, Int::plus)
+    }
 
     // ---- stock-up: fill the hands at an out-of-the-way supply before the carrier goes to the cells
 
@@ -4310,11 +4931,13 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         if (h.fetchMove < 0 && job.supplies.any { level.isLoaded(it) && reaches(it.asLong()) }) return false
         // One hand waits at a time: two waiting hands could each hold what the other's support needs.
         if (hands.any { it !== h && it.supportHolding }) return false
-        if (h.supportMove == base) return h.supportKeeps
+        // m24 run5: an idle carrier makes no moves, so it held the job's last 6 slabs for 15 min while a peer reached their cells.
+        if (h.supportMove == base) return h.supportKeeps && (zoneCount <= 1 || level.gameTime - h.supportAt < HOLD_STILL_TICKS)
         val item = h.heldBlock()?.asItem() ?: return false
         job.pendingItemsAnyKind(pendingItems)
         val open = pendingItems.getInt(item)
         h.supportMove = base
+        h.supportAt = level.gameTime
         h.supportKeeps = open >= h.heldCount()
         if (h.supportKeeps) {
             say(h, job, ClawhodWhy.HOLD_FOR_SUPPORT, base) {
@@ -4447,6 +5070,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         if (walker == null || job == null) return true
         val ship = level.shipObjectWorld.loadedShips.getById(carrierShip) ?: return true
         if (bodyIn(ship, walker.navShape(), x, y, z, frame, placeDip())) return false
+        if (frame == null && onCarrierRoute(walker, x, y, z)) return false
         if (frame == null && strandsCarrier(job, walker, x, y, z)) return false
         // Only a carrier inside the plan with a way out can be walled in.
         if (refreshFlood(walker) != WayOut.OUT || reachable.isEmpty()) return true
@@ -4460,6 +5084,23 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     }
 
     /**
+     * The cell is on the carrier's remaining world route, or one above it (the body is 2 high). m29 run5: the hands
+     * filled the keel ahead of the walk, the body walked into the trench and stayed walled in with 96 blocks for 21000 ticks.
+     */
+    private fun onCarrierRoute(walker: ConstriliarEntity, x: Int, y: Int, z: Int): Boolean {
+        val now = level.gameTime
+        if (routeCellsTick != now) {
+            routeCellsTick = now
+            routeCellsNow.clear()
+            walker.surfaceNavigator().routeCells(routeCellsNow, NO_SHIP_FRAME)
+        }
+        return routeCellsNow.contains(BlockPos.asLong(x, y, z)) || routeCellsNow.contains(BlockPos.asLong(x, y - 1, z))
+    }
+
+    private val routeCellsNow = LongOpenHashSet()
+    private var routeCellsTick = Long.MIN_VALUE
+
+    /**
      * A block at world cell ([x], [y], [z]) beside the carrier would leave its planner a pocket with no way to a
      * supply. The walls-in flood floods open air, so it passed a carrier on a finished crow's nest with no way down.
      * Out of checks this tick, the cell waits for the next.
@@ -4468,14 +5109,44 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         val feet = walker.blockPosition()
         if (!nearFeet(feet.x, feet.y, feet.z, x, y, z, STRAND_NEAR)) return false
         val supply = job.supplies.firstOrNull() ?: return false
-        if (strandChecksLeft <= 0) return true
-        strandChecksLeft--
         val cell = BlockPos.asLong(x, y, z)
         collectTaken(job, feet, cell)
         if (takenNear.overflow) return true
+        // m8 spark: 1.8 s of route searches for cells that came round again unchanged; the answer holds while the feet,
+        // the face, the supply, the job's progress and the taken cells do.
+        val up = walker.serverUp()
+        val face = Direction.getNearest(up.x, up.y, up.z).get3DDataValue()
+        val stamp = job.progressStamp()
+        val feetKey = feet.asLong()
+        val supplyKey = supply.asLong()
+        if (feetKey != pocketFeet || face != pocketFace || stamp != pocketStamp || supplyKey != pocketSupply ||
+            pocketMemo.size >= POCKET_MEMO_MAX || level.gameTime - pocketSince >= FLOOD_REUSE_TICKS
+        ) {
+            pocketMemo.clear()
+            pocketSince = level.gameTime
+            pocketFeet = feetKey
+            pocketFace = face
+            pocketStamp = stamp
+            pocketSupply = supplyKey
+        }
+        // No full-key check: a hash clash gives one cell a wrong answer until the memo clears (FLOOD_REUSE_TICKS at most).
+        val memoKey = HashCommon.mix(cell) xor takenNear.signature()
+        val known = pocketMemo.get(memoKey)
+        if (known != POCKET_UNKNOWN) return known == POCKET_STRANDS
+        if (strandChecksLeft <= 0) return true
+        strandChecksLeft--
         val away = Vec3.atCenterOf(supply)
-        return !walker.surfaceNavigator().leavesPocket(level, feet, away, cell, takenNear, walker.serverUp())
+        val strands = !walker.surfaceNavigator().leavesPocket(level, feet, away, cell, takenNear, up)
+        pocketMemo.put(memoKey, if (strands) POCKET_STRANDS else POCKET_FREE)
+        return strands
     }
+
+    private val pocketMemo = Long2ByteOpenHashMap().apply { defaultReturnValue(POCKET_UNKNOWN) }
+    private var pocketFeet = NO_POS
+    private var pocketFace = -1
+    private var pocketStamp = Long.MIN_VALUE
+    private var pocketSupply = NO_POS
+    private var pocketSince = Long.MIN_VALUE
 
     /** Fills [takenNear] with the PLACE cells the hands took near [feet] and did not place yet, but [cell]. */
     private fun collectTaken(job: BuildJob, feet: BlockPos, cell: Long) {
@@ -4721,9 +5392,35 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     private fun refreshFlood(walker: ConstriliarEntity): WayOut {
         if (floodAt == level.gameTime) return floodResult
         floodAt = level.gameTime
+        // m8 spark: this flood ran every tick for each Clawhod (3 s of 29 s in tickWork) on a body and plan that had
+        // not changed. A moved body, a new support face or shape, or job progress floods again.
+        val pos = walker.blockPosition().asLong()
+        val up = walker.serverUp()
+        val face = Direction.getNearest(up.x, up.y, up.z).get3DDataValue()
+        val height = walker.navShape().let { it.height * SHAPE_KEY_SPAN + it.radiusAt(0) }
+        val stamp = floodJob?.progressStamp() ?: Long.MIN_VALUE
+        if (pos == floodPos && face == floodUpFace && height == floodHeight && stamp == floodStamp && floodJob === floodJobLast &&
+            level.gameTime - floodSince < FLOOD_REUSE_TICKS
+        ) {
+            floodJob?.let { floodContext(walker, it) }
+            return floodResult
+        }
         floodResult = flood(walker, reachable)
+        floodPos = pos
+        floodUpFace = face
+        floodHeight = height
+        floodStamp = stamp
+        floodJobLast = floodJob
+        floodSince = level.gameTime
         return floodResult
     }
+
+    private var floodPos = NO_POS
+    private var floodUpFace = -1
+    private var floodHeight = -1
+    private var floodStamp = Long.MIN_VALUE
+    private var floodJobLast: BuildJob? = null
+    private var floodSince = Long.MIN_VALUE
 
     /**
      * The walls-in flood, in the carrier's walk frame: the plan ship's shipyard on any face of it (the plan's own
@@ -4731,14 +5428,8 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
      */
     private fun flood(walker: ConstriliarEntity, seen: LongOpenHashSet): WayOut {
         val job = floodJob ?: return WayOut.OUT
-        bodyShape = walker.navShape()
-        val frame = walkFrame(job, walker)
-        floodFrame = frame
-        roomFrame = frame
-        roomWalkersBlock = false
-        bodyK = carrierScale / (frame?.transform?.shipToWorldScaling?.x() ?: 1.0)
+        val frame = floodContext(walker, job)
         val up = walker.serverUp()
-        floodFace = supportFaceIn(frame, up)
         framePt.set(walker.x + up.x * HALF, walker.y + up.y * HALF, walker.z + up.z * HALF)
         frame?.worldToShip?.transformPosition(framePt)
         val x = Mth.floor(framePt.x)
@@ -4756,6 +5447,18 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         floodWalker = null
         roomFace = Direction.DOWN
         return result
+    }
+
+    /** Sets the body, frame, scale and support face that [flood] and the cell checks after it read. */
+    private fun floodContext(walker: ConstriliarEntity, job: BuildJob): Ship? {
+        bodyShape = walker.navShape()
+        val frame = walkFrame(job, walker)
+        floodFrame = frame
+        roomFrame = frame
+        roomWalkersBlock = false
+        bodyK = carrierScale / (frame?.transform?.shipToWorldScaling?.x() ?: 1.0)
+        floodFace = supportFaceIn(frame, walker.serverUp())
+        return frame
     }
 
     private fun syncFitsMemo(job: BuildJob, frame: Ship?) {
@@ -5178,7 +5881,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         // A moving gem's forecast once took a supply 20 blocks ahead on a bending route; fetch() checks the gem now.
         override fun reachesSupply(packedPos: Long): Boolean = this@ClawhodWorker.reaches(packedPos) && reachesFor(this, packedPos)
 
-        override fun skipsFar(packedPos: Long): Boolean = farGivenUp.contains(packedPos)
+        override fun skipsFar(packedPos: Long): Boolean = farGivenUp.contains(packedPos) || outsideZone(packedPos)
 
         override fun canEverHold(block: Block): Boolean = handRoom(EMPTY_HAND, block) > 0
 
@@ -5303,6 +6006,8 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         /** [fetchMove] or [lastWorkMove] of the stock [keepsForSupport] judged, its verdict, and whether it holds now. */
         var supportMove = -1
         var supportKeeps = false
+        /** The tick [supportMove] was judged: with other carriers on the job, a hold on a still carrier ends after [HOLD_STILL_TICKS]. */
+        var supportAt = 0L
         var supportHolding = false
 
         /** [movesSent] when this hand last took work. */
@@ -5356,6 +6061,35 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         private const val FAILED_SPOTS = 16
         private const val FAILED_SPOT_TICKS = 600L
         private const val IDLE_RETRY_TICKS = 20L
+        /** How long a zone with no far work leaves far cells anywhere open, before the zone counts again. */
+        private const val ZONE_DRY_TICKS = 1200L
+        /** How long the hands wait with only given-up far cells left before they try those again. */
+        private const val FAR_RETRY_TICKS = 1200L
+        /** Longest wait for a courier's next load before the carrier walks itself. */
+        private const val COURIER_WAIT_TICKS = 1200L
+        /** Brigade: the share of the reach between posts (slack for the spot pick), the most links, and the longest wait for a chain. */
+        private const val BRIGADE_SPAN = 0.8
+        private const val BRIGADE_MAX_LINKS = 4
+        private const val BRIGADE_WAIT_TICKS = 1200L
+        /** Two looks of the requester once all links stand. */
+        private const val BRIGADE_STAND_GRACE = 2 * IDLE_RETRY_TICKS
+        /** A brigade hand-over priced as this many walk blocks, for the strategy pick. */
+        private const val BRIGADE_HOP_BLOCKS = 2.0
+        /** Retries of a given-up far cell with no job progress before it logs CELL_UNREACHABLE. */
+        private const val FAR_RETRY_MAX = 5
+        private const val CELL_GIVE_UPS_MAX = 5
+        /** No job progress this long (3 min) before a much given-up cell logs CELL_UNREACHABLE. */
+        private const val CELL_STALL_TICKS = 3600L
+        /** A reused walls-in flood or pocket answer is redone after this long anyway: ships and other jobs can change the world. */
+        private const val FLOOD_REUSE_TICKS = 20L
+        /** A route flood with walker bodies in it is redone after this long (ticks) even on an unchanged key. */
+        private const val ROUTE_REUSE_TICKS = 5L
+        private const val SHAPE_KEY_SPAN = 64
+        /** Pocket memo: the most entries before it starts again, and its three values. */
+        private const val POCKET_MEMO_MAX = 4096
+        private const val POCKET_UNKNOWN: Byte = 0
+        private const val POCKET_FREE: Byte = 1
+        private const val POCKET_STRANDS: Byte = 2
         /** An idle hand looks again this often while the gem moves: each look has a new reach. */
         private const val MOVE_RETRY_TICKS = 5L
         private const val TOUR_PRIME = 31L
@@ -5369,6 +6103,10 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         private const val EXITS_BUDGET = 2048
         private const val EXITS_PAD = 2
         private const val HOLD_MOVES = 3
+        /** The navigator's frame id for a walk in the world. */
+        private const val NO_SHIP_FRAME = -1L
+        /** A support hold on a carrier that makes no moves ends after this long (30 s) while other carriers share the job. */
+        private const val HOLD_STILL_TICKS = 600L
         /** Carrier orders in a row with no task and no body move (within 1 block) before the live-lock fallback. */
         private const val LIVE_LOCK_ORDERS = 4
         private const val IDLE_STALL_TICKS = 600L

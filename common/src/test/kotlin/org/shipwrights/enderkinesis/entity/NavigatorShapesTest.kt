@@ -1,5 +1,6 @@
 package org.shipwrights.enderkinesis.entity
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import net.minecraft.SharedConstants
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
@@ -349,6 +350,56 @@ class NavigatorShapesTest {
         },
     )
 
+    /** m19: the Clawhod head scraped blocks at its height beside the route and the hits spun the body. */
+    @TestFactory
+    fun headClearance(): List<DynamicTest> = listOf(
+        DynamicTest.dynamicTest("on open floor the route keeps the Clawhod off a beam at its height") {
+            NavigatorTestWorld().use { world ->
+                world.fill(1, 1, 2, 2, 0, 8)
+                val nav = world.navigator(CARRIER)
+                assertRoute(world, nav, n(0, 1, -3), n(0, 1, 11))
+                val route = nav.planForTest(world.level, n(0, 1, -3), n(0, 1, 11))
+                val text = route.joinToString(" ") { fmt(it) }
+                assertTrue(route.none { it.pos.x == 0 && it.pos.z in 0..8 }) { "the route ran beside the beam; route: $text" }
+            }
+        },
+    )
+
+    /** 2026-12-02 playtest: three walkers on one build bumped into each other on open floor. */
+    @TestFactory
+    fun siblingsOnRoute(): List<DynamicTest> = listOf(
+        DynamicTest.dynamicTest("a walker standing on the open route ahead is seen") {
+            NavigatorTestWorld().use { world ->
+                val nav = straightRoute(world)
+                assertTrue(nav.openPeerAhead(world.level, listOf(Vec3(0.5, 1.5, 3.5))) == 0) { "the sibling on node 3 was not seen" }
+            }
+        },
+        DynamicTest.dynamicTest("a walker beside the route is not in the way") {
+            NavigatorTestWorld().use { world ->
+                val nav = straightRoute(world)
+                assertTrue(nav.openPeerAhead(world.level, listOf(Vec3(4.5, 1.5, 3.5))) == -1) { "a sibling off the route stopped it" }
+            }
+        },
+        DynamicTest.dynamicTest("route cells go to the crowd of the same frame only") {
+            NavigatorTestWorld().use { world ->
+                val nav = straightRoute(world)
+                val world0 = LongOpenHashSet()
+                val deck = LongOpenHashSet()
+                nav.routeCells(world0, -1L)
+                nav.routeCells(deck, DECK_FRAME)
+                assertTrue(world0.isNotEmpty() && deck.isEmpty()) { "world frame ${world0.size} cells, deck frame ${deck.size} cells" }
+            }
+        },
+    )
+
+    private fun straightRoute(world: NavigatorTestWorld): ConstriliarSurfaceNavigator {
+        val nav = world.navigator(CARRIER)
+        val route = nav.planForTest(world.level, n(0, 1, 0), n(0, 1, 10))
+        assertTrue(route.size > 4 && route.last().pos == BlockPos(0, 1, 10)) { "no straight route: ${route.joinToString(" ") { fmt(it) }}" }
+        nav.followForTest(route, 0)
+        return nav
+    }
+
     private fun assertRoute(world: NavigatorTestWorld, nav: ConstriliarSurfaceNavigator, start: Node, goal: Node) {
         assertTrue(nav.nodeHoldsForTest(world.level, start)) { "start ${fmt(start)} does not hold the body" }
         assertTrue(nav.nodeHoldsForTest(world.level, goal)) { "goal ${fmt(goal)} does not hold the body" }
@@ -417,5 +468,7 @@ class NavigatorShapesTest {
         const val SETTLE_TICKS = 20
         const val SETTLED_DOT = 0.999
         const val FALL_STEPS = 10
+        /** Any ship id: the test routes are all in the world frame. */
+        const val DECK_FRAME = 7L
     }
 }

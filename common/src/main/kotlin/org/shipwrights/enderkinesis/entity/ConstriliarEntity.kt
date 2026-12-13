@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.entity
 
 import com.mojang.logging.LogUtils
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import net.minecraft.core.Direction
 import net.minecraft.core.BlockPos
 import net.minecraft.core.registries.BuiltInRegistries
@@ -45,6 +44,7 @@ import org.joml.Vector3d
 import org.joml.Vector3dc
 import org.joml.Vector3f
 import org.joml.Vector3i
+import org.joml.primitives.AABBdc
 import org.shipwrights.enderkinesis.blockentity.ConstriliarPlatformBlockEntity
 import org.shipwrights.enderkinesis.construction.faceClawhodToward
 import org.shipwrights.enderkinesis.physics.ATTITUDE_MAX_STEP
@@ -61,7 +61,6 @@ import org.valkyrienskies.core.api.attachment.getOrPutAttachment
 import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.core.api.world.ServerShipWorld
 import org.valkyrienskies.core.api.VsBeta
-import org.valkyrienskies.mod.common.assembly.ShipAssembler
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.getShipsIntersecting
 import org.valkyrienskies.mod.common.shipObjectWorld
@@ -71,6 +70,7 @@ import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.util.settings
 import org.valkyrienskies.mod.common.BlockStateInfo
 import java.util.EnumSet
+import java.util.Locale
 import java.util.UUID
 import org.shipwrights.enderkinesis.util.TICKS_PER_SECOND
 import org.shipwrights.enderkinesis.util.gravity
@@ -815,7 +815,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
             val others = othersNear(dest)
             surfaceNav.moveTo(
                 level(), blockPosition(), dest, ownShipOrNull(), others.map { it.position() }, this, smoothUp, face,
-                crowdCells(others), anchor,
+                others.map { it.surfaceNav }, anchor,
             )
         } else {
             navigation.moveTo(dest.x, dest.y, dest.z, FOLLOW_SPEED)
@@ -933,6 +933,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
     private val slotCeiling = Vector3d()
     private val slotNormal = Vector3d()
     private var giveWayTicks = 0
+    private var peerReplanAt = 0
     private val giveWayDir = Vector3d()
     private var jammed = false
     private val unjamCell = Vector3d()
@@ -951,7 +952,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
     private fun walkersNear(radius: Double): ArrayList<ConstriliarEntity> {
         val area = boundingBox.inflate(radius)
         val scanned = walkerScanBox
-        if (walkerScanTick != tickCount || scanned == null || !encloses(scanned, area)) {
+        if (walkerScanTick != tickCount || scanned == null || !scanned.encloses(area)) {
             val scanBox = boundingBox.inflate(Math.max(radius, WALKER_SCAN_RADIUS))
             walkerScan.clear()
             walkerScan.addAll(level().getEntitiesOfClass(ConstriliarEntity::class.java, scanBox) { it !== this })
@@ -965,9 +966,9 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         return walkerHits
     }
 
-    private fun encloses(outer: AABB, inner: AABB): Boolean =
-        outer.minX <= inner.minX && outer.minY <= inner.minY && outer.minZ <= inner.minZ &&
-            outer.maxX >= inner.maxX && outer.maxY >= inner.maxY && outer.maxZ >= inner.maxZ
+    private fun AABB.encloses(inner: AABB): Boolean =
+        minX <= inner.minX && minY <= inner.minY && minZ <= inner.minZ &&
+            maxX >= inner.maxX && maxY >= inner.maxY && maxZ >= inner.maxZ
 
     private val walkerScan = ArrayList<ConstriliarEntity>()
     private val walkerHits = ArrayList<ConstriliarEntity>()
@@ -980,12 +981,6 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
     ) { it !== this }
 
     private fun gatherOccupied(dest: Vec3): List<Vec3> = othersNear(dest).map { it.position() }
-
-    private fun crowdCells(others: List<ConstriliarEntity>): LongOpenHashSet {
-        val cells = LongOpenHashSet()
-        for (other in others) other.surfaceNav.routeCells(cells)
-        return cells
-    }
 
     private fun stopNavigating() {
         surfaceNav.stop()
@@ -1040,6 +1035,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
             tickSittingTurn()
             tickIntroTurn()
             tickSeparation()
+            (level() as? ServerLevel)?.let(::replanAroundPeer)
             tickIdleRecovery()
             dropIfTrapped()
             tickIdleAlign(level() as ServerLevel)
@@ -1904,7 +1900,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         val plate = loaded.transform.shipToWorld.transformPosition(Vector3d(platformCentre))
         // VS2 throws in setPos for a far out-of-world position (null lastShipStoodOn).
         if (plate.y < level.minBuildHeight - BELOW_WORLD_MARGIN) {
-            releaseShip(dropCargo = false)
+            releaseShip(keepShip = false)
             discard()
             return
         }
@@ -1926,9 +1922,11 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         controller.setDeck(deckShip)
         val submerged = isPlateSubmerged(level)
         if (submerged) {
+            capPeerApproach(level, moveVel, inPlane = false)
             driveSubmerged(level, controller, loaded, plate, moveVel)
         } else {
             tickJump(level, controller, moveVel)
+            capPeerApproach(level, moveVel, inPlane = true)
             driveOnSurface(level, controller, loaded, plate, moveVel, node)
         }
         controller.strengthScale = strengthScale()
@@ -2194,6 +2192,107 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         return true
     }
 
+    /** A sibling that stands still on the open route ahead: plan again now, with it as a cost, before the bodies meet. */
+    private fun replanAroundPeer(level: ServerLevel) {
+        if (tickCount < peerReplanAt || tickCount % PEER_CHECK_TICKS != 0 || holdingForPeer()) return
+        val t = commandedTarget ?: return
+        if (isSitting() || !hasBackShip() || jumpState !is ConstriliarJumpState.Idle || !surfaceNav.isInProgress()) return
+        // A sibling on the move clears the way itself; separation and give-way handle the pass.
+        val others = walkersNear(PEER_SCAN_RADIUS).filterNotTo(peerScratch.apply { clear() }) {
+            it.surfaceNav.isInProgress() && !it.queueWaiting && it.surfaceNav.stallTicks() < GIVE_WAY_STALL
+        }
+        if (others.isEmpty()) return
+        if (surfaceNav.openPeerAhead(level, others.map { it.plateCentre() }) < 0) return
+        peerReplanAt = tickCount + PEER_REPLAN_COOLDOWN
+        surfaceNav.stop()
+        orderMoveTo(t, commandedFace, commandedAnchor)
+    }
+
+    /** A filtered copy for [replanAroundPeer] and [queueWait]: [walkersNear] returns a shared scratch list. */
+    private val peerScratch = ArrayList<ConstriliarEntity>()
+
+    internal fun holdingForPeer(): Boolean = queueWaiting || givingWay
+
+    /** At walk speed every meeting of two bodies is a hard bump: the drive toward each sibling is held to what the gap
+     *  can brake, and the two creeps together stay under the bump speed of ConstriliarImpactSounds. */
+    private fun capPeerApproach(level: ServerLevel, moveVel: Vector3d, inPlane: Boolean) {
+        if (peerCapTick != tickCount) {
+            peerCapTick = tickCount
+            peerCapGap = Double.MAX_VALUE
+        }
+        if (jammed || jumpState is ConstriliarJumpState.Flight) return
+        val ships = level.shipObjectWorld.loadedShips
+        val body = ships.getById(shipId) ?: return
+        val mine = body.worldAABB
+        for (peer in walkersNear(PEER_BRAKE_SCAN)) {
+            val box = ships.getById(peer.shipId)?.worldAABB ?: continue
+            val gap = mine.gapTo(box)
+            if (gap >= PEER_BRAKE_RANGE) continue
+            // Over the deck: a body that coasts on after its drive stopped (a follow stop) still needs the brake. The
+            // point of this body nearest the peer counts, spin too: m18 r2 hit at 2.7 m/s with its centre at 1.3.
+            peerPoint.set(
+                Mth.clamp((box.minX() + box.maxX()) * 0.5, mine.minX(), mine.maxX()),
+                Mth.clamp((box.minY() + box.maxY()) * 0.5, mine.minY(), mine.maxY()),
+                Mth.clamp((box.minZ() + box.maxZ()) * 0.5, mine.minZ(), mine.maxZ()),
+            )
+            val bodyVel = body.pointVelocity(peerPoint, peerBodyVel).sub(deckVel)
+            val toward = peerDir.set(
+                box.minX() + box.maxX() - mine.minX() - mine.maxX(),
+                box.minY() + box.maxY() - mine.minY() - mine.maxY(),
+                box.minZ() + box.maxZ() - mine.minZ() - mine.maxZ(),
+            )
+            // On a surface: a peer one block up tilted the 3D centre line, and the walk drive got only part of the cap.
+            // Submerged, the body swims in 3D, so a peer straight above or below still brakes it.
+            // A peer mostly above or below keeps the 3D line: its small in-plane rest, normalized, aimed the cap at
+            // a random side (m8 run1: a 13 m/s keepClear push cut along it while one body lay on the other).
+            val upPart = toward.dot(smoothUp)
+            val lenSq = toward.lengthSquared()
+            if (inPlane && lenSq - upPart * upPart >= PEER_STACK_PLANE_SHARE_SQ * lenSq) toward.fma(-upPart, smoothUp)
+            if (toward.lengthSquared() < 1.0e-6) continue
+            toward.normalize()
+            val along = moveVel.dot(toward)
+            val allowed = Math.max(PEER_CREEP_SPEED, gap * PEER_BRAKE_GAIN)
+            // The body lags its drive: when it already closes faster than allowed, the drive asks for the excess back.
+            val coast = bodyVel.dot(toward)
+            val want = if (coast > allowed) Math.max(-allowed, 2.0 * allowed - coast) else allowed
+            if (gap < peerCapGap) {
+                peerCapGap = gap
+                peerCapAllowed = want
+                peerCapAlong = Math.max(along, coast)
+            }
+            if (along > want) moveVel.fma(want - along, toward)
+        }
+    }
+
+    private var peerCapTick = -1
+    private val peerBodyVel = Vector3d()
+    private val peerPoint = Vector3d()
+    private var peerCapGap = Double.MAX_VALUE
+    private var peerCapAllowed = 0.0
+    private var peerCapAlong = 0.0
+
+    /** The nearest peer the brake saw this tick: gap, allowed and asked approach; for the GameTest contact line. */
+    internal fun peerCapNote(): String =
+        if (peerCapTick != tickCount || peerCapGap == Double.MAX_VALUE) "cap=none" else
+            String.format(Locale.ROOT, "cap gap=%.2f allowed=%.2f asked=%.2f", peerCapGap, peerCapAllowed, peerCapAlong)
+
+    /**
+     * A jump has no brake once it leaves: it waits at the take-off while a sibling's body is on the landing or the
+     * sibling's order ends there. m28 run1: a deep drop landed beside a walker that arrived at the chest spot mid-drop.
+     */
+    private fun peerNearLanding(level: ServerLevel, landing: Vec3): Boolean {
+        val ships = level.shipObjectWorld.loadedShips
+        for (peer in walkersNear(PEER_LANDING_SCAN)) {
+            val goal = peer.commandTarget()
+            if (goal != null && goal.distanceToSqr(landing) < PEER_LANDING_GOAL_SQ) return true
+            val box = ships.getById(peer.shipId)?.worldAABB ?: continue
+            if (box.gapTo(landing.x, landing.y, landing.z) < PEER_LANDING_CLEAR) return true
+        }
+        return false
+    }
+
+    private val peerDir = Vector3d()
+
     private fun goalDistSq(level: ServerLevel): Double? =
         surfaceNav.currentDestWorld(level)?.distanceToSqr(position())
 
@@ -2221,8 +2320,9 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
     private fun queueWait(level: ServerLevel): Boolean {
         queueWaiting = false
         queueWaitFor = -1
-        val others = walkersNear(QUEUE_RADIUS)
-        others.removeIf { it.queueWaiting && it.queueWaitFor == id && id < it.id }
+        val others = walkersNear(QUEUE_RADIUS).filterNotTo(peerScratch.apply { clear() }) {
+            it.queueWaiting && it.queueWaitFor == id && id < it.id
+        }
         if (others.isEmpty()) return false
         val k = surfaceNav.narrowAheadTaken(level, others.map { it.plateCentre() })
         if (k < 0) return false
@@ -2418,8 +2518,8 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
                 moveVel.zero()
                 jumpState = when {
                     // A sit, a stop, or a replan during the crouch cancels the jump.
-                    isSitting() || surfaceNav.activeJumpSegment()?.second != jump.landing ->
-                        ConstriliarJumpState.Idle
+                    isSitting() || surfaceNav.activeJumpSegment()?.second != jump.landing ||
+                        peerNearLanding(level, jump.target) -> ConstriliarJumpState.Idle
                     jump.ticks + 1 < JUMP_CROUCH_TICKS -> jump.copy(ticks = jump.ticks + 1)
                     // The legs push off: without two feet down there is nothing to push on.
                     serverGait.stanceCount() < JUMP_MIN_STANCE -> ConstriliarJumpState.Idle
@@ -2445,6 +2545,16 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
             dx * dx + dz * dz < JUMP_DROP_ARRIVE_SQ
         } else {
             position().distanceToSqr(takeoff) < JUMP_TAKEOFF_ARRIVE_SQ
+        }
+        // m30 run2: held at a drop's lip for a peer below, the body slid off onto that peer. It waits back on the ledge node.
+        if (peerNearLanding(level, landing)) {
+            val ledge = surfaceNav.nodeWorldCenter(level, segment.first)
+            val back = Vector3d(ledge.x - x, ledge.y - y, ledge.z - z)
+            back.sub(Vector3d(smoothUp).mul(back.dot(smoothUp)))
+            val gap = back.length()
+            if (gap > LEDGE_WAIT_SLACK) back.mul(Math.min(WALK_SPEED, gap * BRAKE_GAIN) / gap) else back.zero()
+            moveVel.set(back)
+            return
         }
         if (arrived) {
             voice(EKSounds.CONSTRILIAR_JUMP, 0.6f)
@@ -2529,6 +2639,8 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         slowForAttitude(loaded, moveVel)
         rampWalk(moveVel)
         holdStance(moveVel, plate)
+        // The stance hold pulls a shoved body back to its reference, which can lie in a peer: cap that pull too.
+        capPeerApproach(level, moveVel, inPlane = true)
         controller.setMoveVel(moveVel)
         controller.idealRotation = aimTrimmedRotation(desiredShipRotation(), loaded.transform.shipToWorldRotation)
         shakeOffFall(controller)
@@ -3174,7 +3286,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
     fun destroyByShapeLoss() {
         if (releasingShip) return
         shapeDestroyed = true
-        releaseShip(dropCargo = true)
+        releaseShip(keepShip = true)
         kill()
     }
 
@@ -3186,24 +3298,17 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         platformPos = null
     }
 
-    /** Pop the cargo off, then delete the ship outright — `deleteShip` removes the body
-     *  atomically, so there is never a dynamic mass-0 state for the physics thread's
-     *  "invMass is not finite" crash to find. */
-    private fun releaseShip(dropCargo: Boolean) {
+    /** The cargo stays a ship; only the plate and the controller go ([ConstriliarCargo.releaseBody]).
+     *  [keepShip] false deletes the whole body, for one far below the world. */
+    private fun releaseShip(keepShip: Boolean) {
         val level = level() as? ServerLevel ?: return
         releasingShip = true
         if (trackedShip != NO_SHIP) ConstriliarContacts.untrack(trackedShip)
         trackedShip = NO_SHIP
-        level.shipObjectWorld.loadedShips.getById(shipId)
-            ?.getAttachment(ConstriliarShipController::class.java)?.let {
-                it.active = false
-                it.releasing = true
-            }
         val ship = level.shipObjectWorld.allShips.getById(shipId)
         val pPos = platformPos
         if (ship != null && pPos != null) {
-            if (dropCargo) ConstriliarCargo.dropShipCargo(level, ship, pPos)
-            ShipAssembler.deleteShip(level, ship, false, false)
+            if (keepShip) ConstriliarCargo.releaseBody(level, ship, pPos) else ConstriliarCargo.deleteBody(level, ship)
         }
         shipId = NO_SHIP
         platformPos = null
@@ -3214,7 +3319,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         if (level is ServerLevel) {
             ConstriliarImpactSounds.untrack(level.dimensionId, impactShipId)
         }
-        if (!level().isClientSide && reason.shouldDestroy()) releaseShip(dropCargo = true)
+        if (!level().isClientSide && reason.shouldDestroy()) releaseShip(keepShip = true)
         if (trackedShip != NO_SHIP) ConstriliarContacts.untrack(trackedShip)
         super.remove(reason)
     }
@@ -3558,11 +3663,31 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         /** Least cosine between the felt contact and the path face for the contact to bend the attitude (60°). */
         private const val CONTACT_BLEND_MIN_DOT = 0.5
         private const val QUEUE_RADIUS = 3.0
-        /** Covers [SEPARATION_RADIUS], [QUEUE_RADIUS] and [GIVE_WAY_RADIUS], so one scan serves all three. */
-        private const val WALKER_SCAN_RADIUS = SEPARATION_RADIUS
+        /** Covers [SEPARATION_RADIUS], [QUEUE_RADIUS], [GIVE_WAY_RADIUS] and [PEER_BRAKE_SCAN], so one scan serves all. */
+        private const val WALKER_SCAN_RADIUS = 10.0
+        /** Peer brake: the brain-box scan that holds every body in [PEER_BRAKE_RANGE] (blocks), the body gap where it
+         *  starts (RUN_SPEED / gain, so a run brakes in it), the brake gain (1/s), and the creep always allowed (m/s). */
+        private const val PEER_BRAKE_SCAN = 10.0
+        private const val PEER_BRAKE_RANGE = 8.0
+        private const val PEER_BRAKE_GAIN = 0.6
+        private const val PEER_CREEP_SPEED = 0.3
+        /** Least in-plane share (squared) of the line to a peer for the surface cap to use the plane, not 3D (0.5). */
+        private const val PEER_STACK_PLANE_SHARE_SQ = 0.25
+        /** Least gap (blocks) between a jump's landing point and a sibling's body. */
+        private const val PEER_LANDING_CLEAR = 1.5
+        /** A walker waiting for a jump landing stands still this close (blocks) to the take-off ledge node. */
+        private const val LEDGE_WAIT_SLACK = 0.3
+        /** Siblings this far (blocks) from the jumper count for a landing: a deep drop lands up to 12 below. */
+        private const val PEER_LANDING_SCAN = 16.0
+        /** A sibling whose order ends within this distance (squared, blocks) of a landing counts as on it. */
+        private const val PEER_LANDING_GOAL_SQ = 2.5 * 2.5
         /** Give way: the stall (ticks) both walkers must show, the gap they are within
          *  (blocks), the ease-back speed (m/s), and the longest one hold lasts (ticks). */
-        private const val GIVE_WAY_STALL = 10
+        private const val GIVE_WAY_STALL = 5
+        /** Peer replan: how often it looks (ticks), how far round it looks (blocks), and the least gap between replans. */
+        private const val PEER_CHECK_TICKS = 10
+        private const val PEER_SCAN_RADIUS = 6.0
+        private const val PEER_REPLAN_COOLDOWN = 60
         /** Slot line-up: the centring error and tilt (cos) that count as lined up, the
          *  centring gain (1/s) and top speed (m/s), and how long it holds the walk (ticks). */
         private const val ALIGN_TOL = 0.05
@@ -3597,7 +3722,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         /** Plate centre to the top of the plate block. */
         private const val HALF_BLOCK = 0.5
         private const val SLOT_FACE_DOT = 0.9
-        private const val GIVE_WAY_RADIUS = 2.5
+        private const val GIVE_WAY_RADIUS = 3.2
         private const val GIVE_WAY_SPEED = 0.5
         private const val GIVE_WAY_MAX_TICKS = 40
         private const val UNJAM_SPEED = 1.5
@@ -3861,4 +3986,20 @@ internal fun hoverRouteOffset(k: Int): Int = if (k < HOVER_ROUTE_SAMPLES - 1) k 
 internal fun hoverSampleBase(plate: Vec3, dir: Vector3dc, i: Int): Vec3 {
     val ahead = i * ConstriliarEntity.HOVER_SAMPLE_SPACING
     return plate.add(dir.x() * ahead, dir.y() * ahead, dir.z() * ahead)
+}
+
+/** Gap between two boxes (blocks); 0 when they meet. */
+internal fun AABBdc.gapTo(b: AABBdc): Double {
+    val dx = Math.max(0.0, Math.max(minX() - b.maxX(), b.minX() - maxX()))
+    val dy = Math.max(0.0, Math.max(minY() - b.maxY(), b.minY() - maxY()))
+    val dz = Math.max(0.0, Math.max(minZ() - b.maxZ(), b.minZ() - maxZ()))
+    return Math.sqrt(dx * dx + dy * dy + dz * dz)
+}
+
+/** Gap between a box and a point (blocks); 0 inside. */
+internal fun AABBdc.gapTo(x: Double, y: Double, z: Double): Double {
+    val dx = Math.max(0.0, Math.max(minX() - x, x - maxX()))
+    val dy = Math.max(0.0, Math.max(minY() - y, y - maxY()))
+    val dz = Math.max(0.0, Math.max(minZ() - z, z - maxZ()))
+    return Math.sqrt(dx * dx + dy * dy + dz * dz)
 }

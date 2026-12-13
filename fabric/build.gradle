@@ -52,6 +52,10 @@ loom {
             // -PekPlan=sselith_globe (or a full id) and -PekOffset=x,y,z pick the plan; empty means the default.
             vmArg "-Dek.gametest.plan=${project.findProperty('ekPlan') ?: ''}"
             vmArg "-Dek.gametest.offset=${project.findProperty('ekOffset') ?: ''}"
+            // -PekWalkers=3: that many walkers, each with a Clawhod, build the one plan. Empty means 1.
+            vmArg "-Dek.gametest.walkers=${project.findProperty('ekWalkers') ?: ''}"
+            // -PekMoveLog=true: the walkers write their [ConstriliarMove] lines. Off by default, and never on outside this run.
+            vmArg "-Dek.gametest.moveLog=${project.findProperty('ekMoveLog') ?: 'false'}"
             runDir "build/gametest"
             source sourceSets.gametest
         }

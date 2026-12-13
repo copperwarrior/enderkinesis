@@ -84,6 +84,7 @@ internal class RotationPd {
     private val rotDiff = Quaterniond()
     private val error = Vector3d()
     private val spin = Vector3d()
+    private val damp = Vector3d()
 
     @Suppress("LongParameterList") // One body state and one gain set; a holder would allocate per frame.
     fun torque(
@@ -102,10 +103,16 @@ internal class RotationPd {
         if (rotDiff.w > 0.0) error.negate()
         // Damping on the spin relative to the reference's own: on absolute spin a reference turning at v lagged
         // by damping·v/stiffness, about 2 rad at 5 rad/s, past the upset angle.
-        error.mul(stiffness).sub(spin.set(angularVelocity).sub(spinRef).mul(damping))
-        inertia.transformInWorld(rotation, error, out)
-        val mag = out.length()
-        if (mag > cap) out.mul(cap / mag)
-        return out
+        spin.set(angularVelocity).sub(spinRef).mul(-damping)
+        inertia.transformInWorld(rotation, spin, damp)
+        // Damping takes the cap first (as VMod's Physgun keeps its PD terms apart): a spring that filled the cap left
+        // nothing to stop a 3 rad/s spin (m18 r2).
+        val dampMag = damp.length()
+        if (dampMag > cap) damp.mul(cap / dampMag)
+        val left = cap - Math.min(dampMag, cap)
+        inertia.transformInWorld(rotation, error.mul(stiffness), out)
+        val springMag = out.length()
+        if (springMag > left) out.mul(left / springMag)
+        return out.add(damp)
     }
 }

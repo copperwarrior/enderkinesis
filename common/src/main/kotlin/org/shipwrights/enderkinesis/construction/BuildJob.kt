@@ -10,6 +10,7 @@ import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
+import net.minecraft.core.SectionPos
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.LongArrayTag
@@ -19,9 +20,12 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.Items
+import net.minecraft.world.level.ChunkPos
+import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.entity.HopperBlockEntity
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraft.world.level.levelgen.structure.BoundingBox
 import net.minecraft.world.phys.shapes.CollisionContext
 import org.joml.Vector3d
@@ -99,6 +103,10 @@ class BuildJob(
      *  of one job spread out. */
     private val standSpots = Object2LongOpenHashMap<UUID>()
 
+    /** The supply each carrier walks to now, and since when (game tick): one carrier at a time comes up to a chest. */
+    private val supplyWalks = Object2LongOpenHashMap<UUID>()
+    private val supplyWalkSince = Object2LongOpenHashMap<UUID>()
+
     /** Items each hand on its way to a supply will take there, by hand id, so no two hands set out for one stack. */
     private val fetchClaims = HashMap<UUID, FetchClaim>()
 
@@ -135,6 +143,22 @@ class BuildJob(
         private set
     internal var picksLeft = 0
     private var scansLeft = 0
+    /** The most one pick call may spend this tick, from last tick's callers: m4 run3 hand 0s spent the whole job budget first. */
+    private var pickShare = Int.MAX_VALUE
+    private var pickCalls = 0
+
+    /** True when the budget is spent; the asker still counts toward the next tick's split, or it would starve again. */
+    internal fun outOfPicks(): Boolean = (picksLeft <= 0).also { if (it) pickCalls++ }
+
+    /** Each tick: the job's pick budget, split between last tick's pick calls. */
+    internal fun startPickTick(perTick: Int) {
+        // The chunk memo serves one tick only; it must not keep an unloaded chunk alive.
+        stateChunk = null
+        stateChunkKey = Long.MIN_VALUE
+        picksLeft = perTick
+        pickShare = pickShareOf(perTick, pickCalls)
+        pickCalls = 0
+    }
 
     /** Last tick-level and section-level reasons, so the debug log prints on a change only. */
     internal val tickNote = ReasonNote()
@@ -325,6 +349,18 @@ class BuildJob(
      * budget ran out or nothing is open now.
      */
     internal fun pick(level: ServerLevel, actor: ServerPlayer, worker: BuildWorker, pick: WorkerPick): Boolean {
+        pickCalls++
+        val pool = picksLeft
+        val cap = minOf(pool, pickShare)
+        picksLeft = cap
+        try {
+            return pickWithin(level, actor, worker, pick)
+        } finally {
+            picksLeft = pool - (cap - picksLeft)
+        }
+    }
+
+    private fun pickWithin(level: ServerLevel, actor: ServerPlayer, worker: BuildWorker, pick: WorkerPick): Boolean {
         pick.begin(worker)
         scansLeft = SCANS_PER_PICK
         val sc = Picker(level, actor, worker, pick)
@@ -350,6 +386,28 @@ class BuildJob(
     private class Picker(val level: ServerLevel, val actor: ServerPlayer, val worker: BuildWorker, val pick: WorkerPick) {
         /** The last block this pick found no tool for in the supplies, so a pass does not scan them per cell. */
         var noToolFor: Block? = null
+    }
+
+    private var stateChunkKey = Long.MIN_VALUE
+    private var stateChunkTick = Long.MIN_VALUE
+    private var stateChunk: LevelChunk? = null
+
+    /**
+     * The block at [pos], or null when it is not loaded (as [Level.isLoaded]). m8 spark: the pick's per-cell chunk
+     * lookups were half of tryClear; one lookup per chunk per tick serves the cells of a section.
+     */
+    private fun loadedState(level: ServerLevel, pos: BlockPos): BlockState? {
+        if (level.isOutsideBuildHeight(pos)) return null
+        val cx = SectionPos.blockToSectionCoord(pos.x)
+        val cz = SectionPos.blockToSectionCoord(pos.z)
+        val key = ChunkPos.asLong(cx, cz)
+        val now = level.gameTime
+        if (key != stateChunkKey || now != stateChunkTick) {
+            stateChunk = level.chunkSource.getChunkNow(cx, cz)
+            stateChunkKey = key
+            stateChunkTick = now
+        }
+        return stateChunk?.getBlockState(pos)
     }
 
     private fun step(sc: Picker, s: BuildSection, p: BuildSection.PatternPass): Step {
@@ -451,14 +509,14 @@ class BuildJob(
         val reserved = reservations.containsKey(key)
         // A PLACE or FIX reservation is build work. Counted as open CLEAR work, it keeps all other workers out of BUILD.
         if (reserved && !s.clearHeld[l]) return false
-        if (reserved || !level.isLoaded(pos)) {
+        val world = if (reserved) null else loadedState(level, pos)
+        if (world == null) {
             s.note(pick.tally, if (reserved) WhyNot.RESERVED else WhyNot.NOT_LOADED, s.boxPos[l])
             p.clearSeen++
             p.clearOpen++
             return false
         }
         val c = s.cellAt(l)
-        val world = level.getBlockState(pos)
         val kind = clearKind(if (c >= 0) s.states[c] else null, world)
         if (kind == ClearKind.NONE) {
             if (c < 0) s.setLocalStatus(l, CellStatus.TODO)
@@ -617,6 +675,40 @@ class BuildJob(
         standReach.put(worker, reach)
         standFaces.put(worker, face)
         standHeight.put(worker, height)
+    }
+
+    /**
+     * The other carrier that walks to a supply within [SUPPLY_QUEUE_RADIUS] of [chest], or null: a second carrier
+     * waits, so two do not meet on the way in. A walk older than [SUPPLY_WALK_MAX_TICKS] holds nothing.
+     */
+    internal fun supplyWalkHolder(worker: UUID, chest: BlockPos, now: Long): UUID? {
+        val it = supplyWalks.object2LongEntrySet().iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (now - supplyWalkSince.getLong(e.key) > SUPPLY_WALK_MAX_TICKS) {
+                // A Clawhod removed mid-walk never ends its walk.
+                supplyWalkSince.removeLong(e.key)
+                it.remove()
+                continue
+            }
+            if (e.key == worker) continue
+            val other = e.longValue
+            val dx = BlockPos.getX(other) - chest.x
+            val dy = BlockPos.getY(other) - chest.y
+            val dz = BlockPos.getZ(other) - chest.z
+            if (dx * dx + dy * dy + dz * dz <= SUPPLY_QUEUE_RADIUS * SUPPLY_QUEUE_RADIUS) return e.key
+        }
+        return null
+    }
+
+    internal fun startSupplyWalk(worker: UUID, chest: BlockPos, now: Long) {
+        supplyWalks.put(worker, chest.asLong())
+        supplyWalkSince.put(worker, now)
+    }
+
+    internal fun endSupplyWalk(worker: UUID) {
+        supplyWalks.removeLong(worker)
+        supplyWalkSince.removeLong(worker)
     }
 
     /** How many stand claims the job holds now, for the log. */
@@ -1100,12 +1192,12 @@ class BuildJob(
     private fun check(level: ServerLevel, actor: ServerPlayer, s: BuildSection, cell: Int, pick: WorkerPick): Check {
         val pos = scratch.set(s.positions[cell])
         val tally = pick.tally
-        if (!level.isLoaded(pos)) {
+        val here = loadedState(level, pos)
+        if (here == null) {
             s.note(tally, WhyNot.NOT_LOADED, s.positions[cell])
             return Check.NONE
         }
         val target = s.states[cell]
-        val here = level.getBlockState(pos)
         if (planMatches(target, here)) {
             if (s.markDone(cell)) saveDirty = true
             return Check.NONE
@@ -1371,6 +1463,7 @@ class BuildJob(
 
     internal fun releaseAll(worker: UUID) {
         standSpots.removeLong(worker)
+        endSupplyWalk(worker)
         fetchClaims.remove(worker)
         standReach.removeDouble(worker)
         standFaces.removeInt(worker)
@@ -1412,6 +1505,10 @@ class BuildJob(
 
     companion object {
         private const val HALF = 0.5
+        /** Chests this near (blocks) share one way in: in the GameTest yard they stand two apart. */
+        private const val SUPPLY_QUEUE_RADIUS = 4
+        /** A walk to a supply that has not ended in 30 s holds the way in no longer. */
+        private const val SUPPLY_WALK_MAX_TICKS = 600L
         private const val BOX_CORNERS = 8
         /** Linked supplies one build can hold, from the server config. */
         val MAX_SUPPLIES: Int get() = buildTuning().maxLinkedSupplies
@@ -1457,3 +1554,6 @@ class BuildJob(
         }
     }
 }
+
+/** A pick call's share of [perTick]: the split leaves none of [callers] at zero while they stay the same. */
+internal fun pickShareOf(perTick: Int, callers: Int): Int = maxOf(1, perTick / maxOf(1, callers))

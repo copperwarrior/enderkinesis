@@ -13,7 +13,8 @@ import java.util.Locale
  *  and the walker's short id. A line is written only when a walker's state changes. */
 internal object ConstriliarMoveLog {
 
-    const val ENABLED = false
+    // Only the GameTest run sets the property (-PekMoveLog=true); play never writes these lines.
+    @JvmField val ENABLED = System.getProperty("ek.gametest.moveLog") == "true"
 
     private const val STALL_SAMPLE_TICKS = 20
     private const val STALL_SAMPLES = 3
