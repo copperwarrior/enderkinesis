@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.client
 
-import dev.architectury.event.events.client.ClientTickEvent
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
@@ -30,7 +29,7 @@ object FractalOrbSounds {
     private val scratch = Vector3d()
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(::tick)
+        onClientLevelPostTick(::tick)
     }
 
     fun onDisconnect() {

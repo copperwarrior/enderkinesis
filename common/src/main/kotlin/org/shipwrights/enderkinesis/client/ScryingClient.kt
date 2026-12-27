@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.client
 
-import dev.architectury.event.events.client.ClientTickEvent
 import dev.architectury.networking.NetworkManager
 import net.minecraft.Util
 import net.minecraft.client.Minecraft
@@ -76,7 +75,7 @@ object ScryingClient {
             val vd = buf.readVarInt()
             ctx.queue { beginScrying(src, tgt, vd) }
         }
-        ClientTickEvent.CLIENT_POST.register { _ -> updateScrying() }
+        onClientPostTick { _ -> updateScrying() }
     }
 
     /** Active-view query. Volatile read so the GUI overlay and HUD-suppression mixin see

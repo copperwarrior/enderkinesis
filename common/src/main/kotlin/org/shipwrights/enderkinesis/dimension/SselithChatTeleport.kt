@@ -17,6 +17,7 @@ import net.minecraft.world.level.Level
 import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
 import org.shipwrights.enderkinesis.registry.EKBlocks
+import org.shipwrights.enderkinesis.broomstick.BroomstickStorage
 import org.shipwrights.enderkinesis.registry.EKParticles
 import org.shipwrights.enderkinesis.registry.EKSounds
 import org.shipwrights.enderkinesis.sselith.SselithDustBurst
@@ -106,7 +107,8 @@ object SselithChatTeleport {
         fun landing(level: ServerLevel): Landing {
             val spot = ship ?: return Landing(x, y, z, 0f)
             val found = level.shipObjectWorld.allShips.getById(spot.id)
-                ?.takeIf { it.chunkClaimDimension == level.dimensionId }
+                // A broomstick that is an item now waits past the world bounds.
+                ?.takeIf { it.chunkClaimDimension == level.dimensionId && !BroomstickStorage.isStored(it) }
                 ?: return Landing(x, y, z, 0f)
             val world = found.transform.shipToWorld.transformPosition(Vector3d(spot.x, spot.y, spot.z))
             return Landing(world.x, world.y, world.z, Mth.wrapDegrees(shipYaw(found) - spot.yaw))

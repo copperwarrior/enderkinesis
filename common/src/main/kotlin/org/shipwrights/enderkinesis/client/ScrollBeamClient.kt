@@ -46,7 +46,7 @@ object ScrollBeamClient {
     private const val KNOT_REACH = 2.0
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(ClientTickEvent.ClientLevel(::tick))
+        onClientLevelPostTick(ClientTickEvent.ClientLevel(::tick))
     }
 
     private fun tick(level: ClientLevel) {

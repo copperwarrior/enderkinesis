@@ -2,6 +2,7 @@ package org.shipwrights.enderkinesis.compat.create
 
 import org.valkyrienskies.mod.common.dimensionId
 import com.simibubi.create.api.behaviour.movement.MovementBehaviour
+import com.simibubi.create.api.contraption.BlockMovementChecks
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity
 import com.simibubi.create.content.contraptions.behaviour.MovementContext
 import dev.architectury.platform.Platform
@@ -12,6 +13,7 @@ import net.minecraft.world.level.Level
 import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
 import org.shipwrights.enderkinesis.block.VoidHarnessBlock
+import org.shipwrights.enderkinesis.broomstick.BroomstickShips
 import org.shipwrights.enderkinesis.blockentity.AetherPadBlockEntity
 import org.shipwrights.enderkinesis.blockentity.VoidHarnessBlockEntity
 import org.shipwrights.enderkinesis.registry.EKBlocks
@@ -51,6 +53,10 @@ object CreateCompat {
             // `listen`, not `get`: on Forge the blocks do not exist until the registry event.
             EKBlocks.VOID_HARNESS.listen { MovementBehaviour.REGISTRY.register(it, HarnessActor) }
             EKBlocks.AETHER_PAD.listen { MovementBehaviour.REGISTRY.register(it, AetherPadActor) }
+            // The broomstick guard refuses blocks that a contraption puts back out of bounds, and Create would lose them.
+            BlockMovementChecks.registerMovementAllowedCheck { _, level, pos ->
+                if (BroomstickShips.isBroomstick(level, pos)) BlockMovementChecks.CheckResult.FAIL else BlockMovementChecks.CheckResult.PASS
+            }
         } catch (t: Throwable) {
             LOG.warn("[EK] Create interop failed; ship actors will not act on contraptions ({}).", t.message)
         }

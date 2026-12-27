@@ -33,7 +33,7 @@ object GrandStaffDecayClient : StaffGemGlow.Aim {
     private val gem = Vector3d()
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(ClientTickEvent.ClientLevel { level -> tick(level) })
+        onClientLevelPostTick(ClientTickEvent.ClientLevel { level -> tick(level) })
     }
 
     fun onDisconnect() = links.clear()

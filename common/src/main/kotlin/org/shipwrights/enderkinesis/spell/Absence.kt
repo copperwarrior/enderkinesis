@@ -3,7 +3,6 @@ package org.shipwrights.enderkinesis.spell
 import dev.architectury.event.EventResult
 import dev.architectury.event.events.common.EntityEvent
 import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.Mob
@@ -13,6 +12,7 @@ import org.shipwrights.enderkinesis.registry.EKEffects
 import org.shipwrights.enderkinesis.registry.EKSounds
 import java.util.IdentityHashMap
 import org.shipwrights.enderkinesis.registry.EKParticles
+import org.shipwrights.enderkinesis.util.onServerPostTick
 
 object Absence {
 
@@ -30,7 +30,7 @@ object Absence {
         EntityEvent.LIVING_HURT.register { entity, _, _ ->
             if (isAbsent(entity)) EventResult.interruptFalse() else EventResult.pass()
         }
-        TickEvent.SERVER_POST.register { sweep() }
+        onServerPostTick { sweep() }
         LifecycleEvent.SERVER_STOPPED.register { away.clear() }
     }
 

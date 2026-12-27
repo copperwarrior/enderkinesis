@@ -14,6 +14,7 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.level.Level
 import org.shipwrights.enderkinesis.util.ShipBlockMove
 import org.shipwrights.enderkinesis.util.ShipMoveListener
+import org.shipwrights.enderkinesis.util.onServerPostTick
 
 /** Server-side tracker for which ships are currently being cloaked by the Staff of
  *  Concealment, and by whom. One player can cloak at most one ship at a time; starting
@@ -40,7 +41,7 @@ object ShipCloakingTracker : ShipMoveListener {
         // A cloak update goes only to the players in the dimension at that time.
         PlayerEvent.PLAYER_JOIN.register(::syncTo)
         PlayerEvent.CHANGE_DIMENSION.register { player, _, _ -> syncTo(player) }
-        TickEvent.SERVER_POST.register(TickEvent.Server(::releaseAbandoned))
+        onServerPostTick(TickEvent.Server(::releaseAbandoned))
         LifecycleEvent.SERVER_STOPPED.register { _ -> activeCloaks.clear() }
     }
 

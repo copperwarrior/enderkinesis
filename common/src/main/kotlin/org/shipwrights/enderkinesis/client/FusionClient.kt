@@ -124,7 +124,7 @@ object FusionClient {
             val point = readVector(buf)
             Minecraft.getInstance().execute { burst(point) }
         }
-        ClientTickEvent.CLIENT_LEVEL_POST.register(ClientTickEvent.ClientLevel(::tick))
+        onClientLevelPostTick(ClientTickEvent.ClientLevel(::tick))
     }
 
     fun clearSession() {

@@ -3,6 +3,7 @@ package org.shipwrights.enderkinesis.dimension
 import java.util.UUID
 import net.minecraft.core.BlockPos
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.Tag
 import net.minecraft.resources.ResourceKey
 import net.minecraft.resources.ResourceLocation
@@ -174,6 +175,21 @@ object SureibjinEntry {
     private fun isOpen(level: ServerLevel, pos: BlockPos): Boolean {
         val state = level.getBlockState(pos)
         return state.getCollisionShape(level, pos).isEmpty && state.fluidState.isEmpty
+    }
+
+    /** Puts [stack] with the things that a dreaming [player] gets back on waking. False when there is no room or no dream. */
+    fun keepForWaking(player: ServerPlayer, stack: ItemStack): Boolean {
+        if (player.level().dimension() != Sureibjin.LEVEL_KEY) return false
+        val data = SureibjinReturnSavedData.get(player.server)
+        val state = data.snapshots[player.uuid]?.playerStateTag ?: return false
+        val items = Inventory(player)
+        items.load(state.getList("Inventory", Tag.TAG_COMPOUND.toInt()))
+        val slot = items.freeSlot
+        if (slot < 0) return false
+        items.setItem(slot, stack)
+        state.put("Inventory", items.save(ListTag()))
+        data.setDirty()
+        return true
     }
 
     private fun returnStaleItems(player: ServerPlayer, stale: ReturnSnapshot) {

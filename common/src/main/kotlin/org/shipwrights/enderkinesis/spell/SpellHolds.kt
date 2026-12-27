@@ -5,12 +5,12 @@ import dev.architectury.event.EventResult
 import dev.architectury.event.events.common.InteractionEvent
 import dev.architectury.event.events.common.LifecycleEvent
 import dev.architectury.event.events.common.PlayerEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.effect.MobEffect
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.Mob
 import org.shipwrights.enderkinesis.registry.EKEffects
+import org.shipwrights.enderkinesis.util.onServerPostTick
 
 /** Frozen and Absent can hold one entity at once, so the flags come back only when the last hold ends.
  *  The holds are entity tags, so they save with the entity and survive unload or logout. */
@@ -37,8 +37,8 @@ object SpellHolds {
         InteractionEvent.INTERACT_ENTITY.register { player, _, _ -> if (isHeld(player)) EventResult.interruptFalse() else EventResult.pass() }
         PlayerEvent.ATTACK_ENTITY.register { player, _, _, _, _ -> if (isHeld(player)) EventResult.interruptFalse() else EventResult.pass() }
         PlayerEvent.PLAYER_RESPAWN.register { player, _ -> repair(player) }
-        TickEvent.SERVER_POST.register {
-            if (loaded.isEmpty()) return@register
+        onServerPostTick {
+            if (loaded.isEmpty()) return@onServerPostTick
             val batch = loaded.toList()
             loaded.clear()
             for (entity in batch) if (!entity.isRemoved && entity.level() is ServerLevel) repair(entity)

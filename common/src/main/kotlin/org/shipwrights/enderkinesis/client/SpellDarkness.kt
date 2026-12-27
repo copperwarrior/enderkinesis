@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.client
 
-import dev.architectury.event.events.client.ClientTickEvent
 import net.minecraft.client.Minecraft
 import net.minecraft.util.Mth
 import net.minecraft.world.phys.Vec3
@@ -9,7 +8,7 @@ import org.shipwrights.enderkinesis.spell.DarkZones
 object SpellDarkness {
     fun init() {
         DarkZones.onClientChange = ::dirty
-        ClientTickEvent.CLIENT_POST.register { DarkZones.clientTick(Minecraft.getInstance().level != null) }
+        onClientPostTick { DarkZones.clientTick(Minecraft.getInstance().level != null) }
     }
 
     fun hold(key: Any, centre: Vec3, radius: Double, levels: Int) {

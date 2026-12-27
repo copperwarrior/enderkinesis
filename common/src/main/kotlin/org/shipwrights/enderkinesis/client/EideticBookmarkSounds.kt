@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.client
 
-import dev.architectury.event.events.client.ClientTickEvent
 import net.minecraft.client.Minecraft
 import net.minecraft.client.resources.sounds.AbstractTickableSoundInstance
 import net.minecraft.client.resources.sounds.SoundInstance
@@ -22,7 +21,7 @@ object EideticBookmarkSounds {
     private var readyStarted: Boolean = false
 
     fun init() {
-        ClientTickEvent.CLIENT_POST.register { tick() }
+        onClientPostTick { tick() }
     }
 
     private fun tick() {

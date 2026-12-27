@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.client
 
 import com.mojang.blaze3d.platform.InputConstants
-import dev.architectury.event.events.client.ClientTickEvent
 import dev.architectury.registry.client.keymappings.KeyMappingRegistry
 import dev.architectury.registry.item.ItemPropertiesRegistry
 import dev.architectury.registry.menu.MenuRegistry
@@ -30,7 +29,7 @@ object SatchelOfShelvingClient {
             SatchelOpenProperty.value(stack)
         }
         // The server picks which satchel to open; the client may not see accessory slots.
-        ClientTickEvent.CLIENT_POST.register { _ ->
+        onClientPostTick { _ ->
             while (OPEN_KEY.consumeClick()) SatchelOfShelvingNetwork.sendOpen()
         }
     }

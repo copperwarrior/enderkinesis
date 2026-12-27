@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.client
 
-import dev.architectury.event.events.client.ClientTickEvent
 import net.minecraft.client.multiplayer.ClientLevel
 import org.joml.Vector3d
 import org.joml.Vector3f
@@ -29,7 +28,7 @@ object VoidHookParticles {
     private val cone = ConeSampler()
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(::tick)
+        onClientLevelPostTick(::tick)
     }
 
     private fun tick(level: ClientLevel) {

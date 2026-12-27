@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.client
 
-import dev.architectury.event.events.client.ClientTickEvent
 import java.util.UUID
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
@@ -31,7 +30,7 @@ object PlayerTomeSummonSounds {
     private val tracks = HashMap<UUID, Track>()
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(::tick)
+        onClientLevelPostTick(::tick)
     }
 
     fun onDisconnect() {

@@ -52,6 +52,7 @@ object AntleredCrownRenderer {
         return LayerDefinition.create(mesh, TEXTURE_SIZE, TEXTURE_SIZE).bakeRoot()
     }
 
-    private const val WREATH_INFLATION = 0.5f
+    // The skin's hat layer is at 0.5: the same value z-fights.
+    const val WREATH_INFLATION = 0.6f
     private const val TEXTURE_SIZE = 32
 }

@@ -62,7 +62,7 @@ object FireWhirlwind {
             val ticks = buf.readVarInt()
             Minecraft.getInstance().execute { whirls.add(Whirl(center, radius, ticks)) }
         }
-        ClientTickEvent.CLIENT_LEVEL_POST.register(ClientTickEvent.ClientLevel { level -> tick(level) })
+        onClientLevelPostTick(ClientTickEvent.ClientLevel { level -> tick(level) })
     }
 
     private fun tick(level: ClientLevel) {

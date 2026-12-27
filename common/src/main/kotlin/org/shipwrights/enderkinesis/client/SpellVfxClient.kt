@@ -90,7 +90,7 @@ object SpellVfxClient {
     private val arcLinear = Matrix4f()
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(ClientTickEvent.ClientLevel(::tick))
+        onClientLevelPostTick(ClientTickEvent.ClientLevel(::tick))
         RuneVfx.init()
     }
 

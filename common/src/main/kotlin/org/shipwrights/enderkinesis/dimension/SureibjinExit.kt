@@ -3,13 +3,13 @@ package org.shipwrights.enderkinesis.dimension
 import dev.architectury.event.EventResult
 import dev.architectury.event.events.common.EntityEvent
 import dev.architectury.event.events.common.PlayerEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.stats.Stats
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.enchantment.EnchantmentHelper
 import org.shipwrights.enderkinesis.registry.EKItems
+import org.shipwrights.enderkinesis.util.onPlayerPostTick
 
 /**
  * Sureibjin exit: in the dream coast, lethal damage of any kind doesn't
@@ -39,7 +39,7 @@ object SureibjinExit {
             }
         }
         // Health set to zero with no `die` call. A player whose `die` ran is left to the respawn restore.
-        TickEvent.PLAYER_POST.register { player ->
+        onPlayerPostTick { player ->
             if (player is ServerPlayer && player.isDeadOrDying && !diedSinceLastAliveTick(player) &&
                 player.level().dimension() == Sureibjin.LEVEL_KEY
             ) {

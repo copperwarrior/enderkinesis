@@ -14,6 +14,7 @@ import org.shipwrights.enderkinesis.item.AegisBox
 import org.shipwrights.enderkinesis.item.BeamSegment
 import org.shipwrights.enderkinesis.item.BeamTrace
 import org.shipwrights.enderkinesis.item.SunderingBeamTrace
+import org.shipwrights.enderkinesis.util.onServerPostTick
 import org.shipwrights.enderkinesis.util.sees
 import java.util.UUID
 
@@ -44,7 +45,7 @@ object BeamManager {
     private var cuts: Map<UUID, Double> = emptyMap()
 
     fun init() {
-        TickEvent.SERVER_POST.register(TickEvent.Server(::resolve))
+        onServerPostTick(TickEvent.Server(::resolve))
         LifecycleEvent.SERVER_STOPPED.register {
             beams.clear()
             cuts = emptyMap()

@@ -206,7 +206,7 @@ object AegisClient {
         // Architectury per-frame-after-level tick is fine for particle
         // emission. The world-render hook is per-platform and registered
         // in the loader's client init.
-        ClientTickEvent.CLIENT_LEVEL_POST.register(ClientTickEvent.ClientLevel { level ->
+        onClientLevelPostTick(ClientTickEvent.ClientLevel { level ->
             detectWieldTransitions()
             tickShatters(level)
             AegisRipples.tick(level)

@@ -26,6 +26,7 @@ import org.shipwrights.enderkinesis.entity.Cataloger
 import org.shipwrights.enderkinesis.registry.EKBlocks
 import org.shipwrights.enderkinesis.registry.EKEffects
 import org.shipwrights.enderkinesis.registry.EKSounds
+import org.shipwrights.enderkinesis.util.onPlayerPostTick
 
 /**
  * Player-side gift flourish under Sselith Madness, in-Repertory only: random per-tick roll
@@ -90,7 +91,7 @@ object SselithMadnessTomeSummon {
     )
 
     fun init() {
-        dev.architectury.event.events.common.TickEvent.PLAYER_POST.register(::tickPlayer)
+        onPlayerPostTick(::tickPlayer)
         dev.architectury.event.events.common.PlayerEvent.PLAYER_QUIT.register(::onQuit)
     }
 

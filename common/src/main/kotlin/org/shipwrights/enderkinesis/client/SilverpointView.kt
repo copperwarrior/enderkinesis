@@ -6,7 +6,6 @@ import com.mojang.math.Axis
 import dev.architectury.event.EventResult
 import dev.architectury.event.events.client.ClientGuiEvent
 import dev.architectury.event.events.client.ClientRawInputEvent
-import dev.architectury.event.events.client.ClientTickEvent
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
@@ -168,7 +167,7 @@ object SilverpointView {
             EventResult.interruptFalse()
         }
         ClientGuiEvent.RENDER_HUD.register { graphics, _ -> if (framing()) drawFrame(graphics) }
-        ClientTickEvent.CLIENT_POST.register { sketchSounds() }
+        onClientPostTick { sketchSounds() }
     }
 
     private fun sketchSounds() {

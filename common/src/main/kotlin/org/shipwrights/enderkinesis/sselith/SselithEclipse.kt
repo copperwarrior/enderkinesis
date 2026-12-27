@@ -3,7 +3,6 @@ package org.shipwrights.enderkinesis.sselith
 import dev.architectury.event.EventResult
 import dev.architectury.event.events.common.EntityEvent
 import dev.architectury.event.events.common.PlayerEvent
-import dev.architectury.event.events.common.TickEvent
 import dev.architectury.networking.NetworkManager
 import io.netty.buffer.Unpooled
 import net.minecraft.core.BlockPos
@@ -37,6 +36,8 @@ import org.shipwrights.enderkinesis.dimension.SselithRepertory
 import org.shipwrights.enderkinesis.registry.EKParticles
 import org.shipwrights.enderkinesis.registry.EKSounds
 import java.util.UUID
+import org.shipwrights.enderkinesis.util.onPlayerPostTick
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.shipwrights.enderkinesis.util.playersHolding
 
 /**
@@ -125,12 +126,12 @@ object SselithEclipse {
     val LIGHT_DEATH_PACKET: ResourceLocation = EnderkinesisMod.id("sselith_eclipse/light_death")
 
     fun init() {
-        TickEvent.PLAYER_POST.register(::tickPlayer)
+        onPlayerPostTick(::tickPlayer)
         PlayerEvent.PLAYER_QUIT.register { exposure.remove(it.uuid) }
         // A player who enters Sselith during a command eclipse missed its trigger, but the light still hurts.
         PlayerEvent.PLAYER_JOIN.register { sendActiveTrigger(it, it.level().dimension()) }
         PlayerEvent.CHANGE_DIMENSION.register { player, _, to -> sendActiveTrigger(player, to) }
-        TickEvent.SERVER_LEVEL_POST.register(::tickLevel)
+        onServerLevelPostTick(::tickLevel)
         EntityEvent.LIVING_DEATH.register(::onLivingDeath)
     }
 

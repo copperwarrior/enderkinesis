@@ -31,7 +31,7 @@ object AmbrosialCravingClient {
     private var tickCounter: Int = 0
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(ClientTickEvent.ClientLevel { _ ->
+        onClientLevelPostTick(ClientTickEvent.ClientLevel { _ ->
             val mc = Minecraft.getInstance()
             val player = mc.player ?: return@ClientLevel
             if (!player.hasEffect(EKEffects.ambrosialCravingEffect())) {

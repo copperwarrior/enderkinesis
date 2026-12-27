@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.dimension
 
 import net.minecraft.core.BlockPos
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.MobSpawnType
@@ -11,6 +10,7 @@ import org.shipwrights.enderkinesis.registry.EKEntities
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 
 /**
  * Hostile-mob-style periodic spawner for Sselith Moths. Every
@@ -33,7 +33,7 @@ import kotlin.math.sin
 object SselithMothSpawner {
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(::tickLevel)
+        onServerLevelPostTick(::tickLevel)
     }
 
     private fun tickLevel(level: ServerLevel) {

@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.client
 
 import com.mojang.blaze3d.vertex.PoseStack
-import dev.architectury.event.events.client.ClientTickEvent
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.EffectInstance
@@ -42,7 +41,7 @@ object WeheloPocketClient {
     private var grayscaleFailed = false
 
     fun init() {
-        ClientTickEvent.CLIENT_POST.register { mc -> tickEyes(mc.level) }
+        onClientPostTick { mc -> tickEyes(mc.level) }
     }
 
     fun close() {

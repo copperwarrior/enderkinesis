@@ -11,6 +11,7 @@ import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.phys.Vec3
 import org.shipwrights.enderkinesis.EnderkinesisMod
+import org.shipwrights.enderkinesis.broomstick.BroomstickRitual
 import org.shipwrights.enderkinesis.block.WohlonReachingRoot
 import org.shipwrights.enderkinesis.block.WohlonRitualNetwork
 import org.shipwrights.enderkinesis.block.WohlonRollingWaters
@@ -45,7 +46,8 @@ interface RitualEffect {
             EnderkinesisMod.id("weathering") to { json -> Weathering.parse(json) },
             EnderkinesisMod.id("erase_sun") to { _ -> EraseSun },
             EnderkinesisMod.id("conflagration") to { json -> Conflagration.parse(json) },
-            EnderkinesisMod.id("capturing") to { json -> Capturing.parse(json) },
+            EnderkinesisMod.id("capturing") to { _ -> Capturing },
+            EnderkinesisMod.id("broomstick") to { json -> BroomstickRitual.parse(json) },
         )
 
         fun parse(json: JsonObject): RitualEffect? {

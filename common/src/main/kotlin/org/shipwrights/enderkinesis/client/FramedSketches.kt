@@ -3,7 +3,6 @@ package org.shipwrights.enderkinesis.client
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.math.Axis
-import dev.architectury.event.events.client.ClientTickEvent
 import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.MultiBufferSource
 import net.minecraft.client.renderer.RenderType
@@ -50,7 +49,7 @@ object FramedSketches {
     private var bakedBytes = 0L
 
     fun init() {
-        ClientTickEvent.CLIENT_POST.register { bakeNext() }
+        onClientPostTick { bakeNext() }
     }
 
     fun shows(stack: ItemStack): Boolean = spec(stack) != null

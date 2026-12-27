@@ -15,6 +15,7 @@ import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
 import net.minecraft.world.phys.Vec3
 import org.shipwrights.enderkinesis.block.WohlonnogondoniaCatastrophe
+import org.shipwrights.enderkinesis.broomstick.BroomstickTravel
 import org.shipwrights.enderkinesis.registry.EKEntities
 
 /**
@@ -105,6 +106,8 @@ object WikLakDeathRedirect {
         val hostLevel = host.level() as? ServerLevel ?: return
         val pos = host.position()
 
+        // A move in the same level does not take the player off the vehicle.
+        BroomstickTravel.leaveDyingBody(player)
         if (player.level() !== hostLevel) {
             player.teleportTo(hostLevel, pos.x, pos.y, pos.z, host.yRot, host.xRot)
         } else {

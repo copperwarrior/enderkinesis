@@ -5,9 +5,9 @@ import com.seibel.distanthorizons.api.DhApi
 import com.seibel.distanthorizons.api.enums.rendering.EDhApiFogFalloff
 import com.seibel.distanthorizons.api.methods.events.abstractEvents.DhApiBeforeFogRenderEvent
 import com.seibel.distanthorizons.api.methods.events.sharedParameterObjects.DhApiCancelableEventParam
-import dev.architectury.event.events.client.ClientTickEvent
 import net.minecraft.client.Minecraft
 import org.shipwrights.enderkinesis.client.IchaericInkVisuals
+import org.shipwrights.enderkinesis.client.onClientPostTick
 import org.shipwrights.enderkinesis.dimension.SselithRepertory
 import org.shipwrights.enderkinesis.dimension.Sureibjin
 import org.shipwrights.enderkinesis.dimension.WeheloPocket
@@ -20,7 +20,7 @@ internal object DhApiAccess {
 
     fun initClient() {
         DhApi.events.bind(DhApiBeforeFogRenderEvent::class.java, LodFogMatch())
-        ClientTickEvent.CLIENT_POST.register { _ -> updateRenderGate() }
+        onClientPostTick { _ -> updateRenderGate() }
     }
 
     /**

@@ -26,6 +26,7 @@ import org.valkyrienskies.mod.common.assembly.ShipAssembler
 import org.valkyrienskies.mod.common.assembly.VSAssemblyEvents
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.shipObjectWorld
+import org.shipwrights.enderkinesis.util.staticDebug // STATIC-DEBUG: strip
 import org.valkyrienskies.mod.common.vsCore
 import org.valkyrienskies.core.api.util.GameTickOnly
 
@@ -164,6 +165,7 @@ object RoamingEndShipShipifyProcessor : StructureProcessor(), CapturesCrew {
                 // Parked STATIC until a player first comes near (see the lattice BE's
                 // parkForWorldgen): far shipyard chunks never tick, so no inducer, and
                 // a dynamic hull free-fell into the void before anyone ever arrived.
+                staticDebug("RoamingEndShip.shipify", ship.id, true, null, ship.chunkClaimDimension) // STATIC-DEBUG: strip
                 ship.isStatic = true
                 val offset = ShipCrew.assemblyOffset(blocks, assembled.toCenter)
                 // assembleToShipFull returns before VS2 has loaded the pasted blocks; the rest

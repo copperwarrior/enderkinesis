@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.dimension
 
 import dev.architectury.event.EventResult
 import dev.architectury.event.events.common.EntityEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.core.registries.Registries
 import net.minecraft.resources.ResourceKey
@@ -33,6 +32,8 @@ import org.shipwrights.enderkinesis.registry.EKItems
 import org.shipwrights.enderkinesis.registry.EKSounds
 import org.shipwrights.enderkinesis.spell.SpellSounds
 import org.joml.Vector3d
+import org.shipwrights.enderkinesis.util.onPlayerPostTick
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.mod.common.shipObjectWorld
 import java.util.UUID
@@ -75,8 +76,8 @@ object WeheloPocket {
 
     fun init() {
         EntityEvent.LIVING_DEATH.register(::onLivingDeath)
-        TickEvent.PLAYER_POST.register(::tickPlayer)
-        TickEvent.SERVER_LEVEL_POST.register(::tickLevel)
+        onPlayerPostTick(::tickPlayer)
+        onServerLevelPostTick(::tickLevel)
     }
 
     private fun origin(slot: Int): BlockPos = BlockPos((slot % COLUMNS) * SPACING, FLOOR_Y, (slot / COLUMNS) * SPACING)

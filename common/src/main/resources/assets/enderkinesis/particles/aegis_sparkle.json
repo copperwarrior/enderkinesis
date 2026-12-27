@@ -1,8 +1,5 @@
 {
   "textures": [
-    "minecraft:glow_0",
-    "minecraft:glow_1",
-    "minecraft:glow_2",
-    "minecraft:glow_3"
+    "minecraft:glow"
   ]
 }

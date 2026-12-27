@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.util
 
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.particles.ParticleTypes
@@ -96,7 +95,7 @@ object SculkSpread {
 
     /** Register the per-tick driver. Called from common mod init. */
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register { level ->
+        onServerLevelPostTick { level ->
             tick(level)
         }
     }

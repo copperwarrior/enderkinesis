@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.ritual
 
 import dev.architectury.event.events.common.LifecycleEvent
 import dev.architectury.event.events.common.PlayerEvent
-import dev.architectury.event.events.common.TickEvent
 import dev.architectury.networking.NetworkManager
 import io.netty.buffer.Unpooled
 import net.minecraft.nbt.CompoundTag
@@ -14,6 +13,7 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.saveddata.SavedData
 import org.shipwrights.enderkinesis.EnderkinesisMod
+import org.shipwrights.enderkinesis.util.onServerPostTick
 
 /** Ritual of Sun Erasure: the sun fades out and the Overworld stays as dark as a thunderstorm until night. */
 object EraseSun : RitualEffect {
@@ -59,7 +59,7 @@ object SunErasure {
             serverEnd = NONE
         }
         PlayerEvent.PLAYER_JOIN.register { player -> send(player) }
-        TickEvent.SERVER_POST.register { server ->
+        onServerPostTick { server ->
             if (serverStart != NONE && Math.floorMod(server.overworld().dayTime, DAY_TICKS) >= CLEAR_TIME) clear(server)
         }
     }

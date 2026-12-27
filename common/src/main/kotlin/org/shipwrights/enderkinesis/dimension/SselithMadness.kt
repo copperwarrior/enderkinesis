@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.dimension
 
 import dev.architectury.event.events.common.PlayerEvent
-import dev.architectury.event.events.common.TickEvent
 import dev.architectury.networking.NetworkManager
 import io.netty.buffer.Unpooled
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap
@@ -23,6 +22,7 @@ import org.shipwrights.enderkinesis.registry.EKBlocks
 import org.shipwrights.enderkinesis.registry.EKEffects
 import org.shipwrights.enderkinesis.registry.EKParticles
 import org.shipwrights.enderkinesis.registry.EKPoiTypes
+import org.shipwrights.enderkinesis.util.onPlayerPostTick
 
 /**
  * Leveling for the **Sselith Madness** effect ([EKEffects.SSELITH_MADNESS]).
@@ -100,7 +100,7 @@ object SselithMadness {
     private const val OWL_STATUE_GROWTH_RATE = 3
 
     fun init() {
-        TickEvent.PLAYER_POST.register(::tickPlayer)
+        onPlayerPostTick(::tickPlayer)
         PlayerEvent.CHANGE_DIMENSION.register(::onChangeDimension)
         PlayerEvent.PLAYER_QUIT.register(::onQuit)
         PlayerEvent.PLAYER_JOIN.register(::sendAfflictedTable)

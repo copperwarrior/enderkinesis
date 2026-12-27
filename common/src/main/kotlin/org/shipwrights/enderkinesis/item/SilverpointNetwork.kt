@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.item
 
 import dev.architectury.event.events.common.LifecycleEvent
 import dev.architectury.event.events.common.PlayerEvent
-import dev.architectury.event.events.common.TickEvent
 import dev.architectury.networking.NetworkManager
 import io.netty.buffer.Unpooled
 import net.minecraft.network.FriendlyByteBuf
@@ -14,6 +13,7 @@ import org.shipwrights.enderkinesis.EnderkinesisMod
 import org.shipwrights.enderkinesis.registry.EKSounds
 import org.shipwrights.enderkinesis.util.joinChunksOrNull
 import java.util.UUID
+import org.shipwrights.enderkinesis.util.onServerPostTick
 
 /**
  * The viewfinder's picture flow. On release the client sends [BEGIN] with a new id, and the server gives the paper at
@@ -90,7 +90,7 @@ object SilverpointNetwork {
             allowances.remove(player.uuid)
             outboxes.remove(player.uuid)
         }
-        TickEvent.SERVER_POST.register { server -> drain(server) }
+        onServerPostTick { server -> drain(server) }
         LifecycleEvent.SERVER_STOPPED.register {
             allowances.clear()
             uploads.clear()

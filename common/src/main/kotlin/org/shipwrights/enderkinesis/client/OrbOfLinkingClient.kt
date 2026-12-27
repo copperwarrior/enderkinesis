@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.client
 
 import org.shipwrights.enderkinesis.blockentity.AnchoredBeamPath
 import org.valkyrienskies.mod.common.isBlockInShipyard
-import dev.architectury.event.events.client.ClientTickEvent
 import net.minecraft.client.Minecraft
 import net.minecraft.core.BlockPos
 import net.minecraft.resources.ResourceLocation
@@ -52,7 +51,7 @@ object OrbOfLinkingClient {
     private val seenThisTick: MutableSet<Long> = HashSet()
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register { level ->
+        onClientLevelPostTick { level ->
             tick(level)
         }
     }

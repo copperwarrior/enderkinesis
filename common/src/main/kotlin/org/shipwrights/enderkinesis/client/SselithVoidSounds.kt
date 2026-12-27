@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.client
 
-import dev.architectury.event.events.client.ClientTickEvent
 import dev.architectury.networking.NetworkManager
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
@@ -24,7 +23,7 @@ object SselithVoidSounds {
     private var fallLoop: FlatFadeLoop? = null
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(::tick)
+        onClientLevelPostTick(::tick)
         NetworkManager.registerReceiver(NetworkManager.Side.S2C, SselithVoidWrap.WRAPPED_PACKET) { _, ctx ->
             ctx.queue { playFlat(EKSounds.SSELITH_VOID_WRAP.get(), WRAP_VOLUME) }
         }

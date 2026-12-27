@@ -22,6 +22,7 @@ import net.minecraft.world.phys.Vec3
 import org.shipwrights.enderkinesis.block.RuneBlock
 import org.shipwrights.enderkinesis.registry.EKSounds
 import org.shipwrights.enderkinesis.util.CrossFrameBlocks
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.mod.common.toWorldCoordinates
 
 /** A phased block stays in the world data, so ship mass does not change and nothing fills the gap.
@@ -36,7 +37,7 @@ object AbyssalPockets {
     private const val CLOSE_SOUND_SPACING = 6
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(TickEvent.ServerLevelTick(::expire))
+        onServerLevelPostTick(TickEvent.ServerLevelTick(::expire))
         LifecycleEvent.SERVER_STOPPED.register { phased.clear() }
     }
 

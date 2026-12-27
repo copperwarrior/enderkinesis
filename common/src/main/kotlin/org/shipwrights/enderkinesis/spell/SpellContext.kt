@@ -16,6 +16,7 @@ import net.minecraft.world.entity.Mob
 import net.minecraft.world.entity.monster.Enemy
 import net.minecraft.tags.TagKey
 import net.minecraft.util.Mth
+import org.shipwrights.enderkinesis.broomstick.BroomstickGuard
 import org.shipwrights.enderkinesis.EnderkinesisMod
 import org.shipwrights.enderkinesis.dimension.SureibjinBlockGuard
 import org.shipwrights.enderkinesis.dimension.YgannAbyssGuard
@@ -100,6 +101,7 @@ class SpellContext(
     fun mayChange(pos: BlockPos, newState: BlockState): Boolean {
         // Our dimension guards skip the loader-event probe, and Fabric never sends it to them.
         if (!SureibjinBlockGuard.spellMayChange(level) || !YgannAbyssGuard.spellMayChange(level, pos)) return false
+        if (!newState.isAir && BroomstickGuard.refuses(level, pos)) return false
         val player = ownerPlayer ?: return owner == null
         if (!level.mayInteract(player, pos)) return false
         val old = level.getBlockState(pos)

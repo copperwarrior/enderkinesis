@@ -17,6 +17,7 @@ import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.RelativeMovement
 import org.joml.Vector3d
 import org.shipwrights.enderkinesis.EnderkinesisMod
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.core.api.world.ServerShipWorld
 import org.valkyrienskies.mod.common.dimensionId
@@ -71,7 +72,7 @@ object SselithVoidWrap {
 
     fun init() {
         EntityEvent.LIVING_HURT.register(::onLivingHurt)
-        TickEvent.SERVER_LEVEL_POST.register(TickEvent.ServerLevelTick { level ->
+        onServerLevelPostTick(TickEvent.ServerLevelTick { level ->
             if (level.dimension() != SselithRepertory.LEVEL_KEY) return@ServerLevelTick
             val fallers = wrapEntities(level)
             val riders = wrapShips(level)

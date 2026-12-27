@@ -174,8 +174,8 @@ object PlayerTomeSummonClient {
         // against a missed END packet (cross-dimension teleport, etc).
         // Uses each player's own `tickCount` to stay consistent with
         // the start stamp.
-        dev.architectury.event.events.client.ClientTickEvent.CLIENT_LEVEL_POST.register { level ->
-            if (active.isEmpty()) return@register
+        onClientLevelPostTick { level ->
+            if (active.isEmpty()) return@onClientLevelPostTick
             active.entries.removeIf { (uuid, s) ->
                 val p = level.getPlayerByUUID(uuid) ?: return@removeIf true
                 p.tickCount - s.startTick > s.totalTicks + 40

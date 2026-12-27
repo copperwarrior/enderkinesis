@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.spell
 
 import dev.architectury.event.events.common.LifecycleEvent
 import dev.architectury.event.events.common.PlayerEvent
-import dev.architectury.event.events.common.TickEvent
 import dev.architectury.networking.NetworkManager
 import io.netty.buffer.Unpooled
 import it.unimi.dsi.fastutil.ints.Int2FloatMap
@@ -27,6 +26,9 @@ import org.shipwrights.enderkinesis.EnderkinesisMod
 import org.shipwrights.enderkinesis.item.UlderScrollItem
 import org.shipwrights.enderkinesis.mixin.ChunkMapEntityMapAccessor
 import org.shipwrights.enderkinesis.mixin.TrackedEntitySeenByAccessor
+import org.shipwrights.enderkinesis.util.onServerLevelPreTick
+import org.shipwrights.enderkinesis.util.onServerPostTick
+import org.shipwrights.enderkinesis.util.onServerPreTick
 import org.valkyrienskies.mod.common.toWorldCoordinates
 import org.shipwrights.enderkinesis.util.addPointsAlong
 import org.shipwrights.enderkinesis.util.playersHolding
@@ -73,11 +75,11 @@ object SpellNetwork {
         PlayerEvent.CHANGE_DIMENSION.register { player, _, _ -> resync(player) }
         PlayerEvent.PLAYER_RESPAWN.register { player, _ -> resync(player) }
         // BeamManager sends merges at the end of the server tick, so all recipients have them by the next start.
-        TickEvent.SERVER_PRE.register { clearEndedMerges() }
+        onServerPreTick { clearEndedMerges() }
         // Flush before the level sends its block changes, so the shift reaches clients first.
         // Casts from player input land between ticks, thus SERVER_POST also flushes.
-        TickEvent.SERVER_LEVEL_PRE.register { flushBlockShifts(it) }
-        TickEvent.SERVER_POST.register { flushBlockShifts(null) }
+        onServerLevelPreTick { flushBlockShifts(it) }
+        onServerPostTick { flushBlockShifts(null) }
         LifecycleEvent.SERVER_STOPPING.register {
             holdingMerges.clear()
             sentMerges.clear()

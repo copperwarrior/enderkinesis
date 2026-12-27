@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.dimension
 
 import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.nbt.CompoundTag
@@ -17,6 +16,7 @@ import org.shipwrights.enderkinesis.registry.EKEntities
 import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 
 /**
  * Per-server-level deferred-spawn queue for Sselith chunk-gen
@@ -368,7 +368,7 @@ class SselithPendingSpawns : SavedData() {
 
         fun init() {
             // Per-level tick so every dim drains its own queue; non-Sselith dims exit at once.
-            TickEvent.SERVER_LEVEL_POST.register(::tick)
+            onServerLevelPostTick(::tick)
             // Fabric fires SERVER_LEVEL_SAVE after the SavedData write, so this flush
             // persists on the next save. SERVER_STOPPING runs before the final save.
             LifecycleEvent.SERVER_LEVEL_SAVE.register(::flushInbox)

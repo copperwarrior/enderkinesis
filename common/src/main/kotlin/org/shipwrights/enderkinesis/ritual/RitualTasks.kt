@@ -1,7 +1,7 @@
 package org.shipwrights.enderkinesis.ritual
 
 import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
+import org.shipwrights.enderkinesis.util.onServerPostTick
 
 /** Ritual effects that run for a number of server ticks. Server thread only; not saved, so a restart ends them. */
 object RitualTasks {
@@ -13,7 +13,7 @@ object RitualTasks {
     private val tasks = ArrayList<Task>()
 
     fun init() {
-        TickEvent.SERVER_POST.register { _ -> tick() }
+        onServerPostTick { _ -> tick() }
         LifecycleEvent.SERVER_STOPPED.register { _ -> tasks.clear() }
     }
 

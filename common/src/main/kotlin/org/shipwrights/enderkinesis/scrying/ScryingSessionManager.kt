@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.scrying
 
 import dev.architectury.event.events.common.LifecycleEvent
 import dev.architectury.event.events.common.PlayerEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket
 import net.minecraft.server.level.ServerLevel
@@ -13,6 +12,7 @@ import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
 import org.shipwrights.enderkinesis.item.ScryingClientNetwork
+import org.shipwrights.enderkinesis.util.onServerPostTick
 import org.valkyrienskies.mod.common.getShipManagingPos
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -76,7 +76,7 @@ object ScryingSessionManager {
     fun init() {
         PlayerEvent.PLAYER_QUIT.register { player -> unmount(player as ServerPlayer) }
         LifecycleEvent.SERVER_STOPPING.register { _ -> unmountAll() }
-        TickEvent.SERVER_POST.register { _ -> tickAllSessions() }
+        onServerPostTick { _ -> tickAllSessions() }
     }
 
     /** Tear down any prior session for this player, then mount a new one at the given

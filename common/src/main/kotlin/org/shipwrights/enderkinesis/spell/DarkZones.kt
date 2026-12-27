@@ -1,10 +1,10 @@
 package org.shipwrights.enderkinesis.spell
 
 import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.resources.ResourceKey
 import net.minecraft.world.level.Level
 import net.minecraft.world.phys.Vec3
+import org.shipwrights.enderkinesis.util.onServerPostTick
 
 /** Call [hold] each tick on each side that the zone must stand on. A zone not held for one tick goes.
  *  Each client change rebuilds chunks, so change [Zone.levels] in steps, not every tick. */
@@ -27,7 +27,7 @@ object DarkZones {
     var onClientChange: ((Zone) -> Unit)? = null
 
     fun init() {
-        TickEvent.SERVER_POST.register { expire(server, null) }
+        onServerPostTick { expire(server, null) }
         LifecycleEvent.SERVER_STOPPED.register { clear(server) }
     }
 

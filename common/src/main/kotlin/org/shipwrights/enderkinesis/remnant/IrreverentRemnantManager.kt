@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.remnant
 
 import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import net.minecraft.util.RandomSource
 import net.minecraft.core.Direction
@@ -20,6 +19,7 @@ import org.shipwrights.enderkinesis.dimension.SselithParallel
 import org.shipwrights.enderkinesis.dimension.SselithRepertory
 import org.shipwrights.enderkinesis.registry.EKSounds
 import kotlin.math.sqrt
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 
 /**
  * Simulation for the **Sselith Remnant**: a pseudo-entity with no Minecraft
@@ -148,7 +148,7 @@ object IrreverentRemnantManager {
         SselithBlockTracker.addRandomTickListener { tickLevel, pos, _, _, parallel ->
             maybeDrip(tickLevel, pos, parallel)
         }
-        TickEvent.SERVER_LEVEL_POST.register { serverLevel ->
+        onServerLevelPostTick { serverLevel ->
             if (serverLevel === level) simulate(serverLevel)
         }
     }

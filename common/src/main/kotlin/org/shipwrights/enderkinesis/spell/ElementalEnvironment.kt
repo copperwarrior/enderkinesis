@@ -39,6 +39,7 @@ import org.shipwrights.enderkinesis.dimension.YgannAbyss
 import org.shipwrights.enderkinesis.item.UlderScrollItem
 import org.shipwrights.enderkinesis.ritual.SunErasure
 import org.shipwrights.enderkinesis.util.CrossFrameBlocks
+import org.shipwrights.enderkinesis.util.onServerPostTick
 import org.valkyrienskies.mod.common.BlockStateInfo
 import org.valkyrienskies.mod.common.shipAwareCanSeeSky
 import java.util.Locale
@@ -312,7 +313,7 @@ object ElementalEnvironment {
     }
 
     fun init() {
-        TickEvent.SERVER_POST.register(TickEvent.Server { server ->
+        onServerPostTick(TickEvent.Server { server ->
             if (server.tickCount % RECHARGE_TICKS != 0) return@Server
             for (player in server.playerList.players) rechargeCarried(player)
         })

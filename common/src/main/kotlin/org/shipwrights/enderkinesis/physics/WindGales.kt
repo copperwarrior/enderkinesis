@@ -1,10 +1,10 @@
 package org.shipwrights.enderkinesis.physics
 
 import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.util.AerodynamicUtils
 import org.valkyrienskies.core.api.util.GameTickOnly
@@ -68,7 +68,7 @@ object WindGales {
     }
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(::tick)
+        onServerLevelPostTick(::tick)
         LifecycleEvent.SERVER_STOPPED.register { _ -> clearSession() }
     }
 

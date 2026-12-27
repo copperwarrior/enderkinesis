@@ -24,6 +24,7 @@ import net.minecraft.world.phys.Vec3
 import org.shipwrights.enderkinesis.registry.EKSounds
 import org.shipwrights.enderkinesis.spell.BeamManager
 import java.util.UUID
+import org.shipwrights.enderkinesis.util.onServerPostTick
 
 /** Server-side per-tick logic for the Staff of Sundering.
  *
@@ -593,7 +594,7 @@ object SunderingManager {
             damageTickCounter.clear()
             channelingTickCounter.clear()
         }
-        TickEvent.SERVER_POST.register(TickEvent.Server(::releaseAbandoned))
+        onServerPostTick(TickEvent.Server(::releaseAbandoned))
     }
 
     /** Vanilla calls `stopUsingItem`, not `releaseUsing`, on a hotbar change and on death. */

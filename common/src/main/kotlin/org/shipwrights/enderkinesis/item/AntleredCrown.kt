@@ -2,7 +2,6 @@
 
 package org.shipwrights.enderkinesis.item
 
-import dev.architectury.event.events.common.TickEvent
 import dev.architectury.networking.NetworkManager
 import io.netty.buffer.Unpooled
 import net.minecraft.network.FriendlyByteBuf
@@ -19,6 +18,7 @@ import org.shipwrights.enderkinesis.block.petrifyIntoStatue
 import org.shipwrights.enderkinesis.duck.AntleredCrownHolder
 import org.shipwrights.enderkinesis.registry.EKItems
 import java.util.UUID
+import org.shipwrights.enderkinesis.util.onPlayerPostTick
 
 val WOOD_HEARTS_PACKET: ResourceLocation = EnderkinesisMod.id("antlered_crown/wood_hearts")
 
@@ -68,7 +68,7 @@ fun petrifyIfCrowned(player: ServerPlayer) {
 }
 
 fun initAntleredCrown() {
-    TickEvent.PLAYER_POST.register { player -> if (player is ServerPlayer) tickWood(player) }
+    onPlayerPostTick { player -> if (player is ServerPlayer) tickWood(player) }
 }
 
 private fun tickWood(player: ServerPlayer) {

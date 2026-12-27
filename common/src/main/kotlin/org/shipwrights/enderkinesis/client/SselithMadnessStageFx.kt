@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.client
 
-import dev.architectury.event.events.client.ClientTickEvent
 import dev.architectury.networking.NetworkManager
 import net.minecraft.Util
 import net.minecraft.client.Minecraft
@@ -33,7 +32,7 @@ object SselithMadnessStageFx {
             val level = buf.readVarInt()
             Minecraft.getInstance().execute { onStageUp(level) }
         }
-        ClientTickEvent.CLIENT_POST.register { tickMothFar() }
+        onClientPostTick { tickMothFar() }
     }
 
     private fun tickMothFar() {

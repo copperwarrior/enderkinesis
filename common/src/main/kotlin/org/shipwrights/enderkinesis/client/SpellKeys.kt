@@ -24,7 +24,7 @@ object SpellKeys {
 
     fun init() {
         KeyMappingRegistry.register(SELF_CAST)
-        ClientTickEvent.CLIENT_POST.register(ClientTickEvent.Client { mc -> tick(mc) })
+        onClientPostTick(ClientTickEvent.Client { mc -> tick(mc) })
     }
 
     private fun tick(mc: Minecraft) {

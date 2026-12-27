@@ -44,7 +44,7 @@ object SureibjinAmbience {
     private var retryCooldown = 0
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(
+        onClientLevelPostTick(
             ClientTickEvent.ClientLevel { level -> tick(level) }
         )
     }

@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.effect
 
 import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.world.effect.MobEffect
 import net.minecraft.world.effect.MobEffectCategory
 import net.minecraft.world.entity.LivingEntity
@@ -14,6 +13,7 @@ import org.shipwrights.enderkinesis.spell.Element
 import org.shipwrights.enderkinesis.spell.SpellSounds
 import java.util.UUID
 import java.util.WeakHashMap
+import org.shipwrights.enderkinesis.util.onServerPostTick
 
 /** The client must not show the fade health drop as damage; see `client/BloodSurgeFadeClient`. */
 class BloodSurgeEffect : MobEffect(MobEffectCategory.BENEFICIAL, Element.BLOOD.color) {
@@ -51,7 +51,7 @@ object BloodSurgeFades {
     private val MODIFIER: UUID = UUID.fromString("4e8c2a91-0d7b-4f36-8b25-c6a19e3f7d42")
 
     fun init() {
-        TickEvent.SERVER_POST.register { tick() }
+        onServerPostTick { tick() }
         LifecycleEvent.SERVER_STOPPED.register { fading.clear() }
     }
 

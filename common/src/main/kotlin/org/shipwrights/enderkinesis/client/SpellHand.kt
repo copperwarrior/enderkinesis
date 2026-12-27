@@ -43,7 +43,7 @@ object SpellHand {
     private const val EDGE_A = 0.64
     private const val EDGE_B = 0.72
     /** From `applyItemArmTransform` and the handheld first-person offset; [BLADE] is a sword blade middle in its model. */
-    private val ITEM_CENTRE = Vector3f(0.56f + 1.13f / 16, -0.52f + 3.2f / 16, -0.72f + 1.13f / 16)
+    internal val ITEM_CENTRE = Vector3f(0.56f + 1.13f / 16, -0.52f + 3.2f / 16, -0.72f + 1.13f / 16)
     private val BLADE = Vector3f(0.135f, 0.135f, 0f)
     /** The shoulder that the tuned poses reached forward from. */
     private val OLD_SHOULDER = Vector3f(0.42f, -0.62f, 0.05f)
@@ -393,7 +393,7 @@ object SpellHand {
     private fun armDir(arm: HumanoidArm) = if (arm == HumanoidArm.RIGHT) ARM_DIR else Vec3(-ARM_DIR.x, ARM_DIR.y, ARM_DIR.z)
 
     /** Sprint, Speed and bows change the world FOV but not the hand FOV. */
-    private fun fovScale(): Double {
+    internal fun fovScale(): Double {
         val mc = Minecraft.getInstance()
         val renderer = mc.gameRenderer as GameRendererFovInvoker
         val camera = mc.gameRenderer.mainCamera

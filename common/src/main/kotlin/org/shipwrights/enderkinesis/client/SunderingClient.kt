@@ -175,7 +175,7 @@ object SunderingClient {
     private var localGlyphRingActive: Boolean = false
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(ClientTickEvent.ClientLevel { level ->
+        onClientLevelPostTick(ClientTickEvent.ClientLevel { level ->
             val localPlayer = Minecraft.getInstance().player
             val localWielding = localPlayer != null && isWielding(localPlayer)
 

@@ -1,9 +1,13 @@
 package org.shipwrights.enderkinesis.dimension
 
+import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.ChunkPos
 import org.shipwrights.enderkinesis.physics.MothClothForceInducer
+import org.shipwrights.enderkinesis.util.ShipDeleteListener
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.core.api.ships.LoadedServerShip
+import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.shipObjectWorld
 import org.valkyrienskies.mod.common.dimensionId
@@ -23,9 +27,13 @@ import org.valkyrienskies.core.api.VsBeta
  * makes sense on VS2 rigid bodies.
  */
 @OptIn(GameTickOnly::class, VsBeta::class)
-object MothClothShipRegistry {
+object MothClothShipRegistry : ShipDeleteListener {
 
     private val byShip: ConcurrentHashMap<Long, MutableSet<Long>> = ConcurrentHashMap()
+
+    override fun onShipDeleted(server: MinecraftServer, ship: ServerShip) {
+        byShip.remove(ship.id)
+    }
 
     fun add(level: ServerLevel, pos: BlockPos) {
         val ship = level.getLoadedShipManagingPos(pos) as? LoadedServerShip ?: return
@@ -71,8 +79,8 @@ object MothClothShipRegistry {
      *  save loads restore them silently. onPlace/onRemove remain as the
      *  instant path between rescans. Called once from mod init. */
     fun init() {
-        dev.architectury.event.events.common.TickEvent.SERVER_LEVEL_POST.register { level ->
-            if (level.gameTime % RESCAN_INTERVAL_TICKS != 0L) return@register
+        onServerLevelPostTick { level ->
+            if (level.gameTime % RESCAN_INTERVAL_TICKS != 0L) return@onServerLevelPostTick
             rescanShips(level)
         }
     }

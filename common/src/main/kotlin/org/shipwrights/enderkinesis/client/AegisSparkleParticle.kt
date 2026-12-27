@@ -15,7 +15,7 @@ import org.shipwrights.enderkinesis.registry.EKItems
 
 /**
  * Tiny glowing sparkle inside the Staff-of-Aegis shield box. Reuses
- * vanilla's `minecraft:glow_*` glow-squid sprite atlas via
+ * vanilla's `minecraft:glow` glow-squid sprite via
  * aegis_sparkle.json for a soft "drop of light" look.
  *
  * **Box-tracking**: AegisClient passes the particle's *local-space offset*
