@@ -1,0 +1,66 @@
+{
+ "texture": "enderkinesis:textures/environment/ygann_abyss/void_tentacle.png",
+ "texture_size": [512, 512],
+ "reference_height_px": 858,
+ "emissive_texture": "enderkinesis:textures/environment/ygann_abyss/void_tentacle_emissive.png",
+ "bones": [
+  {
+   "name": "tent_base",
+   "parent": null,
+   "offset": [0.0, 24.0, 0.0],
+   "from": [-40.0, -160.0, -40.0],
+   "size": [80.0, 160.0, 80.0],
+   "uv": [0, 0]
+  },
+  {
+   "name": "tend_1",
+   "parent": "tent_base",
+   "offset": [0.0, -160.0, 0.0],
+   "from": [-30.0, -180.0, -30.0],
+   "size": [60.0, 180.0, 60.0],
+   "uv": [0, 240]
+  },
+  {
+   "name": "tent_2",
+   "parent": "tend_1",
+   "offset": [0.0, -180.0, 0.0],
+   "from": [-22.0, -138.0, -22.0],
+   "size": [44.0, 140.0, 44.0],
+   "uv": [240, 240]
+  },
+  {
+   "name": "tent_3",
+   "parent": "tent_2",
+   "offset": [0.0, -138.0, 0.0],
+   "from": [-14.0, -160.0, -14.0],
+   "size": [28.0, 160.0, 28.0],
+   "uv": [320, 0]
+  },
+  {
+   "name": "tent_4",
+   "parent": "tent_3",
+   "offset": [0.0, -160.0, 0.0],
+   "from": [-8.0, -120.0, -8.0],
+   "size": [16.0, 120.0, 16.0],
+   "uv": [416, 188]
+  },
+  {
+   "name": "tent_5",
+   "parent": "tent_4",
+   "offset": [0.0, -120.0, 0.0],
+   "from": [-4.0, -100.0, -4.0],
+   "size": [8.0, 100.0, 8.0],
+   "uv": [416, 324]
+  }
+ ],
+ "rest_poses": [
+  {
+   "tent_base": [0.0, 0.0, 0.0],
+   "tend_1": [0.0, 0.0, 0.0],
+   "tent_2": [0.0, 0.0, 0.0],
+   "tent_3": [0.0, 0.0, 0.0],
+   "tent_4": [0.0, 0.0, 0.0],
+   "tent_5": [0.0, 0.0, 0.0]
+  }
+ ]
+}

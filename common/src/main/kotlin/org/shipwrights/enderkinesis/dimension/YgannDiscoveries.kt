@@ -1,10 +1,12 @@
 package org.shipwrights.enderkinesis.dimension
 
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 import org.shipwrights.enderkinesis.EnderkinesisMod
+import org.shipwrights.enderkinesis.util.ShipDeleteListener
+import org.shipwrights.enderkinesis.util.onServerPostTick
+import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.shipObjectWorld
 import org.valkyrienskies.core.api.util.GameTickOnly
@@ -25,7 +27,7 @@ import org.valkyrienskies.core.api.util.GameTickOnly
  * and only ever complete through [grant].
  */
 @OptIn(GameTickOnly::class)
-object YgannDiscoveries {
+object YgannDiscoveries : ShipDeleteListener {
 
     const val KIND_GEODE = "geode"
     const val KIND_ROAMING_END_SHIP = "roaming_end_ship"
@@ -35,8 +37,8 @@ object YgannDiscoveries {
     private val SHIP_ADV = EnderkinesisMod.id("ygann_abyss/hitching_a_ride")
 
     fun init() {
-        TickEvent.SERVER_POST.register { server ->
-            if (server.tickCount % CHECK_INTERVAL != 0) return@register
+        onServerPostTick { server ->
+            if (server.tickCount % CHECK_INTERVAL != 0) return@onServerPostTick
             for (level in server.allLevels) {
                 val players = level.players()
                 if (players.isEmpty()) continue
@@ -70,6 +72,8 @@ object YgannDiscoveries {
     fun mark(server: MinecraftServer, shipId: Long, kind: String) {
         YgannStructureShips.get(server).mark(shipId, kind)
     }
+
+    override fun onShipDeleted(server: MinecraftServer, ship: ServerShip) = YgannStructureShips.get(server).forget(ship.id)
 
     private fun grant(player: ServerPlayer, id: ResourceLocation) {
         val advancement = player.server.advancements.getAdvancement(id) ?: return

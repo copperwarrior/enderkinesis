@@ -18,6 +18,8 @@
     { "name": "ScreenSize",   "type": "float",     "count": 2,  "values": [ 1024.0, 768.0 ] },
     { "name": "Progress",     "type": "float",     "count": 1,  "values": [ 0.0 ] },
     { "name": "SessionTime",  "type": "float",     "count": 1,  "values": [ 0.0 ] },
-    { "name": "NoiseSeed",    "type": "float",     "count": 2,  "values": [ 0.0, 0.0 ] }
+    { "name": "NoiseSeed",    "type": "float",     "count": 2,  "values": [ 0.0, 0.0 ] },
+    { "name": "HueShift",     "type": "float",     "count": 1,  "values": [ 0.0 ] },
+    { "name": "Reach",        "type": "float",     "count": 1,  "values": [ 0.0 ] }
   ]
 }

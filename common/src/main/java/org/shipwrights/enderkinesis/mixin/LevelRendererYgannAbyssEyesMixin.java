@@ -6,6 +6,7 @@ import net.minecraft.client.renderer.LevelRenderer;
 import org.jetbrains.annotations.Nullable;
 import org.shipwrights.enderkinesis.client.YgannAbyssWatchingEyes;
 import org.shipwrights.enderkinesis.client.YgannAbyssWrithingSea;
+import org.shipwrights.enderkinesis.client.profile.GpuZones;
 import org.shipwrights.enderkinesis.dimension.YgannAbyss;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -58,8 +59,12 @@ public abstract class LevelRendererYgannAbyssEyesMixin {
         // The writhing sea is a permanent feature of the abyss — drawn every frame, below
         // the horizon. The watching eyes are a rare apparition gated on their own state.
         // Sea first so the upper-sky eyes layer cleanly on top of the lower-hemisphere sheet.
+        GpuZones.writhingSea.begin();
         YgannAbyssWrithingSea.INSTANCE.renderSky(poseStack, partialTick);
+        GpuZones.writhingSea.end();
         if (!YgannAbyssWatchingEyes.INSTANCE.isShowing(lvl)) return;
-        YgannAbyssWatchingEyes.INSTANCE.renderSky(poseStack, partialTick);
+        GpuZones.watchingEyes.begin();
+        YgannAbyssWatchingEyes.INSTANCE.renderSky(poseStack);
+        GpuZones.watchingEyes.end();
     }
 }

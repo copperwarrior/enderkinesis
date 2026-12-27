@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.dimension
 
 import dev.architectury.event.EventResult
 import dev.architectury.event.events.common.EntityEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.sounds.SoundEvents
@@ -14,6 +13,7 @@ import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.monster.EnderMan
 import net.minecraft.world.entity.player.Player
 import org.shipwrights.enderkinesis.registry.EKEffects
+import org.shipwrights.enderkinesis.util.onPlayerPostTick
 
 /**
  * Active behaviours of the [EKEffects.YGANN_MADNESS] status effect, gated by amplifier.
@@ -29,6 +29,8 @@ import org.shipwrights.enderkinesis.registry.EKEffects
  * interpreted as **per second** — at 2 % per *tick* the L5 player would teleport every
  * ~2 s on average, which is unplayable; per-second gives one teleport per ~50 s, reading
  * as occasional reality-flickers.
+ *
+ * [YgannMadnessDelirium] adds the blackout, swapped hotbar slots (3+), the stagger and the echo (4+).
  *
  * Application of the effect itself is handled by [YgannMadnessOnExit] on dimension exit.
  */
@@ -51,24 +53,31 @@ object YgannMadnessBehavior {
     private const val ENDERMAN_AGGRO_RANGE = 32.0
 
     fun init() {
-        TickEvent.PLAYER_POST.register(::tickPlayer)
+        onPlayerPostTick(::tickPlayer)
+        YgannMadnessDelirium.init()
         EntityEvent.LIVING_DEATH.register(::onLivingDeath)
     }
 
     private fun tickPlayer(player: Player) {
         if (player !is ServerPlayer) return
         if (player.isSpectator) return
+        val effect = player.getEffect(EKEffects.YGANN_MADNESS.get())
+        if (effect == null) {
+            YgannMadnessDelirium.clear(player)
+            return
+        }
+        YgannMadnessDelirium.tickStagger(player)
         // 1 Hz cadence. tickCount is monotonic from spawn; modular sampling is cheaper than
         // an explicit per-player counter and produces a uniform 20-tick spacing.
         if (player.tickCount % 20 != 0) return
 
-        val effect = player.getEffect(EKEffects.YGANN_MADNESS.get()) ?: return
         val amp = effect.amplifier
         val level = player.serverLevel()
 
         if (amp >= 1 && player.random.nextDouble() < chanceForAmp(amp)) {
-            tryRandomTeleport(player, level)
+            tryRandomTeleport(player, level, amp)
         }
+        YgannMadnessDelirium.rollSecond(player, amp)
         if (amp >= 2 && player.isInWater) {
             player.hurt(EKDamageSources.brink(player), WATER_DAMAGE)
         }
@@ -78,6 +87,29 @@ object YgannMadnessBehavior {
         }
         if (amp >= 4) {
             player.hurt(EKDamageSources.brink(player), PASSIVE_DAMAGE)
+        }
+    }
+
+    /**
+     * Starts one server [event] on [player] now, at amplifier [amp], through the function its roll calls; the roll's
+     * chance and gates do not apply. Returns false when the event found nothing to do.
+     */
+    fun fire(player: ServerPlayer, event: YgannMadnessEvent, amp: Int): Boolean {
+        require(event.side == YgannMadnessEvent.Side.SERVER) { "not a server event: $event" }
+        val level = player.serverLevel()
+        return when (event) {
+            YgannMadnessEvent.TELEPORT -> tryRandomTeleport(player, level, amp)
+            YgannMadnessEvent.HOTBAR_SWAP -> YgannMadnessDelirium.swapHotbarSlots(player)
+            YgannMadnessEvent.STAGGER -> YgannMadnessDelirium.startStagger(player)
+            YgannMadnessEvent.FOOTSTEPS -> {
+                YgannMadnessDelirium.sendEcho(player)
+                true
+            }
+            YgannMadnessEvent.WATER_DAMAGE -> player.hurt(EKDamageSources.brink(player), WATER_DAMAGE)
+            YgannMadnessEvent.PASSIVE_DAMAGE -> player.hurt(EKDamageSources.brink(player), PASSIVE_DAMAGE)
+            YgannMadnessEvent.ENDERMAN_AGGRO -> aggroEndermen(player, level) > 0
+            YgannMadnessEvent.DEATH_ENDERMAN -> spawnDeathEnderman(player)
+            else -> false
         }
     }
 
@@ -91,7 +123,7 @@ object YgannMadnessBehavior {
 
     /** Direct port of `ChorusFruitItem.finishUsingItem`'s teleport loop: 16 tries at ±8 in
      *  each axis, accept the first one that lands on something solid. */
-    private fun tryRandomTeleport(player: ServerPlayer, level: ServerLevel) {
+    private fun tryRandomTeleport(player: ServerPlayer, level: ServerLevel, amp: Int): Boolean {
         val startX = player.x
         val startY = player.y
         val startZ = player.z
@@ -100,6 +132,7 @@ object YgannMadnessBehavior {
         // does not push a player off a ship seat.
         val vehicle = player.vehicle
         if (vehicle != null) player.stopRiding()
+        YgannMadnessDelirium.sendBlackout(player, amp)
         var teleported = false
         @Suppress("UnusedPrivateProperty") // A bounded loop that breaks early; detekt reads the counter as a property.
         for (i in 0 until TELEPORT_ATTEMPTS) {
@@ -111,31 +144,36 @@ object YgannMadnessBehavior {
             )
             val z = startZ + (player.random.nextDouble() - 0.5) * (TELEPORT_RANGE * 2.0)
             if (player.randomTeleport(x, y, z, true)) {
-                // Sound at origin (nearby observers hear the departure) and at the player
-                // (they hear arrival even with their head in a wall).
+                // Bystanders hear the chorus sound at both ends. The player hears lost_time from the blackout instead.
                 level.playSound(
-                    null, startX, startY, startZ,
+                    player, startX, startY, startZ,
                     SoundEvents.CHORUS_FRUIT_TELEPORT, SoundSource.PLAYERS, 1.0f, 1.0f,
                 )
                 player.playSound(SoundEvents.CHORUS_FRUIT_TELEPORT, 1.0f, 1.0f)
                 player.resetFallDistance()
+                YgannMadnessDelirium.wakeElsewhere(player)
                 teleported = true
                 break
             }
         }
-        if (!teleported && vehicle != null && vehicle.isAlive) player.startRiding(vehicle, true)
+        if (teleported) return true
+        YgannMadnessDelirium.cancelBlackout(player)
+        if (vehicle != null && vehicle.isAlive) player.startRiding(vehicle, true)
+        return false
     }
 
     /** Forces nearby endermen onto the player as their target, bypassing the look-at-me
      *  trigger. Re-applied each second so endermen that drop the target via line-of-sight
      *  rules re-acquire it next pass. */
-    private fun aggroEndermen(player: ServerPlayer, level: ServerLevel) {
+    private fun aggroEndermen(player: ServerPlayer, level: ServerLevel): Int {
         val bb = player.boundingBox.inflate(ENDERMAN_AGGRO_RANGE)
-        for (enderman in level.getEntitiesOfClass(EnderMan::class.java, bb)) {
+        val endermen = level.getEntitiesOfClass(EnderMan::class.java, bb)
+        for (enderman in endermen) {
             if (enderman.target !== player) {
                 enderman.target = player
             }
         }
+        return endermen.size
     }
 
     /** L5 (amp 4) death penalty: spawn an enderman at the death position. Uses default
@@ -146,10 +184,14 @@ object YgannMadnessBehavior {
         if (entity !is ServerPlayer) return EventResult.pass()
         val effect = entity.getEffect(EKEffects.YGANN_MADNESS.get()) ?: return EventResult.pass()
         if (effect.amplifier < 4) return EventResult.pass()
-        val level = entity.serverLevel()
-        val enderman = EntityType.ENDERMAN.create(level) ?: return EventResult.pass()
-        enderman.moveTo(entity.x, entity.y, entity.z, entity.yRot, 0f)
-        level.addFreshEntity(enderman)
+        spawnDeathEnderman(entity)
         return EventResult.pass()
+    }
+
+    private fun spawnDeathEnderman(player: ServerPlayer): Boolean {
+        val level = player.serverLevel()
+        val enderman = EntityType.ENDERMAN.create(level) ?: return false
+        enderman.moveTo(player.x, player.y, player.z, player.yRot, 0f)
+        return level.addFreshEntity(enderman)
     }
 }

@@ -27,6 +27,8 @@ uniform vec2  ScreenSize;
 uniform float Progress;
 uniform float SessionTime;  // seconds since the current fade began
 uniform vec2  NoiseSeed;
+uniform float HueShift;     // radians; the madness song turns the portal colour
+uniform float Reach;        // 0..1; the madness song reaches tendrils in from the overlay edge
 
 in vec4 texProj0;
 
@@ -153,17 +155,57 @@ float fBm(vec2 p) {
     return sum / norm;
 }
 
+// Rotation about the grey axis, so brightness stays.
+vec3 hueRotate(vec3 c, float a) {
+    const vec3 k = vec3(0.57735);
+    float ca = cos(a);
+    return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
+}
+
+// Base look: void blobs + creeping edge + cracks + ink in water, at the user's mix.
+const float BLOB  = 0.73;  // interior noise against the creeping edge
+const float INK   = 0.47;  // ink-in-water warp against plain fBm in the interior
+const float CRACK = 0.61;  // depth of the ridge cracks
+
+// nc is the noise coord and p the screen point in screen heights. Smaller n means the overlay reaches there sooner.
+float voidLook(vec2 nc, vec2 p) {
+    float aspect = ScreenSize.x / ScreenSize.y;
+    float edge = min(min(p.x, aspect - p.x), min(p.y, 1.0 - p.y)) * 2.0;
+    vec2 q  = vec2(fBm(nc * 0.5), fBm(nc * 0.5 + 5.2));
+    vec2 r2 = vec2(fBm(nc * 0.5 + 3.0 * q + 1.7), fBm(nc * 0.5 + 3.0 * q + 9.2));
+    float ink = (fBm(nc * 0.5 + 3.5 * r2) - 0.5) * 1.6 + 0.5;
+    float interior = mix(fBm(nc), ink, INK);
+    float body = mix(clamp(edge * 1.6, 0.0, 1.0), interior, BLOB);
+    float ridge = 1.0 - abs(2.0 * fBm(nc * 0.7) - 1.0);
+    float crack = 1.0 - pow(ridge, 14.0) * 0.9 * CRACK;
+    return min(body, crack);
+}
+
+// Progress added by the song tendrils at screen point p (in screen heights).
+// The noise reads the direction (cos, sin), not the angle, so there is no seam where the angle wraps.
+float songTendrils(vec2 p) {
+    if (Reach <= 0.0) return 0.0;
+    vec2 d = p - 0.5 * ScreenSize / ScreenSize.y;
+    float r = length(d);
+    vec2 cs = r > 1e-5 ? d / r : vec2(1.0, 0.0);
+    float ang = atan(d.y, d.x);
+    float t = pow(0.5 + 0.5 * sin(ang * 9.0 + vnoise(cs * 2.0 + SessionTime * 0.35) * 5.0), 5.0);
+    float reach = 0.5 + 0.5 * sin(SessionTime * 0.9 + cs.x * 2.0 + cs.y * 3.0);
+    return Reach * t * reach * 0.6 * smoothstep(0.05, 0.7, r);
+}
+
 void main() {
     // Per-pixel noise sample. Height-normalized so density is aspect-independent.
     // NoiseSeed shifts the base position so each session gets a fresh pattern; the
     // per-frame morph happens inside fBm via SessionTime and OCTAVE_DRIFT.
-    vec2 noiseCoord = gl_FragCoord.xy / ScreenSize.y * BASE_FREQ + NoiseSeed;
-    float n = fBm(noiseCoord);
+    vec2 screen = gl_FragCoord.xy / ScreenSize.y;
+    vec2 noiseCoord = screen * BASE_FREQ + NoiseSeed;
+    float n = voidLook(noiseCoord, screen);
 
     // Overshoot raw progress so that at rawProgress = 1 (e.g. void killplane), even
     // the densest noise cells (n ≈ 1) have completed every band — leaves the screen
     // pure portal everywhere at the deepest moment.
-    float adjusted = Progress * (1.0 + TOTAL_BAND);
+    float adjusted = Progress * (1.0 + TOTAL_BAND) + songTendrils(screen);
     float depth = adjusted - n;
     if (depth <= 0.0) discard;
 
@@ -178,5 +220,6 @@ void main() {
 
     // `mix(vec3(0), color, blend) == color * blend` — collapses to a multiply since
     // black is the zero vector.
+    if (HueShift != 0.0) color = max(hueRotate(color, HueShift), 0.0);
     fragColor = vec4(color * blend, alpha);
 }

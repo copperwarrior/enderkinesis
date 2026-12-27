@@ -2,12 +2,12 @@ package org.shipwrights.enderkinesis.dimension
 
 import dev.architectury.event.EventResult
 import dev.architectury.event.events.common.EntityEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.damagesource.DamageTypes
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.player.Player
+import org.shipwrights.enderkinesis.util.onPlayerPostTick
 
 /**
  * Void-death replacement for [YgannAbyss]: when a player drops below the dimension's void
@@ -37,7 +37,7 @@ object YgannAbyssVoidFade {
 
     fun init() {
         EntityEvent.LIVING_HURT.register(::onLivingHurt)
-        TickEvent.PLAYER_POST.register(::tickPlayer)
+        onPlayerPostTick(::tickPlayer)
     }
 
     private fun onLivingHurt(

@@ -6,6 +6,7 @@ import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.screens.DeathScreen
 import net.minecraft.client.gui.screens.PauseScreen
 import net.minecraft.client.gui.screens.Screen
+import org.shipwrights.enderkinesis.client.profile.GpuZone
 import org.shipwrights.enderkinesis.dimension.YgannAbyss
 import org.shipwrights.enderkinesis.dimension.YgannAbyssVoidFade
 import org.shipwrights.enderkinesis.registry.EKEffects
@@ -50,7 +51,7 @@ import kotlin.math.max
  *  | `Progress`   | the `rawProgress` computed above                            |
  *  | `NoiseDrift` | `gameTime × DRIFT_RATE_{X,Y}` — slow flow in noise space    |
  *  | `NoiseSeed`  | re-rolled on each entry into the fading state (per "fall")  |
- *  | `ScreenSize` | current GUI framebuffer size                                |
+ *  | `ScreenSize` | framebuffer size in real pixels, as gl_FragCoord            |
  *
  *  …then emits one full-screen quad and lets the shader do everything else. No host-
  *  side noise, no tile grid, no per-vertex colour.
@@ -71,9 +72,31 @@ object YgannAbyssVoidOverlay {
      *  the GUI projection's valid range. */
     private const val OVERLAY_Z = 500.0
 
+    private val zone = GpuZone("ygann abyss void overlay")
+
+    // Reach of the song tendrils at full song: 0.5 + 0.125 per amplifier.
+    private const val SONG_REACH_BASE = 0.5f
+    private const val SONG_REACH_PER_AMP = 0.125f
+    private const val SONG_HUE_RADIANS = 0.6f
+    private const val SONG_HUE_TICKS = 140f
+
     /** Tracks the previous frame's fading state so we can detect entry into the void
      *  (raw progress 0 → >0) and re-seed the noise on that transition. */
     private var wasFading = false
+
+    /** Fixed inputs in place of the player, the effect, the random seed and the clocks. A null [amp] is no madness. */
+    internal class BenchPin(
+        val amp: Int?,
+        val fall: Double,
+        val song: Float,
+        val songWave: Float,
+        val seedX: Float,
+        val seedY: Float,
+        val sessionTime: Float,
+    )
+
+    /** Set only by the volume bench, so each run draws the same image; null in play. Render thread only. */
+    internal var benchPin: BenchPin? = null
 
     /** Per-fade noise seed offsets. Re-rolled the moment the player enters the void
      *  zone so each session is its own pattern. Bounded to a small range — the shader
@@ -165,6 +188,7 @@ object YgannAbyssVoidOverlay {
         val player = mc.player ?: return false
         val level = mc.level ?: return false
         if (player.isSpectator) return false
+        if (benchPin != null) return true
         val inAbyssBelowVoid = level.dimension() == YgannAbyss.LEVEL_KEY &&
             player.y < level.minBuildHeight.toDouble()
         val hasMadness = player.getEffect(EKEffects.YGANN_MADNESS.get()) != null
@@ -200,7 +224,8 @@ object YgannAbyssVoidOverlay {
         //   (b) madnessProgress — anywhere, fixed baseline from YGANN_MADNESS amplifier.
         val pt = partialTick.toDouble()
         val voidTop = level.minBuildHeight.toDouble()
-        val fallProgress = if (level.dimension() == YgannAbyss.LEVEL_KEY) {
+        val pin = benchPin
+        val fallProgress = if (pin != null) pin.fall else if (level.dimension() == YgannAbyss.LEVEL_KEY) {
             val playerY = player.yo + (player.y - player.yo) * pt
             ((voidTop - playerY) / 64.0).coerceIn(0.0, 1.0)
         } else 0.0
@@ -209,7 +234,7 @@ object YgannAbyssVoidOverlay {
         // L2 was reading like L1 — each level was showing the previous level's intended
         // density. Treating `amp + 1` as the display level number aligns the visual
         // ramp with the level shown in the GUI.
-        val madnessAmp = player.getEffect(EKEffects.YGANN_MADNESS.get())?.amplifier
+        val madnessAmp = if (pin != null) pin.amp else player.getEffect(EKEffects.YGANN_MADNESS.get())?.amplifier
         val madnessProgress = if (madnessAmp != null) {
             val level = madnessAmp.coerceIn(0, 4) + 1   // 1..5
             (4.0 + level * 7.0) / 64.0
@@ -231,14 +256,18 @@ object YgannAbyssVoidOverlay {
         // The shader takes a frame or two to compile after a resource reload. If it
         // isn't ready yet, draw nothing — the overlay re-renders every frame and will
         // pick up the shader as soon as it's available.
-        val shader = YgannAbyssRenderTypes.getShader() ?: return
+        val shader = YgannAbyssRenderTypes.getShader()
+        if (shader == null) {
+            drawBlackout(graphics, partialTick)
+            return
+        }
 
         // Session-relative time in seconds. The shader uses this with per-octave drift
         // speeds to morph each fBm octave at its own rate, producing apparent shape-
         // shifting of the blobs rather than a uniform translation. Session-relative
         // (not world epoch) keeps the value small enough for shader hash precision.
         val sessionTicks = (level.gameTime - sessionStartGameTime).toDouble() + pt
-        val sessionTime = sessionTicks / 20.0
+        val sessionTime = pin?.sessionTime?.toDouble() ?: (sessionTicks / 20.0)
 
         val width = graphics.guiWidth()
         val height = graphics.guiHeight()
@@ -248,8 +277,11 @@ object YgannAbyssVoidOverlay {
         // GameTime are populated automatically by MC from RenderSystem state.
         shader.safeGetUniform("Progress").set(rawProgress.toFloat())
         shader.safeGetUniform("SessionTime").set(sessionTime.toFloat())
-        shader.safeGetUniform("NoiseSeed").set(seedX.toFloat(), seedY.toFloat())
-        shader.safeGetUniform("ScreenSize").set(width.toFloat(), height.toFloat())
+        shader.safeGetUniform("NoiseSeed").set(pin?.seedX ?: seedX.toFloat(), pin?.seedY ?: seedY.toFloat())
+        // gl_FragCoord is in real pixels, so the look must not follow the GUI scale.
+        shader.safeGetUniform("ScreenSize").set(mc.window.width.toFloat(), mc.window.height.toFloat())
+        shader.safeGetUniform("HueShift").set(songHue(madnessAmp, partialTick))
+        shader.safeGetUniform("Reach").set(songReach(madnessAmp, partialTick))
 
         // Flush whatever previous passes (HUD elements / Screen items / tooltips) had
         // queued — without this our quad batches with the screen's draws and the
@@ -260,6 +292,7 @@ object YgannAbyssVoidOverlay {
         graphics.pose().pushPose()
         graphics.pose().translate(0.0, 0.0, OVERLAY_Z)
 
+        zone.begin()
         val bufferSource = graphics.bufferSource()
         val matrix = graphics.pose().last().pose()
         val portalType = YgannAbyssRenderTypes.ABYSS_PORTAL
@@ -281,6 +314,35 @@ object YgannAbyssVoidOverlay {
         // RenderType's buffer, our queued draw gets evicted as part of the state
         // transition. Explicit flush here pins our draw to the current state.
         bufferSource.endBatch(portalType)
+        zone.end()
+        graphics.pose().popPose()
+        drawBlackout(graphics, partialTick)
+    }
+
+    /** 0..1 strength of the tendrils that reach in from the overlay edge while the song plays. */
+    private fun songReach(amp: Int?, partialTick: Float): Float {
+        if (amp == null) return 0f
+        return song(partialTick) * (SONG_REACH_BASE + SONG_REACH_PER_AMP * amp.coerceIn(0, 4))
+    }
+
+    /** Hue turn of the portal colour while the song plays, in radians. */
+    private fun songHue(amp: Int?, partialTick: Float): Float {
+        if (amp == null) return 0f
+        val song = song(partialTick)
+        if (song <= 0f) return 0f
+        val wave = benchPin?.songWave ?: YgannMadnessMoments.songWave(partialTick, SONG_HUE_TICKS, amp)
+        return SONG_HUE_RADIANS * song * wave
+    }
+
+    private fun song(partialTick: Float): Float = benchPin?.song ?: YgannMadnessMoments.song(partialTick)
+
+    private fun drawBlackout(graphics: GuiGraphics, partialTick: Float) {
+        val alpha = YgannMadnessMoments.blackout(partialTick)
+        if (alpha <= 0f) return
+        graphics.pose().pushPose()
+        graphics.pose().translate(0.0, 0.0, OVERLAY_Z + 1.0)
+        graphics.fill(0, 0, graphics.guiWidth(), graphics.guiHeight(), (alpha * 255f).toInt() shl 24)
+        graphics.flush()
         graphics.pose().popPose()
     }
 }

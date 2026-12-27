@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.Tesselator
 import com.mojang.blaze3d.vertex.VertexFormat
 import dev.architectury.event.events.client.ClientTickEvent
+import net.minecraft.Util
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.GameRenderer
@@ -21,9 +22,9 @@ import kotlin.math.sqrt
  * The "Watching Eyes" sky element for [YgannAbyss]. Two distinct apparitions:
  *
  *  - **The Big Pair** — a single large pair, slow and prominent, very rare.
- *  - **The Cloud** — a brief swarm of small pairs (1–20 sets) clustered together, fired at
+ *  - **The Cloud** — a brief swarm of small pairs (1–10 sets) clustered together, fired at
  *    the old 1 %-per-tick rate. Each cloud pair has its own size variation, lifetime, and
- *    fade timings so the swarm doesn't read as 20 identical clones.
+ *    fade timings so the swarm doesn't read as 10 identical clones.
  *
  *  Every pair, big or cloud, **oscillates its position slowly** — each is created with a
  *  random azimuth/elevation phase and the render path resolves the live direction every
@@ -104,8 +105,8 @@ object YgannAbyssWatchingEyes {
     private const val MIN_ELEVATION_DEG: Double = 10.0
     private const val MAX_ELEVATION_DEG: Double = 80.0
 
-    /** Hard cap on simultaneously-visible pairs. A maxed cloud is 20; 40 leaves room for
-     *  two overlapping clouds plus the rare big pair. */
+    /** Hard cap on simultaneously-visible pairs. A maxed cloud is 10; 40 leaves room for
+     *  overlapping clouds plus the rare big pair. */
     private const val MAX_CONCURRENT_PAIRS: Int = 40
 
     /** Peak alpha at the hold portion of every pair's fade curve. Capping below 1.0 makes
@@ -134,12 +135,11 @@ object YgannAbyssWatchingEyes {
     @Volatile private var pairs: List<EyePair> = emptyList()
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(ClientTickEvent.ClientLevel { level ->
+        onClientLevelPostTick(ClientTickEvent.ClientLevel { level ->
             tick(level)
         })
     }
 
-    // The pairs hold game times of the old world.
     fun onDisconnect() {
         pairs = emptyList()
     }
@@ -149,7 +149,7 @@ object YgannAbyssWatchingEyes {
             if (pairs.isNotEmpty()) pairs = emptyList()
             return
         }
-        val now = level.gameTime
+        val now = clientTicks().toLong()
         val rng = level.random
         var alive = pairs.filter { (now - it.spawnTick) < it.visibleTicks }
 
@@ -231,14 +231,14 @@ object YgannAbyssWatchingEyes {
     fun isShowing(level: ClientLevel): Boolean =
         pairs.isNotEmpty() && YgannSky.isShown(level)
 
-    fun renderSky(poseStack: PoseStack, partialTick: Float) {
+    fun renderSky(poseStack: PoseStack) {
         val level = Minecraft.getInstance().level ?: return
         if (!YgannSky.isShown(level)) return
         val activePairs = pairs
         if (activePairs.isEmpty()) return
 
-        // Double: a Float loses the partial tick above 2^24 ticks of world time.
-        val now = level.gameTime + partialTick.toDouble()
+        // Client wall clock, like the sea: game time stutters when the server lags.
+        val now = clientTicks()
         val oscAmpAzRad = Math.toRadians(OSC_AMP_AZIMUTH_DEG.toDouble())
         val oscAmpElRad = Math.toRadians(OSC_AMP_ELEVATION_DEG.toDouble())
         val twoPiOverPeriod = 2.0 * Math.PI / OSCILLATION_PERIOD_TICKS
@@ -350,3 +350,8 @@ object YgannAbyssWatchingEyes {
         }
     }
 }
+
+private const val MS_PER_TICK: Double = 50.0
+
+/** Client wall-clock time in ticks. A Double keeps the sub-tick part after weeks of uptime. */
+private fun clientTicks(): Double = Util.getMillis() / MS_PER_TICK

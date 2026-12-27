@@ -47,6 +47,12 @@ class TentacleModel(private val root: ModelPart) : HierarchicalModel<Entity>() {
     // `ModelPart.getAllParts` builds a stream on each call, and the field draws hundreds of tentacles in a frame.
     private val allParts: List<ModelPart> = root.allParts.toList()
 
+    /** The parts base to tip, for reading the animated joint turns. */
+    val chain: Array<ModelPart> = run {
+        var part = root
+        Array(PART_NAMES.size) { i -> part.getChild(PART_NAMES[i]).also { part = it } }
+    }
+
     fun resetPose() {
         for (part in allParts) part.resetPose()
     }
@@ -73,48 +79,33 @@ class TentacleModel(private val root: ModelPart) : HierarchicalModel<Entity>() {
     companion object {
         private val TIP_CHAIN = arrayOf("tend_1", "tent_2", "tent_3", "tent_4")
 
+        /** Part names base to tip; each part is the child of the one before. */
+        internal val PART_NAMES = arrayOf("tent_base", "tend_1", "tent_2", "tent_3", "tent_4", "tent_5")
+        internal const val TEXTURE_SIZE = 128
+
+        /** Per part: offset y, box from x/y/z, size x/y/z, tex offset u/v (Blockbench px). The sea emits these boxes itself. */
+        internal val BOXES = arrayOf(
+            floatArrayOf(24f, -7f, -14f, -7f, 14f, 14f, 14f, 0f, 0f),
+            floatArrayOf(-14f, -6f, -15f, -6f, 12f, 16f, 12f, 0f, 28f),
+            floatArrayOf(-15f, -5f, -18f, -5f, 10f, 20f, 10f, 48f, 28f),
+            floatArrayOf(-18f, -4f, -15f, -4f, 8f, 16f, 8f, 0f, 56f),
+            floatArrayOf(-15f, -3f, -14f, -3f, 6f, 15f, 6f, 56f, 0f),
+            floatArrayOf(-14f, -2f, -14f, -2f, 4f, 15f, 4f, 32f, 56f),
+        )
+
         fun createMesh(): LayerDefinition {
             val mesh = MeshDefinition()
-            val root = mesh.root
-
-            val tentBase = root.addOrReplaceChild(
-                "tent_base",
-                CubeListBuilder.create().texOffs(0, 0)
-                    .addBox(-7.0f, -14.0f, -7.0f, 14.0f, 14.0f, 14.0f, CubeDeformation(0.0f)),
-                PartPose.offset(0.0f, 24.0f, 0.0f),
-            )
-            val tend1 = tentBase.addOrReplaceChild(
-                "tend_1",
-                CubeListBuilder.create().texOffs(0, 28)
-                    .addBox(-6.0f, -15.0f, -6.0f, 12.0f, 16.0f, 12.0f, CubeDeformation(0.0f)),
-                PartPose.offset(0.0f, -14.0f, 0.0f),
-            )
-            val tent2 = tend1.addOrReplaceChild(
-                "tent_2",
-                CubeListBuilder.create().texOffs(48, 28)
-                    .addBox(-5.0f, -18.0f, -5.0f, 10.0f, 20.0f, 10.0f, CubeDeformation(0.0f)),
-                PartPose.offset(0.0f, -15.0f, 0.0f),
-            )
-            val tent3 = tent2.addOrReplaceChild(
-                "tent_3",
-                CubeListBuilder.create().texOffs(0, 56)
-                    .addBox(-4.0f, -15.0f, -4.0f, 8.0f, 16.0f, 8.0f, CubeDeformation(0.0f)),
-                PartPose.offset(0.0f, -18.0f, 0.0f),
-            )
-            val tent4 = tent3.addOrReplaceChild(
-                "tent_4",
-                CubeListBuilder.create().texOffs(56, 0)
-                    .addBox(-3.0f, -14.0f, -3.0f, 6.0f, 15.0f, 6.0f, CubeDeformation(0.0f)),
-                PartPose.offset(0.0f, -15.0f, 0.0f),
-            )
-            tent4.addOrReplaceChild(
-                "tent_5",
-                CubeListBuilder.create().texOffs(32, 56)
-                    .addBox(-2.0f, -14.0f, -2.0f, 4.0f, 15.0f, 4.0f, CubeDeformation(0.0f)),
-                PartPose.offset(0.0f, -14.0f, 0.0f),
-            )
-
-            return LayerDefinition.create(mesh, 128, 128)
+            var parent = mesh.root
+            for (i in BOXES.indices) {
+                val b = BOXES[i]
+                parent = parent.addOrReplaceChild(
+                    PART_NAMES[i],
+                    CubeListBuilder.create().texOffs(b[7].toInt(), b[8].toInt())
+                        .addBox(b[1], b[2], b[3], b[4], b[5], b[6], CubeDeformation(0.0f)),
+                    PartPose.offset(0.0f, b[0], 0.0f),
+                )
+            }
+            return LayerDefinition.create(mesh, TEXTURE_SIZE, TEXTURE_SIZE)
         }
     }
 }
