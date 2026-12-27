@@ -22,6 +22,7 @@ import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL11
 import org.lwjgl.opengl.GL12
 import org.shipwrights.enderkinesis.EnderkinesisMod
+import org.shipwrights.enderkinesis.client.volume.BrickDistanceGrid
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
 import org.shipwrights.enderkinesis.client.volume.VolumeLayer
 import org.shipwrights.enderkinesis.client.volume.VolumeProxy
@@ -52,6 +53,10 @@ object WohlonStaffGhost {
     private const val LOCAL_SCALE = 16f * RES
     private const val MARGIN_UNIT = 4
     private const val WARP_UNIT = 5
+    private const val BRICK_UNIT = 6
+    // Margin bytes at or above these can pass the shader's skip test: -3.8 voxels known, -7.8 with Warble 1.
+    private const val SHOWN_KNOWN = 67
+    private const val SHOWN_WARBLE = 3
     private const val MAX_QUEUED = 4
 
     private const val LIFT = 0.15
@@ -67,6 +72,7 @@ object WohlonStaffGhost {
         /** The shaft in grid space: it stands on (axisX, *, axisZ). */
         val axisX: Float, val axisZ: Float,
         val woodMinY: Float, val woodMaxY: Float,
+        val bricksKnown: BrickDistanceGrid, val bricksWarble: BrickDistanceGrid,
     ) {
         var texture = -1
     }
@@ -139,6 +145,7 @@ object WohlonStaffGhost {
             if (drawn > 0) VolumeProxy.end(main, eff)
             VolumeTextures.bind3D(MARGIN_UNIT, 0)
             VolumeTextures.bind3D(WARP_UNIT, 0)
+            VolumeTextures.bind3D(BRICK_UNIT, 0)
         }
         queued.fill(null)
         count = 0
@@ -152,7 +159,11 @@ object WohlonStaffGhost {
         now: Double, first: Boolean, main: com.mojang.blaze3d.pipeline.RenderTarget,
     ): Boolean {
         val grid = shapeFor(pedestal)?.grid ?: return false
-        if (grid.texture == -1) grid.texture = upload(grid)
+        if (grid.texture == -1) {
+            grid.texture = upload(grid)
+            grid.bricksKnown.upload()
+            grid.bricksWarble.upload()
+        }
         val ghost = ghosts.getOrPut(pedestal) { Ghost(now) }
 
         val slots = pedestal.staffSlots.coerceAtLeast(1)
@@ -197,8 +208,10 @@ object WohlonStaffGhost {
         eff.safeGetUniform("BodyColour").set(((body shr 16) and 0xFF) / 255f, ((body shr 8) and 0xFF) / 255f, (body and 0xFF) / 255f)
         eff.safeGetUniform("BodyTint").set(if (body == WohlonStaffRites.NO_BODY_COLOUR) 0f else 1f)
         eff.safeGetUniform("Strength").set(strength)
-        eff.safeGetUniform("Warble").set(if (isKnown(pedestal)) 0f else 1f)
+        val known = isKnown(pedestal)
+        eff.safeGetUniform("Warble").set(if (known) 0f else 1f)
         VolumeTextures.bind3D(MARGIN_UNIT, grid.texture)
+        (if (known) grid.bricksKnown else grid.bricksWarble).bind(eff, BRICK_UNIT)
         if (first && !VolumeProxy.beginLayer(main, view, eff)) return false
         VolumeProxy.draw(eff)
         return true
@@ -281,6 +294,8 @@ object WohlonStaffGhost {
         val dz = Math.ceil((max.z - min.z) * RES).toInt().coerceIn(1, MAX_DIM)
 
         val margin = BufferUtils.createByteBuffer(dx * dy * dz * 3)
+        val bricksKnown = BrickDistanceGrid(dx, dy, dz)
+        val bricksWarble = BrickDistanceGrid(dx, dy, dz)
         var woodMinY = Float.MAX_VALUE
         var woodMaxY = -Float.MAX_VALUE
         val p = Vector3d()
@@ -299,12 +314,21 @@ object WohlonStaffGhost {
                 woodMaxY = maxOf(woodMaxY, y + 1f)
             }
             val i = ((z * dy + y) * dx + x) * 3
-            margin.put(i, encode(wood))
-            margin.put(i + 1, encode(gem))
+            val woodByte = encode(wood)
+            val gemByte = encode(gem)
+            margin.put(i, woodByte)
+            margin.put(i + 1, gemByte)
             margin.put(i + 2, 0)
+            val shown = maxOf(woodByte.toInt() and 0xFF, gemByte.toInt() and 0xFF)
+            if (shown >= SHOWN_KNOWN) bricksKnown.mark(x, y, z)
+            if (shown >= SHOWN_WARBLE) bricksWarble.mark(x, y, z)
         }
         if (woodMinY > woodMaxY) return null
-        return Grid(dx, dy, dz, margin, (-min.x * RES).toFloat(), (-min.z * RES).toFloat(), woodMinY, woodMaxY)
+        bricksKnown.finish()
+        bricksWarble.finish()
+        return Grid(
+            dx, dy, dz, margin, (-min.x * RES).toFloat(), (-min.z * RES).toFloat(), woodMinY, woodMaxY, bricksKnown, bricksWarble,
+        )
     }
 
     private fun encode(m: Float): Byte = (MARGIN_ZERO + m * MARGIN_PER_VOXEL).toInt().coerceIn(0, 255).toByte()
@@ -384,5 +408,7 @@ object WohlonStaffGhost {
     private fun free(grid: Grid) {
         if (grid.texture != -1) GlStateManager._deleteTexture(grid.texture)
         grid.texture = -1
+        grid.bricksKnown.free()
+        grid.bricksWarble.free()
     }
 }

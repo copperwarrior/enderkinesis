@@ -17,8 +17,8 @@ import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.levelgen.Heightmap
 import net.minecraft.world.level.material.FogType
 import org.joml.Matrix4f
-import org.shipwrights.enderkinesis.client.volume.VolumeComposite
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
+import org.shipwrights.enderkinesis.client.volume.VolumeLayer
 import org.shipwrights.enderkinesis.client.volume.VolumeProxy
 import org.shipwrights.enderkinesis.client.volume.VolumeTextures
 import org.shipwrights.enderkinesis.client.volume.VolumeView
@@ -68,8 +68,11 @@ object WohlonFogWisps {
     private const val NOISE_UNIT = 4
 
     private val view = VolumeView()
-    private val effect = VolumeEffect("wohlon_fog_wisp")
+    private val effect = VolumeEffect("wohlon_fog_wisp", "DepthSampler" to VolumeLayer.depthTexture)
     private var uniforms: Uniforms? = null
+
+    /** The volume bench sets a fixed clock here, so each run draws the same wisps; NaN is the wall clock. Render thread only. */
+    internal var pinnedSec = Double.NaN
     private val localToView = Matrix4f()
     private val probe = BlockPos.MutableBlockPos()
     private val groundCache = Long2IntOpenHashMap().apply { defaultReturnValue(NOT_CACHED) }
@@ -141,7 +144,7 @@ object WohlonFogWisps {
         val cam = camera.position
         view.update(projection, poseStack.last().pose(), cam.x, cam.y, cam.z)
         u.pushFrame(main.width, main.height, RenderSystem.getShaderFogColor())
-        val now = System.nanoTime() * 1e-9
+        val now = if (pinnedSec.isNaN()) System.nanoTime() * 1e-9 else pinnedSec
         val phase = now % (2.0 * TIME_PERIOD_SEC)
         u.time.set((if (phase <= TIME_PERIOD_SEC) phase else 2.0 * TIME_PERIOD_SEC - phase).toFloat())
 
@@ -210,7 +213,7 @@ object WohlonFogWisps {
         )
         if (first) {
             VolumeTextures.bind3D(NOISE_UNIT, WohlonNoiseTexture.id3D())
-            VolumeProxy.begin(main, VolumeComposite.Blend.PREMULTIPLIED)
+            if (!VolumeProxy.beginLayer(main, view, eff)) return false
             VolumeProxy.draw(eff)
         } else {
             u.upload()

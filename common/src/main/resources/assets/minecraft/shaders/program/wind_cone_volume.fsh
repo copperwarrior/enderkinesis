@@ -1,5 +1,8 @@
 #version 150
 
+#moj_import <volume_march.glsl>
+#moj_import <volume_noise.glsl>
+
 uniform sampler2D DepthSampler;
 
 uniform mat4 InvViewProj;
@@ -43,22 +46,6 @@ const float RADIAL_FREQ = 2.2;
 // The same flow spreads over a wider cross-section further out.
 const float SPREAD_DIM = 0.12;
 
-float hash(vec3 p) {
-    p = fract(p * 0.3183099 + 0.1);
-    p *= 17.0;
-    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-}
-
-float valueNoise(vec3 x) {
-    vec3 i = floor(x);
-    vec3 f = fract(x);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(
-        mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x), mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
-        mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x), mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y),
-        f.z);
-}
-
 // Returns the density at p; core is 1 on the axis and 0 at the cone wall.
 float density(vec3 p, out float core) {
     core = 0.0;
@@ -78,7 +65,7 @@ float density(vec3 p, out float core) {
     float s = sin(angle);
     vec2 q = mat2(c, -s, s, c) * (yz / radius);
     vec3 n = vec3((p.x - Time * FlowSpeed) * AXIAL_FREQ, q * RADIAL_FREQ);
-    float f = valueNoise(n) * 0.65 + valueNoise(n * 2.3 + 7.1) * 0.35;
+    float f = vmFbmGusts(n);
     return envelope * smoothstep(0.25, 0.9, f);
 }
 
@@ -89,23 +76,24 @@ void main() {
     vec3 dir = toFar / tFar;
 
     vec3 inv = 1.0 / dir;
-    vec3 ta = (BoxMin - CamLocal) * inv;
-    vec3 tb = (BoxMax - CamLocal) * inv;
-    vec3 tMin = min(ta, tb);
-    float t0 = max(max(max(tMin.x, tMin.y), tMin.z), 0.0);
+    float t0 = vmBoxEnter(CamLocal, inv, BoxMin, BoxMax);
     float t1 = tFar;
-    float depth = texture(DepthSampler, texCoord).r;
-    if (depth < 1.0) {
-        vec4 scene = InvViewProj * vec4(vec3(texCoord, depth) * 2.0 - 1.0, 1.0);
-        t1 = min(t1, length(scene.xyz / scene.w));
-    }
+    t1 = vmClipToScene(t1, texture(DepthSampler, texCoord).r, texCoord, InvViewProj);
     if (t1 <= t0) discard;
 
     float stepLen = (t1 - t0) / float(STEPS);
-    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float jitter = vmIgn(gl_FragCoord.xy);
     vec3 emitted = vec3(0.0);
     float through = 1.0;
-    for (int i = 0; i < STEPS; i++) {
+    // Density is 0 off 0 < x < Range, and past the widest cone radius from the axis at its most bend.
+    float reach = max(Range * TanHalf, 0.0) + ApexRadius + length(Bend) * Range;
+    vec2 span = vmDiskSpan(CamLocal.yz, dir.yz, reach * reach * 1.002);
+    if (abs(dir.x) > 1.0e-6) {
+        vec2 slab = vec2(-CamLocal.x, Range - CamLocal.x) / dir.x;
+        span = vec2(max(span.x, min(slab.x, slab.y)), min(span.y, max(slab.x, slab.y)));
+    }
+    ivec2 steps = vmSpanSteps(span, t0, stepLen, jitter, STEPS);
+    for (int i = steps.x; i < steps.y; i++) {
         vec3 p = CamLocal + dir * (t0 + (float(i) + jitter) * stepLen);
         float core;
         float d = density(p, core) * Strength;
@@ -113,6 +101,7 @@ void main() {
         vec3 c = mix(Colour, vec3(1.0), core * core * 0.5);
         emitted += through * c * d * Emission * stepLen;
         through *= exp(-d * Absorption * stepLen);
+        if (through < VM_OPAQUE) break;
     }
     float alpha = 1.0 - through;
     if (alpha < 0.004 && max(max(emitted.r, emitted.g), emitted.b) < 0.004) discard;

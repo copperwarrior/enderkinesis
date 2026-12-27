@@ -12,6 +12,7 @@ import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.shipwrights.enderkinesis.client.volume.VolumeComposite
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
+import org.shipwrights.enderkinesis.client.volume.VolumeLayer
 import org.shipwrights.enderkinesis.client.volume.VolumeProxy
 import org.shipwrights.enderkinesis.client.volume.VolumeView
 
@@ -23,7 +24,7 @@ object WillfaerFlameVolume {
     private const val BURST_BOX = 1.8f
 
     private val view = VolumeView()
-    private val effect = VolumeEffect("willfaer_flame_volume")
+    private val effect = VolumeEffect("willfaer_flame_volume", "DepthSampler" to VolumeLayer.depthTexture)
     private var uniforms: Uniforms? = null
     private val localToView = Matrix4f()
 
@@ -69,7 +70,7 @@ object WillfaerFlameVolume {
         val cam = camera.position
         view.update(projection, poseStack.last().pose(), cam.x, cam.y, cam.z)
         u.pushFrame(main.width, main.height, SpellClock.time(level, mc.frameTime), coverage = false)
-        VolumeProxy.begin(main, VolumeComposite.Blend.ADDITIVE)
+        if (!VolumeProxy.beginLayer(main, view, eff, VolumeComposite.Blend.ADDITIVE)) return
         for (i in 0 until n) {
             u.pushFlame(i)
             VolumeProxy.draw(eff)

@@ -7,11 +7,12 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.EffectInstance
 import org.lwjgl.opengl.GL11
 import org.lwjgl.opengl.GL30
+import org.shipwrights.enderkinesis.client.profile.GpuZone
 
 /**
  * A premultiplied volume pass at half resolution: [beginMarch], draw the march, then [composite].
  * `temporal = true` adds a [VolumeHistory]. Give the march program `"DepthSampler" to marchDepth`, so the upsample
- * knows the depth each half texel marched to. [name] and [perfDetails] label the pass in F3 and the perf log.
+ * knows the depth each half texel marched to. [name] labels the pass in the GPU profile.
  * With [volumeDepth], the march also writes `layout(location = 1)` = (transmittance-weighted distance × alpha, alpha), so
  * the history reprojects the gas at its own depth, not at the surface behind it.
  * Draw the pass two times a frame: in [VolumeDepth.behind] just after the translucent layer, and again at renderLevel TAIL.
@@ -28,13 +29,7 @@ class HalfResVolume(
     private val behindGlass: Boolean = true,
     /** Drops the history where the scene depth changed since the last frame, so moving players leave no trail. */
     private val depthReject: Boolean = false,
-    perfDetails: (() -> String)? = null,
 ) {
-    private val perf = VolumePerf.group(name) {
-        val own = "${front.colour.width}x${front.colour.height}, temporal ${if (temporal) "on" else "off"}"
-        perfDetails?.let { "$own, ${it()}" } ?: own
-    }
-
     private inner class Layer(prefix: String) {
         val meanDepth = if (volumeDepth) HalfResTarget(GL30.GL_RG16F, GL30.GL_RG) else null
         val colour = HalfResTarget(GL30.GL_RGBA16F, GL11.GL_RGBA, second = meanDepth)
@@ -61,14 +56,14 @@ class HalfResVolume(
         var resolved = false
         val halfRect = IntArray(RECT_SIZE)
         val fullRect = IntArray(RECT_SIZE)
-        val depthTimer = perf.timer("${prefix}depth")
-        val marchTimer = perf.timer("${prefix}march")
-        val historyTimer = perf.timer("${prefix}history")
-        val upsampleTimer = perf.timer("${prefix}upsample")
+        val depthZone = GpuZone("${prefix}depth")
+        val marchZone = GpuZone("${prefix}march")
+        val historyZone = GpuZone("${prefix}history")
+        val upsampleZone = GpuZone("${prefix}upsample")
     }
 
-    private val front = Layer("")
-    private val back = Layer("behind ")
+    private val front = Layer("$name ")
+    private val back = Layer("$name behind ")
     private var layer = front
 
     /** Raw half-res scene depth (checkerboard min/max) of the current layer, for the DepthSampler of the march program. */
@@ -105,6 +100,8 @@ class HalfResVolume(
     fun beginMarch(main: RenderTarget, march: EffectInstance, bounds: ScreenBounds?): Boolean {
         val down = downsample.get() ?: return false
         if (upsample.get() == null || upsampleBehind.get() == null) return false
+        // This pass composites straight over main, so the shared layer passes drawn before it must go under it first.
+        VolumeLayer.flush(main)
         layer = if (VolumeDepth.behind) back else front
         if (behindGlass) VolumeDepth.requestSplit()
         val l = layer
@@ -121,14 +118,14 @@ class HalfResVolume(
             l.halfRect[3] = l.colour.height
         }
         scissorHalf()
-        l.depthTimer.begin()
+        l.depthZone.begin()
         l.depth.draw(main, down, pushDownsample)
-        l.depthTimer.end()
+        l.depthZone.end()
         l.colour.bind(main)
         l.colour.clear()
         VolumeComposite.bindPremultipliedLayer()
         march.safeGetUniform("JitterFrame").set((VolumeDepth.frame % JITTER_PERIOD).toFloat())
-        l.marchTimer.begin()
+        l.marchZone.begin()
         return true
     }
 
@@ -138,12 +135,12 @@ class HalfResVolume(
      */
     fun composite(main: RenderTarget, view: VolumeView, bounds: ScreenBounds?) {
         val l = layer
-        l.marchTimer.end()
+        l.marchZone.end()
         scissorHalf()
         l.resolved = l.history?.let {
-            l.historyTimer.begin()
+            l.historyZone.begin()
             val ok = it.resolve(main, view, l.colour, l.halfRect)
-            l.historyTimer.end()
+            l.historyZone.end()
             ok
         } ?: false
         RenderSystem.disableScissor()
@@ -159,10 +156,10 @@ class HalfResVolume(
         underGlass = l === back && VolumeDepth.claimBehind()
         val effect = (if (underGlass) upsampleBehind else upsample).get() ?: return
         scissorFull()
-        l.upsampleTimer.begin()
+        l.upsampleZone.begin()
         val blend = if (underGlass) VolumeComposite.Blend.REPLACE else VolumeComposite.Blend.PREMULTIPLIED
         VolumeComposite.drawOverMain(main, effect, pushUpsample, blend)
-        l.upsampleTimer.end()
+        l.upsampleZone.end()
         underGlass = false
         RenderSystem.disableScissor()
     }
@@ -180,6 +177,7 @@ class HalfResVolume(
     }
 
     private fun pushDownsample(e: EffectInstance) {
+        e.pushHalfDepthMode()
         e.safeGetUniform("NearOn").set(if (layer === back) 1f else 0f)
     }
 

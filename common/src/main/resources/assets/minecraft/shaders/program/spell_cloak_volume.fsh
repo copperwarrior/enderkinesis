@@ -1,5 +1,8 @@
 #version 150
 
+#moj_import <volume_march.glsl>
+#moj_import <volume_noise.glsl>
+
 // Local space: origin at the wearer feet, world axes. Style follows SelfCastVisuals.CloakStyle order.
 // Density is 1 as made and goes up with the cast tier.
 
@@ -32,14 +35,7 @@ const float RING_H = 0.27;
 // Hash without sin, so it comes out the same on every GPU.
 float h(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 
-float n3(vec3 p) {
-    vec3 i = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(mix(h(i), h(i + vec3(1, 0, 0)), f.x), mix(h(i + vec3(0, 1, 0)), h(i + vec3(1, 1, 0)), f.x), f.y),
-               mix(mix(h(i + vec3(0, 0, 1)), h(i + vec3(1, 0, 1)), f.x), mix(h(i + vec3(0, 1, 1)), h(i + vec3(1, 1, 1)), f.x), f.y), f.z);
-}
-
-float fbm(vec3 p) { return 0.6 * n3(p) + 0.3 * n3(p * 2.03 + 7.1) + 0.1 * n3(p * 4.1 + 3.3); }
+float fbm(vec3 p) { return 0.6 * vmNoise(p) + 0.3 * vmNoise(p * 2.03 + 7.1) + 0.1 * vmNoise(p * 4.1 + 3.3); }
 
 vec3 fire(float t) {
     vec3 c = mix(vec3(0.6, 0.1, 0.0), vec3(1.0, 0.38, 0.02), smoothstep(0.0, 0.35, t));
@@ -78,10 +74,15 @@ float cloak(int style, vec3 p, float height, float body, float ticks, out vec3 c
     vec3 e = (p - vec3(0.0, tall * RING_Y, 0.0)) / vec3(body + wrap, tall * RING_H, body + wrap);
     float rho = length(e);
     float r = length(p.xz);
-    float around = atan(p.z, p.x) - ticks * spinOf(style);
-    vec2 circle = vec2(cos(around), sin(around));
     float y = p.y / tall;
     float cling = (1.0 - smoothstep(body, body + 0.25, r)) * smoothstep(0.0, 0.09, y) * (1.0 - smoothstep(0.585, 0.79, y));
+    // Outside the ring with no cling, every style below returns exactly 0.
+    if (rho >= 1.0 && cling <= 0.0) {
+        col = vec3(0.0);
+        return 0.0;
+    }
+    float around = atan(p.z, p.x) - ticks * spinOf(style);
+    vec2 circle = vec2(cos(around), sin(around));
     float clear = smoothstep(body * 0.8, body + 0.3, r);
 
     if (style == 2) {
@@ -183,11 +184,7 @@ void main() {
     vec2 span = cylinderSpan(CamLocal, d, radius, height);
     float enter = max(span.x, 0.0);
     float leave = span.y;
-    float depth = texture(DepthSampler, texCoord).r;
-    if (depth < 1.0) {
-        vec4 scene = InvViewProj * vec4(vec3(texCoord, depth) * 2.0 - 1.0, 1.0);
-        leave = min(leave, length(scene.xyz / scene.w));
-    }
+    leave = vmClipToScene(leave, texture(DepthSampler, texCoord).r, texCoord, InvViewProj);
     if (leave <= enter) discard;
     vec3 start = CamLocal + d * enter;
     float len = min(leave - enter, bodyAt(start, d, body, height / TOP));
@@ -201,6 +198,10 @@ void main() {
         vec3 q = start + d * t;
         // Clear the body middle: the noise around the wearer bunches into spokes there.
         float core = smoothstep(body * 0.4, body * 0.9, length(q.xz));
+        if (core <= 0.0) {
+            t += stepLen;
+            continue;
+        }
         float k = cloak(style, q, height, body, ticks, col) * core * stepLen * glow;
         light += col * k;
         amount += k;

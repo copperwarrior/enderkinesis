@@ -10,6 +10,7 @@ import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4f
 import org.shipwrights.enderkinesis.client.volume.VolumeComposite
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
+import org.shipwrights.enderkinesis.client.volume.VolumeLayer
 import org.shipwrights.enderkinesis.client.volume.VolumeProxy
 import org.shipwrights.enderkinesis.client.volume.VolumeView
 
@@ -61,6 +62,8 @@ object BlackSunVolume {
         val cam = camera.position
         view.update(projection, poseStack.last().pose(), cam.x, cam.y, cam.z)
         u.pushFrame(main.width, main.height, SpellClock.time(level, mc.frameTime))
+        // The shared layer passes drawn before must be on main, so the copy shows them and the sun goes over them.
+        VolumeLayer.flush(main)
         // Copy the scene again for each sun, so each sun bends the light of the suns drawn before it.
         for (i in 0 until n) {
             if (!SceneCopy.copy()) return

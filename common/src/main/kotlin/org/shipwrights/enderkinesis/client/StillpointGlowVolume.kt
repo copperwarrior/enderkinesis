@@ -9,6 +9,7 @@ import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4f
 import org.shipwrights.enderkinesis.client.volume.VolumeComposite
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
+import org.shipwrights.enderkinesis.client.volume.VolumeLayer
 import org.shipwrights.enderkinesis.client.volume.VolumeProxy
 import org.shipwrights.enderkinesis.client.volume.VolumeView
 
@@ -18,7 +19,7 @@ object StillpointGlowVolume {
     private const val MIN_ALPHA = 0.004f
 
     private val view = VolumeView()
-    private val effect = VolumeEffect("stillpoint_glow_volume")
+    private val effect = VolumeEffect("stillpoint_glow_volume", "DepthSampler" to VolumeLayer.depthTexture)
     private var uniforms: Uniforms? = null
     private val localToView = Matrix4f()
 
@@ -61,7 +62,7 @@ object StillpointGlowVolume {
         val cam = camera.position
         view.update(projection, poseStack.last().pose(), cam.x, cam.y, cam.z)
         u.pushFrame(main.width, main.height)
-        VolumeProxy.begin(main, VolumeComposite.Blend.ADDITIVE)
+        if (!VolumeProxy.beginLayer(main, view, eff, VolumeComposite.Blend.ADDITIVE)) return
         for (i in 0 until n) {
             u.pushGlow(i)
             VolumeProxy.draw(eff)

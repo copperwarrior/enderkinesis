@@ -7,8 +7,8 @@ import net.minecraft.client.Camera
 import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.EffectInstance
 import org.joml.Matrix4f
-import org.shipwrights.enderkinesis.client.volume.VolumeComposite
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
+import org.shipwrights.enderkinesis.client.volume.VolumeLayer
 import org.shipwrights.enderkinesis.client.volume.VolumeProxy
 import org.shipwrights.enderkinesis.client.volume.VolumeView
 
@@ -22,7 +22,7 @@ object FountainOfBlessingVolume {
     private const val BELOW_SURFACE = 0.3f
 
     private val view = VolumeView()
-    private val effect = VolumeEffect("wohlon_fountain_volume")
+    private val effect = VolumeEffect("wohlon_fountain_volume", "DepthSampler" to VolumeLayer.depthTexture)
     private var uniforms: Uniforms? = null
     private val localToView = Matrix4f()
 
@@ -60,7 +60,7 @@ object FountainOfBlessingVolume {
         u.screenSize.set(main.width.toFloat(), main.height.toFloat())
         u.time.set(((System.nanoTime() * 1e-9) % 3600.0).toFloat())
         u.mist.set(MIST[0], MIST[1], MIST[2])
-        VolumeProxy.begin(main, VolumeComposite.Blend.PREMULTIPLIED)
+        if (!VolumeProxy.beginLayer(main, view, eff)) return
         for (n in 0 until count) {
             val i = n * STRIDE
             val ox = queue[i] - view.camX

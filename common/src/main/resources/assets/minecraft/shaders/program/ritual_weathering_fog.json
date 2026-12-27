@@ -3,8 +3,8 @@
     "func": "add",
     "srcrgb": "1",
     "dstrgb": "1-srcalpha",
-    "srcalpha": "zero",
-    "dstalpha": "one"
+    "srcalpha": "1",
+    "dstalpha": "1-srcalpha"
   },
   "vertex": "volume_proxy",
   "fragment": "ritual_weathering_fog",
@@ -13,6 +13,8 @@
     { "name": "DepthSampler" }
   ],
   "uniforms": [
+    { "name": "NoiseTex", "type": "int", "count": 1, "values": [ 15 ] },
+    { "name": "FbmWisps", "type": "int", "count": 1, "values": [ 14 ] },
     { "name": "ViewProj",     "type": "matrix4x4", "count": 16, "values": [ 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0 ] },
     { "name": "LocalToView",  "type": "matrix4x4", "count": 16, "values": [ 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0 ] },
     { "name": "BoxMin",       "type": "float",     "count": 3,  "values": [ 0.0, 0.0, 0.0 ] },

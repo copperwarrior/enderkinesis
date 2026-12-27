@@ -1,5 +1,8 @@
 #version 150
 
+#moj_import <volume_march.glsl>
+#moj_import <volume_noise.glsl>
+
 // Marched in the VolumeProxy box. The world behind comes from the screen copy, bent toward the core.
 
 uniform sampler2D DepthSampler;
@@ -39,23 +42,13 @@ vec3 up;
 // Hash without sin, so it comes out the same on every GPU.
 float hash(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 
-float n3(vec3 p) {
-    vec3 i = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x), mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
-               mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x), mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
-}
-
+// Octaves 1-2 from the baked texture, 3-4 live, on the chain p -> 2 p + VM_SUN_STEP.
 float fbm(vec3 p) {
-    float a = 0.5, s = 0.0;
-    for (int i = 0; i < 4; i++) { s += a * n3(p); p = p * 2.03 + vec3(1.7, 9.2, 3.1); a *= 0.5; }
-    return s / 0.9375;
+    return (vmFbmSunLow(p) + 0.125 * vmNoise(p * 4.0 + 3.0 * VM_SUN_STEP) + 0.0625 * vmNoise(p * 8.0 + 7.0 * VM_SUN_STEP)) / 0.9375;
 }
 
 float fbm3(vec3 p) {
-    float a = 0.5, s = 0.0;
-    for (int i = 0; i < 3; i++) { s += a * n3(p); p = p * 2.03 + vec3(1.7, 9.2, 3.1); a *= 0.5; }
-    return s / 0.875;
+    return (vmFbmSunLow(p) + 0.125 * vmNoise(p * 4.0 + 3.0 * VM_SUN_STEP)) / 0.875;
 }
 
 vec3 fire(float t) {
@@ -92,18 +85,46 @@ vec2 screenOfDir(vec3 d) {
     return clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5;
 }
 
+// Loop and ring frames depend only on T and k, so main fills them one time for the pixel, not at each step.
+vec3 loopDir[5];
+vec3 loopNrm[5];
+float loopRadius[5];
+float loopFade[5];
+vec3 ringNrm[3];
+float ringRadius[3];
+vec3 ringE1[3];
+vec3 ringE2[3];
+float ringTurn[3];
+
+void frames() {
+    for (int k = 0; k < 5; k++) {
+        float fk = float(k);
+        float life = fract(T * 0.07 + fk * 0.21);
+        loopDir[k] = normalize(vec3(hash(vec3(fk, 1.0, 1.0)) - 0.5, hash(vec3(fk, 2.0, 1.0)) - 0.5, hash(vec3(fk, 3.0, 1.0)) - 0.5));
+        loopNrm[k] = normalize(cross(loopDir[k], vec3(hash(vec3(fk, 4.0, 1.0)) - 0.5, 1.0, hash(vec3(fk, 5.0, 1.0)) - 0.5)));
+        loopRadius[k] = (0.3 + 0.7 * life) * 0.6;
+        loopFade[k] = sin(life * 3.1416);
+    }
+    for (int k = 0; k < 3; k++) {
+        float fk = float(k);
+        float a = T * (0.35 + 0.2 * fk) * (k == 1 ? -1.0 : 1.0);
+        ringNrm[k] = normalize(vec3(sin(a + fk * 2.0), cos(fk * 1.7) * 1.5, cos(a + fk * 2.0)));
+        ringRadius[k] = 1.5 + 0.4 * fk;
+        ringE1[k] = normalize(cross(ringNrm[k], vec3(0.3, 0.1, 1.0)));
+        ringE2[k] = cross(ringNrm[k], ringE1[k]);
+        ringTurn[k] = T * (1.0 + fk * 0.4);
+    }
+}
+
 vec3 loopsEm(vec3 q, float nWidth, float nFlicker) {
     float e = 0.0;
     float wd = 0.05 + 0.03 * nWidth;
     for (int k = 0; k < 5; k++) {
-        float fk = float(k);
-        float life = fract(T * 0.07 + fk * 0.21);
-        vec3 dir = normalize(vec3(hash(vec3(fk, 1.0, 1.0)) - 0.5, hash(vec3(fk, 2.0, 1.0)) - 0.5, hash(vec3(fk, 3.0, 1.0)) - 0.5));
-        vec3 nrm = normalize(cross(dir, vec3(hash(vec3(fk, 4.0, 1.0)) - 0.5, 1.0, hash(vec3(fk, 5.0, 1.0)) - 0.5)));
-        vec3 o = q - dir * 0.95;
+        vec3 nrm = loopNrm[k];
+        vec3 o = q - loopDir[k] * 0.95;
         float dn = dot(o, nrm);
-        float d = length(vec2(length(o - nrm * dn) - (0.3 + 0.7 * life) * 0.6, dn));
-        e += exp(-d * d / (wd * wd)) * sin(life * 3.1416);
+        float d = length(vec2(length(o - nrm * dn) - loopRadius[k], dn));
+        e += exp(-d * d / (wd * wd)) * loopFade[k];
     }
     e *= (0.6 + 0.8 * nFlicker) * step(1.0, length(q));
     return fire(0.9 + 0.4 * e) * e * 1.2;
@@ -113,19 +134,16 @@ vec3 ringsEm(vec3 q) {
     vec3 L = vec3(0.0);
     for (int k = 0; k < 3; k++) {
         float fk = float(k);
-        float a = T * (0.35 + 0.2 * fk) * (k == 1 ? -1.0 : 1.0);
-        vec3 nrm = normalize(vec3(sin(a + fk * 2.0), cos(fk * 1.7) * 1.5, cos(a + fk * 2.0)));
+        vec3 nrm = ringNrm[k];
         float dn = dot(q, nrm);
         vec3 o = q - nrm * dn;
-        float d = length(vec2(length(o) - (1.5 + 0.4 * fk), dn));
+        float d = length(vec2(length(o) - ringRadius[k], dn));
         // Past this, the ring light is less than e^-6 of its peak.
         if (d > 0.35) continue;
-        vec3 e1 = normalize(cross(nrm, vec3(0.3, 0.1, 1.0)));
-        vec3 e2 = cross(nrm, e1);
         // Sample on a circle: an angle from atan wraps, and the ring breaks at the wrap.
-        float s = atan(dot(o, e2), dot(o, e1)) + T * (1.0 + fk * 0.4);
+        float s = atan(dot(o, ringE2[k]), dot(o, ringE1[k])) + ringTurn[k];
         vec2 c = vec2(cos(s), sin(s));
-        float fl = 0.6 * n3(vec3(c * 3.0, d * 4.0 + T * 0.8 + fk * 3.0)) + 0.4 * n3(vec3(c * 7.0, d * 9.0 + T * 1.3));
+        float fl = 0.6 * vmNoise(vec3(c * 3.0, d * 4.0 + T * 0.8 + fk * 3.0)) + 0.4 * vmNoise(vec3(c * 7.0, d * 9.0 + T * 1.3));
         float wd = 0.06 + 0.08 * fl;
         L += fire(0.85 + 0.4 * fl) * exp(-d * d / (wd * wd)) * fl * 2.2;
     }
@@ -142,7 +160,10 @@ vec3 gasAt(vec3 q, out float ab) {
     float dsh = smoothstep(3.6, 1.2, r);
     float dg = (smoothstep(3.6, 2.6, r) * 0.35 + 0.65 * dsh) * (0.35 + 0.65 * gran) * (0.55 + 0.45 * (0.5 + 0.5 * sin(r * 7.0 + T * 1.4)));
     float ang = atan(q.z, q.x) + 1.5 / r + T * 0.2;
-    dg += 0.6 * pow(max(0.0, sin(ang * 3.0 + q.y * 1.5)), 12.0) * smoothstep(3.0, 1.1, r);
+    float band2 = max(0.0, sin(ang * 3.0 + q.y * 1.5));
+    band2 *= band2;
+    float band4 = band2 * band2;
+    dg += 0.6 * (band4 * band4 * band4) * smoothstep(3.0, 1.1, r);
     dg = mix(dg, dsh * (0.35 + 0.65 * gran), 0.5) * 0.2;
     float tg = mix(0.45, 1.25, smoothstep(3.4, 1.0, r));
 
@@ -161,7 +182,7 @@ vec3 gasAt(vec3 q, out float ab) {
     em += (dg + df) * (SUN * 1.4 * diskLight + rings * 0.5) * (0.3 + 0.7 * fall);
     em += rings * 1.5;
     // Loops reach no further than 1.9 from the middle.
-    if (r < 2.0) em += loopsEm(q, n3(q * 6.0 + vec3(T * 0.3)), n3(q * 9.0 + vec3(T * 0.4))) * 0.8;
+    if (r < 2.0) em += loopsEm(q, vmNoise(q * 6.0 + vec3(T * 0.3)), vmNoise(q * 9.0 + vec3(T * 0.4))) * 0.8;
     ab = dg * 0.9 + df * 1.2 + 2.5 * exp(-(r - 1.0) * 7.0);
     return em;
 }
@@ -204,6 +225,7 @@ void main() {
     vec2 sh = sph(ro, rd, R * ENVELOPE);
     vec4 dk = diskAt(ro, rd, R, min(coreT, scene));
     if (!black && sh.y <= 0.0 && dk.w < 0.0) discard;
+    frames();
 
     vec3 L = vec3(0.0);
     float tr = 1.0;
@@ -221,6 +243,8 @@ void main() {
             vec3 em = gasAt((ro + rd * t) / R, ab);
             L += tr * em * dt / R;
             tr *= exp(-ab * dt / R);
+            // Not before the disk: it can be brighter than 1, so its share of a small tr still shows.
+            if (tr < VM_OPAQUE && diskDone) break;
             t += dt;
         }
     }
@@ -243,11 +267,13 @@ void main() {
             float fade = 1.0 - smoothstep(1.8 * R, 3.5 * R, b);
             L += fire(0.9) * exp(-pow((x - 1.35) / 0.3, 2.0)) * 0.35 * tr;
             vec3 glow = SUN * 1.6 * exp(-e * 4.0) + GRAV * 0.5 * exp(-e * 1.4) * 0.4;
-            glow += SUN * pow(n3(vec3(cos(sa) * 18.0, sin(sa) * 18.0, T * 0.15)), 4.0) * exp(-e * 0.9) * 0.7;
+            float spot = vmNoise(vec3(cos(sa) * 18.0, sin(sa) * 18.0, T * 0.15));
+            spot *= spot;
+            glow += SUN * (spot * spot) * exp(-e * 0.9) * 0.7;
             L += (glow * 0.5 * fade + hair * 0.6) * tr;
             dim = 1.0 - 0.35 * exp(-e * 1.2) * fade;
             float s = exp(-e * 1.5) * 0.015;
-            vec3 sd = normalize(rd + s * vec3(n3(rd * 30.0 + vec3(0.0, T * 0.6, 0.0)) - 0.5, n3(rd * 30.0 + vec3(5.0, T * 0.6, 0.0)) - 0.5, 0.0));
+            vec3 sd = normalize(rd + s * vec3(vmNoise(rd * 30.0 + vec3(0.0, T * 0.6, 0.0)) - 0.5, vmNoise(rd * 30.0 + vec3(5.0, T * 0.6, 0.0)) - 0.5, 0.0));
             bent = normalize(sd - cl / b * BEND * R / max(b, R) * fade);
         }
         // Only the bend offset moves the sample, so with no bend it reads this pixel exactly.

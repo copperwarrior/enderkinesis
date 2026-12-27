@@ -20,6 +20,7 @@
     }
   ],
   "uniforms": [
+    { "name": "FbmGusts", "type": "int", "count": 1, "values": [ 14 ] },
     {
       "name": "ViewProj",
       "type": "matrix4x4",

@@ -1,5 +1,8 @@
 #version 150
 
+#moj_import <volume_march.glsl>
+#moj_import <volume_noise.glsl>
+
 uniform sampler2D DepthSampler;
 // The scene copied just before this pass, so the column can refract it.
 uniform sampler2D SceneSampler;
@@ -53,21 +56,17 @@ const float MIST_FLOW = 80.0;
 const float DENSITY_FILL = 0.85;
 const float EMISSION = 2.0;
 const float ABSORPTION = 2.6;
+// Farthest the jet centre line snakes off the X axis (both wave terms at full size).
+const float SNAKE_REACH = WAVE_SNAKE * 1.4143;
+// Off the X axis by more than this, columnField is above the 0.01 near-miss test, so a trace there finds nothing.
+const float SURFACE_REACH = PENCIL_RADIUS * (1.0 + WAVE_SWELL) + SNAKE_REACH + 0.011;
+// Off the X axis by more than this, jetDensity is 0.
+const float MIST_REACH = PENCIL_RADIUS * (1.0 + WAVE_SWELL) * MIST_FILL + SNAKE_REACH + 0.001;
 
 float hash(vec3 p) {
     p = fract(p * 0.3183099 + 0.1);
     p *= 17.0;
     return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-}
-
-float valueNoise(vec3 x) {
-    vec3 i = floor(x);
-    vec3 f = fract(x);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(
-        mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x), mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
-        mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x), mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y),
-        f.z);
 }
 
 // The waves grow in from the palm, so the jet leaves the hand straight.
@@ -85,8 +84,13 @@ float columnRadius(vec3 p) {
     return PENCIL_RADIUS * (1.0 + WAVE_SWELL * sin(p.x * 4.2 - Age * 1.1)) * (0.6 + 0.4 * smoothstep(0.0, 0.4, p.x));
 }
 
+// centre and radius are centreOffset(p.x) and columnRadius(p): they depend on p.x only, so a caller can share them.
+float columnFieldAt(vec3 p, vec2 centre, float radius) {
+    return max(length(p.yz - centre) - radius, max(-p.x, p.x - Range));
+}
+
 float columnField(vec3 p) {
-    return max(length(crossOf(p)) - columnRadius(p), max(-p.x, p.x - Range));
+    return columnFieldAt(p, centreOffset(p.x), columnRadius(p));
 }
 
 float field(vec3 p) {
@@ -95,18 +99,22 @@ float field(vec3 p) {
 
 vec3 fieldNormal(vec3 p) {
     const vec2 e = vec2(0.01, 0.0);
+    // The Y and Z taps keep p.x, so they share one centre and radius.
+    vec2 centre = centreOffset(p.x);
+    float radius = columnRadius(p);
     return normalize(vec3(
         field(p + e.xyy) - field(p - e.xyy),
-        field(p + e.yxy) - field(p - e.yxy),
-        field(p + e.yyx) - field(p - e.yyx)));
+        columnFieldAt(p + e.yxy, centre, radius) - columnFieldAt(p - e.yxy, centre, radius),
+        columnFieldAt(p + e.yyx, centre, radius) - columnFieldAt(p - e.yyx, centre, radius)));
 }
 
 float jetDensity(vec3 p, out float core) {
     core = 0.0;
+    if (p.x <= 0.0 || p.x >= Range) return 0.0;
     float radius = columnRadius(p) * MIST_FILL;
     vec2 off = crossOf(p);
     float r = length(off) / radius;
-    if (p.x <= 0.0 || p.x >= Range || r >= 1.0) return 0.0;
+    if (r >= 1.0) return 0.0;
     core = 1.0 - r;
     // A gentle falloff, so the band outside the column surface still glows.
     float envelope = (1.0 - smoothstep(0.0, 1.0, r)) * smoothstep(0.0, 0.3, p.x);
@@ -115,7 +123,7 @@ float jetDensity(vec3 p, out float core) {
     float s = sin(a);
     vec2 q = mat2(c, -s, s, c) * (off / radius);
     vec3 n = vec3((p.x - Time * MIST_FLOW) * 0.6, q * 4.0);
-    float f = valueNoise(n) * 0.65 + valueNoise(n * 2.3 + 7.1) * 0.35;
+    float f = vmFbmGusts(n);
     // A thinner column gives a shorter path, so the density scales up to keep the same total glow.
     return envelope * smoothstep(0.25, 0.9, f) * (0.5 / (BaseRadius * DENSITY_FILL));
 }
@@ -132,16 +140,9 @@ void main() {
     vec3 dir = toFar / tFar;
 
     vec3 inv = 1.0 / dir;
-    vec3 ta = (BoxMin - CamLocal) * inv;
-    vec3 tb = (BoxMax - CamLocal) * inv;
-    vec3 tMin = min(ta, tb);
-    float t0 = max(max(max(tMin.x, tMin.y), tMin.z), 0.0);
+    float t0 = vmBoxEnter(CamLocal, inv, BoxMin, BoxMax);
     float t1 = tFar;
-    float depth = texture(DepthSampler, texCoord).r;
-    if (depth < 1.0) {
-        vec4 scene = InvViewProj * vec4(vec3(texCoord, depth) * 2.0 - 1.0, 1.0);
-        t1 = min(t1, length(scene.xyz / scene.w));
-    }
+    t1 = vmClipToScene(t1, texture(DepthSampler, texCoord).r, texCoord, InvViewProj);
     if (t1 <= t0) discard;
 
     // Conservative steps: the waves make the field steeper than a true distance.
@@ -149,7 +150,9 @@ void main() {
     float best = 1.0e9;
     float bestT = t0;
     bool hit = false;
-    for (int i = 0; i < TRACE_STEPS; i++) {
+    vec2 surfaceSpan = vmDiskSpan(CamLocal.yz, dir.yz, SURFACE_REACH * SURFACE_REACH);
+    int traceSteps = surfaceSpan.x > surfaceSpan.y || surfaceSpan.y < t0 || surfaceSpan.x > t1 ? 0 : TRACE_STEPS;
+    for (int i = 0; i < traceSteps; i++) {
         float d = field(CamLocal + dir * t);
         if (d < best) { best = d; bestT = t; }
         if (d < 0.002) { hit = true; break; }
@@ -162,10 +165,14 @@ void main() {
     // The volume between the eye and the surface, or the scene when the ray misses the column.
     float frontEnd = hit ? t : t1;
     float frontLen = (frontEnd - t0) / float(FRONT_STEPS);
-    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float jitter = vmIgn(gl_FragCoord.xy);
     vec3 frontEmitted = vec3(0.0);
     float frontThrough = 1.0;
-    for (int i = 0; i < FRONT_STEPS; i++) {
+    // A hit at t0 leaves no front: every sample is at t0, and a range on 0-length steps is not defined.
+    ivec2 frontSteps = frontLen > 0.0
+        ? vmSpanSteps(vmDiskSpan(CamLocal.yz, dir.yz, MIST_REACH * MIST_REACH * 1.002), t0, frontLen, jitter, FRONT_STEPS)
+        : ivec2(0, FRONT_STEPS);
+    for (int i = frontSteps.x; i < frontSteps.y; i++) {
         vec3 v = CamLocal + dir * (t0 + (float(i) + jitter) * frontLen);
         float core;
         float d = jetDensity(v, core) * Strength;
@@ -202,6 +209,7 @@ void main() {
         vec3 c = mix(Colour, vec3(1.0), 0.45 + core * 0.4);
         emitted += through * c * d * EMISSION * stepLen;
         through *= exp(-d * ABSORPTION * stepLen);
+        if (through < VM_OPAQUE) break;
     }
 
     vec3 streak = floor(vec3((p.x - Time * STREAK_FLOW) / STREAK_LENGTH, p.y * TEXELS, p.z * TEXELS));

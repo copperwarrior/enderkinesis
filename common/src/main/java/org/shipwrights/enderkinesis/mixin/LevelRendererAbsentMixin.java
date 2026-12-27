@@ -9,6 +9,8 @@ import org.joml.Matrix4f;
 import org.shipwrights.enderkinesis.client.YgannAbyssWatchingEyes;
 import org.shipwrights.enderkinesis.client.YgannAbyssWrithingSea;
 import org.shipwrights.enderkinesis.client.YgannSky;
+import org.shipwrights.enderkinesis.client.YgannSkyDome;
+import org.shipwrights.enderkinesis.client.profile.GpuZones;
 import org.shipwrights.enderkinesis.dimension.YgannAbyss;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -32,9 +34,18 @@ public abstract class LevelRendererAbsentMixin {
                                         boolean isFoggy, Runnable setupFog, CallbackInfo ci) {
         ClientLevel lvl = this.level;
         if (lvl == null || !YgannSky.absentView() || lvl.dimension().equals(YgannAbyss.INSTANCE.getLEVEL_KEY())) return;
-        renderEndSky(poseStack);
+        GpuZones.ygannSkyDome.begin();
+        boolean dome = YgannSkyDome.renderDome(poseStack);
+        GpuZones.ygannSkyDome.end();
+        if (!dome) renderEndSky(poseStack);
+        GpuZones.writhingSea.begin();
         YgannAbyssWrithingSea.INSTANCE.renderSky(poseStack, partialTick);
-        if (YgannAbyssWatchingEyes.INSTANCE.isShowing(lvl)) YgannAbyssWatchingEyes.INSTANCE.renderSky(poseStack, partialTick);
+        GpuZones.writhingSea.end();
+        if (YgannAbyssWatchingEyes.INSTANCE.isShowing(lvl)) {
+            GpuZones.watchingEyes.begin();
+            YgannAbyssWatchingEyes.INSTANCE.renderSky(poseStack);
+            GpuZones.watchingEyes.end();
+        }
         ci.cancel();
     }
 

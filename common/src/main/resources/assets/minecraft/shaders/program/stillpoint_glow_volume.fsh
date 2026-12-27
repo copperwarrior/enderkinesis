@@ -1,5 +1,7 @@
 #version 150
 
+#moj_import <volume_march.glsl>
+
 uniform sampler2D DepthSampler;
 uniform mat4 ViewProj;
 uniform vec2 DepthParams;
@@ -40,7 +42,7 @@ void main() {
     // Emission (Strength / (PI Radius)) acosh(Radius / r) is the Abel inverse of a cone: each full chord sums to Strength (1 - offset / Radius).
     // So only the scene and an eye inside the glow change the result.
     float stepLen = (t1 - t0) / float(STEPS);
-    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float jitter = vmIgn(gl_FragCoord.xy);
     float sum = 0.0;
     for (int i = 0; i < STEPS; i++) {
         float t = t0 + (float(i) + jitter) * stepLen;

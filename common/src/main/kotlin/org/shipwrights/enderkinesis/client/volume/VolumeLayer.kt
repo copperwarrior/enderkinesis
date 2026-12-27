@@ -5,8 +5,10 @@ import com.mojang.blaze3d.systems.RenderSystem
 import java.util.function.IntSupplier
 import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.EffectInstance
+import org.joml.Matrix4fc
 import org.lwjgl.opengl.GL11
 import org.lwjgl.opengl.GL30
+import org.shipwrights.enderkinesis.client.profile.GpuZone
 
 /**
  * The shared half-res layer of the volume passes: [begin], draw the march at [width] x [height] with `DepthSampler`
@@ -38,11 +40,12 @@ object VolumeLayer {
         "GlassColourSampler" to IntSupplier { colour.textureId },
     )
 
-    private val perf = VolumePerf.group("volume layer") { "${colour.width}x${colour.height}" }
-    private val depthTimer = perf.timer("depth")
-    private val upsampleTimer = perf.timer("upsample")
+    private val depthZone = GpuZone("volume layer depth")
+    private val upsampleZone = GpuZone("volume layer upsample")
 
     private var open = false
+    // What the run drew: the upsample of the cleared rest would change no pixel.
+    private val drawn = ScreenBounds()
     private var depthFrame = -1L
     private var depthSource = -1
     private var depthA = 0f
@@ -53,9 +56,10 @@ object VolumeLayer {
     /**
      * Binds the layer at half size with the premultiplied blend. The first call of a run makes the half depth and
      * clears the layer. The pass JSON blend must be premultiplied on alpha too (srcalpha 1, dstalpha 1-srcalpha), or
-     * additive (srcalpha zero, dstalpha one). False, with nothing bound, when a shared program did not load.
+     * additive (srcalpha zero, dstalpha one). Unless [bounded], the pass may draw anywhere; a bounded pass gives each
+     * draw to [addDrawn]. False, with nothing bound, when a shared program did not load.
      */
-    fun begin(main: RenderTarget, view: VolumeView): Boolean {
+    fun begin(main: RenderTarget, view: VolumeView, bounded: Boolean = false): Boolean {
         val down = downsample.get() ?: return false
         if (upsample.get() == null) return false
         depthA = view.depthA
@@ -67,13 +71,23 @@ object VolumeLayer {
             refreshDepth(main, down)
             colour.bind(main)
             colour.clear()
+            drawn.reset()
         } else {
             colour.bind(main)
         }
+        if (!bounded) drawn.cover()
         VolumeComposite.bindPremultipliedLayer()
         RenderSystem.disableCull()
         return true
     }
+
+    /** A box ([boxMin] to [boxMax] through [localToClip]) that a bounded pass of this run draws in. */
+    @Suppress("LongParameterList") // A matrix and a box.
+    fun addDrawn(localToClip: Matrix4fc, minX: Float, minY: Float, minZ: Float, maxX: Float, maxY: Float, maxZ: Float) =
+        drawn.addProjectedBox(localToClip, minX, minY, minZ, maxX, maxY, maxZ)
+
+    /** A bounded pass of this run drew where its box is not known. */
+    fun addAll() = drawn.cover()
 
     fun pushScreenSize(effect: EffectInstance) = effect.safeGetUniform("ScreenSize").set(width.toFloat(), height.toFloat())
 
@@ -84,9 +98,13 @@ object VolumeLayer {
         val effect = upsample.get()
         if (effect != null) {
             RenderSystem.disableScissor()
-            upsampleTimer.begin()
-            VolumeComposite.drawOverMain(main, effect, pushUpsample, VolumeComposite.Blend.PREMULTIPLIED)
-            upsampleTimer.end()
+            upsampleZone.begin()
+            if (!drawn.isEmpty) {
+                drawn.applyScissor(main.width, main.height, UPSAMPLE_PAD)
+                VolumeComposite.drawOverMain(main, effect, pushUpsample, VolumeComposite.Blend.PREMULTIPLIED)
+                RenderSystem.disableScissor()
+            }
+            upsampleZone.end()
         }
         VolumeComposite.restore(main)
     }
@@ -97,12 +115,13 @@ object VolumeLayer {
         if (depthFrame == VolumeDepth.frame && depthSource == source && source != main.depthTextureId) return
         depthFrame = VolumeDepth.frame
         depthSource = source
-        depthTimer.begin()
+        depthZone.begin()
         depth.draw(main, down, pushDownsample)
-        depthTimer.end()
+        depthZone.end()
     }
 
     private fun pushDownsample(e: EffectInstance) {
+        e.pushHalfDepthMode()
         e.safeGetUniform("NearOn").set(0f)
     }
 
@@ -115,6 +134,9 @@ object VolumeLayer {
     }
 
     private const val JITTER_PERIOD = 64L
+
+    // Full pixels: a half texel spreads 1 pixel past its centre, and the upsample reads the 2x2 texels round a pixel.
+    private const val UPSAMPLE_PAD = 4
 
     // Relative linear-depth spread of the upsample depth weight on a surface that faces the camera.
     private const val DEPTH_TOLERANCE = 0.01f

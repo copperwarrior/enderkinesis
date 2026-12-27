@@ -1,6 +1,9 @@
 #version 150
 #extension GL_ARB_explicit_attrib_location : enable
 
+#moj_import <volume_march.glsl>
+#moj_import <volume_bricks.glsl>
+
 // The march is camera-relative in the field axes, but the noise is in field space, so the gas does not slide as the camera
 // or a ship moves.
 
@@ -46,8 +49,8 @@ uniform usampler3D JetPages;
 uniform usampler3D JetAtlas;
 uniform usampler2D JetRuns;
 uniform usampler2D JetSamples;
-// A bit field for each 4x4x4 brick from FieldOrigin. 1: now or was gas within 2 blocks, the reach of field().
-// 2: a solid cell within one brick, which covers the 4-cell reach of the solid tests of a march step.
+// A bit field for each 4x4x4 brick from FieldOrigin. 2: a solid cell within one brick, which covers the 4-cell
+// reach of the solid tests of a march step. VmBricks marks now or was gas within 2 blocks, the reach of field().
 uniform sampler3D FieldBricks;
 uniform sampler3D NoiseTex;
 
@@ -68,7 +71,7 @@ const float FIELD_MAX = 2.0;
 
 float ign(vec2 p) {
     p += 5.588238 * JitterFrame;
-    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+    return vmIgn(p);
 }
 
 // Value noise on a 1-unit lattice from ValueNoise3D (one texel a lattice point, repeat wrap). The smoothstepped fraction
@@ -278,24 +281,28 @@ float jetOpen(vec3 p, vec3 off) {
     return 1.0 - smoothstep(0.0, JET_WALL_FADE, 0.5 * (lo + hi) * length(off));
 }
 
-// True when the 4x4x4 brick of q has no gas within reach and its 8-block jet page is empty: no sample in it adds density.
 int brickBits(vec3 q) {
     ivec3 b = clamp(ivec3(floor(q * 0.25)), ivec3(0), ivec3(ceil(FieldSize * 0.25)) - 1);
     return int(texelFetch(FieldBricks, b, 0).r * 255.0 + 0.5);
 }
 
-bool brickEmpty(int bits, vec3 q, bool jets) {
-    if ((bits & 1) != 0) return false;
+// Ray length from q to the far side of the bricks with no gas within reach, inside an empty 8-block jet page:
+// no sample there adds density. 0 or less when q may add density.
+float emptyRoom(vec3 q, vec3 inv, bool jets) {
+    float room = vmBrickRoom(q, inv, 0.0);
+    if (room <= 0.0 || !jets) return room;
     ivec3 cell;
-    return !jets || jetPage(q, cell) == 0u;
+    if (jetPage(q, cell) != 0u) return -1.0;
+    vec3 lo = vec3(cell) * 8.0;
+    vec3 exits = (mix(lo, lo + 8.0, greaterThan(inv, vec3(0.0))) - q) * inv;
+    return min(room, min(min(exits.x, exits.y), exits.z));
 }
 
 void main() {
     float ticks = SpellTicks;
     vec2 texCoord = gl_FragCoord.xy / ScreenSize;
     vec3 rd = mat3(FieldRotation) * normalize(viewPos);
-    // A near-zero component would make inf here, and 0 * inf in the box test is NaN, which draws black.
-    vec3 inv = 1.0 / mix(rd, vec3(1e-6), lessThan(abs(rd), vec3(1e-6)));
+    vec3 inv = vmSafeInv(rd);
     vec3 ta = FieldOrigin * inv, tb = (FieldOrigin + FieldSize) * inv;
     vec3 lo = min(ta, tb), hi = max(ta, tb);
     float t0 = max(max(lo.x, lo.y), max(lo.z, 0.0));
@@ -328,15 +335,13 @@ void main() {
     for (int iter = 0; iter < MAX_ITER; iter++) {
         if (tt >= t1) break;
         vec3 q0 = rd * tt - FieldOrigin;
-        // An empty brick jumps to its far side on the same step grid, so the samples after it do not move.
-        int bits0 = brickBits(q0);
-        if (brickEmpty(bits0, q0, jets)) {
-            vec3 b0 = floor(q0 * 0.25) * 4.0;
-            vec3 tb = (mix(b0, b0 + 4.0, greaterThan(rd, vec3(0.0))) + FieldOrigin) * inv;
-            float exitT = min(min(tb.x, tb.y), tb.z);
-            tt += dc * max(1.0, ceil((exitT - tt) / dc));
+        // Empty space jumps to its far side on the same step grid, so the samples after it do not move.
+        float room = emptyRoom(q0, inv, jets);
+        if (room > 0.0) {
+            tt += dc * float(vmSkipSteps(room, dc));
             continue;
         }
+        int bits0 = brickBits(q0);
         // One tile lookup for the step size and both jet reads of this step.
         uvec2 tile0 = jets ? jetTile(q0) : uvec2(0u);
         // A tile with jet runs marches finer; every other step keeps the normal size.

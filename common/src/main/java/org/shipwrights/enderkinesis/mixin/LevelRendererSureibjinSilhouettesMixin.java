@@ -7,6 +7,7 @@ import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LightTexture;
 import org.joml.Matrix4f;
 import org.shipwrights.enderkinesis.client.SureibjinSilhouettes;
+import org.shipwrights.enderkinesis.client.profile.GpuZones;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -45,6 +46,8 @@ public abstract class LevelRendererSureibjinSilhouettesMixin {
         Matrix4f projection,
         CallbackInfo ci
     ) {
+        GpuZones.sureibjinSilhouettes.begin();
         SureibjinSilhouettes.render(poseStack, camera, partialTick);
+        GpuZones.sureibjinSilhouettes.end();
     }
 }

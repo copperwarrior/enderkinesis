@@ -6,11 +6,15 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.RenderType;
 import org.joml.Matrix4f;
 import org.shipwrights.enderkinesis.client.GasFieldClient;
+import org.shipwrights.enderkinesis.client.GreatChainRenderer;
 import org.shipwrights.enderkinesis.client.WohlonWaterMurk;
+import org.shipwrights.enderkinesis.client.profile.GpuZones;
 import org.shipwrights.enderkinesis.client.volume.VolumeDepth;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -34,8 +38,16 @@ public abstract class LevelRendererVolumeDepthMixin {
             args = "ldc=particles"
         )
     )
-    private void enderkinesis$volumeDepthCapture(CallbackInfo ci) {
+    private void enderkinesis$volumeDepthCapture(
+        PoseStack poseStack, float partialTick, long finishNanoTime, boolean renderBlockOutline,
+        Camera camera, GameRenderer gameRenderer, LightTexture lightTexture, Matrix4f projection,
+        CallbackInfo ci
+    ) {
+        // After the translucent layer, so chain depth never cuts water; before the copy, so volumes stop at the chains.
+        if (GreatChainRenderer.INSTANCE.render(poseStack, camera)) VolumeDepth.INSTANCE.markLateDepth();
+        GpuZones.volumeDepthCapture.begin();
         VolumeDepth.INSTANCE.capture(Minecraft.getInstance().getMainRenderTarget());
+        GpuZones.volumeDepthCapture.end();
     }
 
     // Both renderLevel branches call this; Sodium replaces the body, not the call. The murk copy must keep the water
@@ -58,19 +70,27 @@ public abstract class LevelRendererVolumeDepthMixin {
         Minecraft mc = Minecraft.getInstance();
         RenderTarget main = mc.getMainRenderTarget();
         Camera camera = mc.gameRenderer.getMainCamera();
+        GpuZones.volumeDepthCapture.begin();
         boolean split = VolumeDepth.INSTANCE.beforeTranslucent(main);
+        GpuZones.volumeDepthCapture.end();
+        GpuZones.waterMurk.begin();
         WohlonWaterMurk.beforeTranslucent(main);
+        GpuZones.waterMurk.end();
         original.call(instance, type, poseStack, camX, camY, camZ, projection);
         if (split) {
             // Before the murk, so main holds only the translucent terrain over the gas.
+            GpuZones.gasFieldBehindGlass.begin();
             VolumeDepth.INSTANCE.afterTranslucent(main);
             try {
                 GasFieldClient.render(poseStack, projection, camera);
             } finally {
                 VolumeDepth.INSTANCE.endBehind(main);
+                GpuZones.gasFieldBehindGlass.end();
             }
         }
+        GpuZones.waterMurk.begin();
         WohlonWaterMurk.afterTranslucent(poseStack, projection, camera);
+        GpuZones.waterMurk.end();
     }
 
     // Clouds draw after particles, which write depth: the copy takes only the texels the clouds made nearer.
@@ -87,8 +107,14 @@ public abstract class LevelRendererVolumeDepthMixin {
         Operation<Void> original
     ) {
         RenderTarget main = Minecraft.getInstance().getMainRenderTarget();
+        GpuZones.volumeDepthClouds.begin();
         boolean clouds = VolumeDepth.INSTANCE.beforeClouds(main);
+        GpuZones.volumeDepthClouds.end();
         original.call(instance, poseStack, projection, partialTick, camX, camY, camZ);
-        if (clouds) VolumeDepth.INSTANCE.afterClouds(main);
+        if (clouds) {
+            GpuZones.volumeDepthClouds.begin();
+            VolumeDepth.INSTANCE.afterClouds(main);
+            GpuZones.volumeDepthClouds.end();
+        }
     }
 }

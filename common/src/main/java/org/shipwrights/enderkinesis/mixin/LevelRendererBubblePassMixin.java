@@ -25,6 +25,7 @@ import org.shipwrights.enderkinesis.client.StillpointGlowVolume;
 import org.shipwrights.enderkinesis.client.WillfaerFlameVolume;
 import org.shipwrights.enderkinesis.client.AbyssDepthVolume;
 import org.shipwrights.enderkinesis.client.IncantationConeVolume;
+import org.shipwrights.enderkinesis.client.NameEaterGlowTrail;
 import org.shipwrights.enderkinesis.client.OarscribeGlyphLight;
 import org.shipwrights.enderkinesis.client.ScryingClient;
 import org.shipwrights.enderkinesis.client.SselithEclipseGlow;
@@ -47,7 +48,7 @@ import org.shipwrights.enderkinesis.client.SureibjinDreamVignette;
 import org.shipwrights.enderkinesis.client.SureibjinWaterFilm;
 import org.shipwrights.enderkinesis.client.TomeSummonOverlay;
 import org.shipwrights.enderkinesis.client.volume.VolumeLayer;
-import org.shipwrights.enderkinesis.client.volume.VolumePerf;
+import org.shipwrights.enderkinesis.client.profile.GpuZones;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -103,6 +104,8 @@ public abstract class LevelRendererBubblePassMixin {
         // EntityRenderDispatcher swap) → side FB. Must run BEFORE the bubble
         // pass writes the mask so the bubble's LEQUAL depth test sees cloaked
         // entities in the shared main depth.
+        GpuZones.effectsAtTail.begin();
+        GpuZones.cloakFlush.begin();
         CloakBufferSource.flushToShipFB();
 
         // Cloaked particles captured by ParticleEngineCloaking*Mixin earlier in the frame,
@@ -110,8 +113,11 @@ public abstract class LevelRendererBubblePassMixin {
         // from ParticleEngine.render's RETURN produces no visible side-FB pixels (cause
         // unidentified).
         CloakedParticleBuffer.flushToShipFB(poseStack, lightTexture, camera, partialTick);
+        GpuZones.cloakFlush.end();
 
+        GpuZones.concealmentBubbles.begin();
         ConcealmentBubbleRenderer.renderBubbles(camera, projectionMatrix);
+        GpuZones.concealmentBubbles.end();
 
         // Orb-network beams anchored to cloaked ships routed their cloaked subset
         // into a separate bin during AFTER_TRANSLUCENT. Emit those bins now using
@@ -125,6 +131,7 @@ public abstract class LevelRendererBubblePassMixin {
         // intensity through the cloak transition. Routing it through the concealed
         // FB instead made it inherit the ship's fade-out curve and read as dim.
         if (CloakingMixinSupport.isAnyShipConcealed()) {
+            GpuZones.concealedBeams.begin();
             ConcealmentShipFB.INSTANCE.copyMainDepth();   // no-op if already done this frame
             MultiBufferSource.BufferSource bufferSource = Minecraft.getInstance().renderBuffers().bufferSource();
             double camX = camera.getPosition().x;
@@ -132,62 +139,113 @@ public abstract class LevelRendererBubblePassMixin {
             double camZ = camera.getPosition().z;
             OrbBeamLineRenderer.INSTANCE.renderConcealed(poseStack, bufferSource, camX, camY, camZ, partialTick);
             bufferSource.endBatch(OrbBeamLineRenderType.INSTANCE.getBEAM_LINE_CONCEALED());
+            GpuZones.concealedBeams.end();
         }
 
+        GpuZones.sureibjinWaterFilm.begin();
         SureibjinWaterFilm.render(poseStack, camera, partialTick);
+        GpuZones.sureibjinWaterFilm.end();
 
         // Before the fog, so the fog covers far beams.
+        GpuZones.orbLinkVolume.begin();
         OrbLinkVolume.render(poseStack, projectionMatrix, camera);
+        GpuZones.orbLinkVolume.end();
+        GpuZones.oarscribeGlyphLight.begin();
         OarscribeGlyphLight.render(poseStack, projectionMatrix, camera, partialTick);
+        GpuZones.oarscribeGlyphLight.end();
+        GpuZones.incantationCone.begin();
         IncantationConeVolume.render(poseStack, projectionMatrix, camera, partialTick);
+        GpuZones.incantationCone.end();
+        GpuZones.nameEaterGlowTrail.begin();
+        NameEaterGlowTrail.render(poseStack, projectionMatrix, camera, partialTick);
+        GpuZones.nameEaterGlowTrail.end();
+        GpuZones.abyssDepthVolume.begin();
         AbyssDepthVolume.render(poseStack, projectionMatrix, camera, partialTick);
+        GpuZones.abyssDepthVolume.end();
+        GpuZones.gasField.begin();
         GasFieldClient.render(poseStack, projectionMatrix, camera);
+        GpuZones.gasField.end();
+        GpuZones.spellCloakVolume.begin();
         SpellCloakVolume.render(poseStack, projectionMatrix, camera);
+        GpuZones.spellCloakVolume.end();
+        GpuZones.blackSunVolume.begin();
         BlackSunVolume.render(poseStack, projectionMatrix, camera);
+        GpuZones.blackSunVolume.end();
+        GpuZones.stillpointGlow.begin();
         StillpointGlowVolume.render(poseStack, projectionMatrix, camera);
+        GpuZones.stillpointGlow.end();
         SpellCubeFx.captureView(poseStack, projectionMatrix, camera);
 
         // Before the fog, like the orb links.
-        VolumePerf.INSTANCE.getEclipseGlow().begin();
+        GpuZones.eclipseGlow.begin();
         SselithEclipseGlow.render(poseStack, projectionMatrix, camera, partialTick);
-        VolumePerf.INSTANCE.getEclipseGlow().end();
+        GpuZones.eclipseGlow.end();
+        GpuZones.willfaerFlame.begin();
         WillfaerFlameVolume.render(poseStack, projectionMatrix, camera);
-        VolumePerf.INSTANCE.getHeartFog().begin();
+        GpuZones.willfaerFlame.end();
+        GpuZones.heartFog.begin();
         WohlonPortalVisuals.render(poseStack, projectionMatrix, camera);
-        VolumePerf.INSTANCE.getHeartFog().end();
+        GpuZones.heartFog.end();
+        GpuZones.ritualTendrils.begin();
         WohlonRitualTendrils.render(poseStack, projectionMatrix, camera);
+        GpuZones.ritualTendrils.end();
+        GpuZones.ritePedestal.begin();
         WohlonRitePedestalVisuals.render(poseStack, projectionMatrix, camera);
+        GpuZones.ritePedestal.end();
+        GpuZones.staffGhost.begin();
         WohlonStaffGhost.render(poseStack, projectionMatrix, camera);
+        GpuZones.staffGhost.end();
+        GpuZones.heartTendrils.begin();
         HeartOfTheWildTendrils.render(poseStack, projectionMatrix, camera);
+        GpuZones.heartTendrils.end();
+        GpuZones.grandStaffs.begin();
         GrandStaffClient.render(poseStack, projectionMatrix, camera);
         GrandStaffDreadClient.render(poseStack, projectionMatrix, camera);
         GrandStaffDecayClient.render(poseStack, projectionMatrix, camera);
+        GpuZones.grandStaffs.end();
         // The tendril and staff ghost run must composite under the dome.
         VolumeLayer.INSTANCE.flush(Minecraft.getInstance().getMainRenderTarget());
         // The dome goes after the water murk, and the upwelling's mist over the dome.
+        GpuZones.fountainDome.begin();
         FountainOfBlessingDome.render(poseStack, camera);
+        GpuZones.fountainDome.end();
+        GpuZones.fountainVolume.begin();
         FountainOfBlessingVolume.render(poseStack, projectionMatrix, camera);
+        GpuZones.fountainVolume.end();
+        GpuZones.weatheringFog.begin();
         WeatheringFog.render(poseStack, projectionMatrix, camera);
+        GpuZones.weatheringFog.end();
+        GpuZones.treeGhost.begin();
         WohlonTreeGhost.render(poseStack, projectionMatrix, camera);
+        GpuZones.treeGhost.end();
         // The fog wisps draw straight over main and must go over the tree ghost.
         VolumeLayer.INSTANCE.flush(Minecraft.getInstance().getMainRenderTarget());
+        GpuZones.fogWisps.begin();
         WohlonFogWisps.render(poseStack, projectionMatrix, camera);
+        GpuZones.fogWisps.end();
         // The distance blur reads main colour, so the wisp run must land on main first.
         VolumeLayer.INSTANCE.flush(Minecraft.getInstance().getMainRenderTarget());
+        GpuZones.distanceBlur.begin();
         SureibjinDistanceBlur.render(poseStack, projectionMatrix, camera);
+        GpuZones.distanceBlur.end();
 
         // World-space fog goes under the screen-space overlays below.
-        VolumePerf.INSTANCE.getVoidFog().begin();
+        GpuZones.voidFog.begin();
         SselithVoidFog.render(poseStack, projectionMatrix, camera, partialTick);
-        VolumePerf.INSTANCE.getVoidFog().end();
+        GpuZones.voidFog.end();
         VolumeLayer.INSTANCE.flush(Minecraft.getInstance().getMainRenderTarget());
 
         // Each renderRefraction call is a no-op when its effect isn't active.
         // Order: concealment first so scrying/tome-summon see the refracted
         // composite if they're stacked on top of a cloaked view.
+        GpuZones.refractionPasses.begin();
         ConcealmentPostEffect.renderRefraction();
         ScryingClient.renderRefraction();
         TomeSummonOverlay.renderRefraction(partialTick);
+        GpuZones.refractionPasses.end();
+        GpuZones.dreamVignette.begin();
         SureibjinDreamVignette.render();
+        GpuZones.dreamVignette.end();
+        GpuZones.effectsAtTail.end();
     }
 }

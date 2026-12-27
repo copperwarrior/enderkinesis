@@ -1,5 +1,7 @@
 #version 150
 
+#moj_import <volume_march.glsl>
+
 uniform sampler2D DepthSampler;
 
 uniform mat4 InvViewProj;
@@ -54,25 +56,10 @@ float wrapAngle(float x) {
     return x - TAU * floor(x / TAU + 0.5);
 }
 
-// Indices of the march samples t0 + (i + jitter) * dt that can lie in [tA, tB], one more on each side for float error.
-ivec2 stepRange(float tA, float tB, float t0, float dt, float jitter) {
-    vec2 r = vec2(floor((tA - t0) / dt - jitter) - 1.0, floor((tB - t0) / dt - jitter) + 2.0);
-    return ivec2(clamp(r, 0.0, float(STEPS)));
-}
-
 // The samples with rn <= 1; the step grid stays the box's, so the image does not change.
 ivec2 cylinderSteps(vec3 dir, float t0, float dt, float jitter) {
-    vec2 o = CamLocal.xz;
-    vec2 d = dir.xz;
-    float a = dot(d, d);
-    // A ray along Y keeps one radius; the per-sample test decides it.
-    if (a < 1.0e-8) return ivec2(0, STEPS);
-    float b = dot(o, d);
     // A little past the surface, so float error cannot drop an edge sample.
-    float disc = b * b - a * (dot(o, o) - Reach * Reach * 1.002);
-    if (disc <= 0.0) return ivec2(0);
-    float s = sqrt(disc);
-    return stepRange((-b - s) / a, (-b + s) / a, t0, dt, jitter);
+    return vmSpanSteps(vmDiskSpan(CamLocal.xz, dir.xz, Reach * Reach * 1.002), t0, dt, jitter, STEPS);
 }
 
 void main() {
@@ -81,20 +68,13 @@ void main() {
     float tFar = length(toFar);
     vec3 dir = toFar / tFar;
     vec3 inv = 1.0 / dir;
-    vec3 ta = (BoxMin - CamLocal) * inv;
-    vec3 tb = (BoxMax - CamLocal) * inv;
-    vec3 tMin = min(ta, tb);
-    float t0 = max(max(max(tMin.x, tMin.y), tMin.z), 0.0);
+    float t0 = vmBoxEnter(CamLocal, inv, BoxMin, BoxMax);
     float t1 = tFar;
-    float depth = texture(DepthSampler, texCoord).r;
-    if (depth < 1.0) {
-        vec4 scene = InvViewProj * vec4(vec3(texCoord, depth) * 2.0 - 1.0, 1.0);
-        t1 = min(t1, length(scene.xyz / scene.w));
-    }
+    t1 = vmClipToScene(t1, texture(DepthSampler, texCoord).r, texCoord, InvViewProj);
     if (t1 <= t0) discard;
 
     float dt = (t1 - t0) / float(STEPS);
-    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float jitter = vmIgn(gl_FragCoord.xy);
     vec3 colour = vec3(0.0);
     float through = 1.0;
     // Terms that do not change along the ray, out of the step loop.

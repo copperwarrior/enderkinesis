@@ -12,6 +12,10 @@ class VolumeEffect(private val name: String, private vararg val samplers: Pair<S
     // A program that does not compile fails again on each attempt, so try one time only until the next resource reload.
     private var loadFailed = false
 
+    private val madeDepth: IntSupplier = samplers.firstOrNull { it.first == "DepthSampler" }?.second ?: SCENE_DEPTH
+    private var otherDepth = 0
+    private val otherDepthSupplier = IntSupplier { otherDepth }
+
     init {
         RenderThreadEffects.all += this
     }
@@ -27,11 +31,13 @@ class VolumeEffect(private val name: String, private vararg val samplers: Pair<S
 
     /** Points `DepthSampler` at [textureId] until [useSceneDepth], for a pass over a target that is not main. */
     fun useDepth(textureId: Int) {
-        effect?.setSampler("DepthSampler", IntSupplier { textureId })
+        otherDepth = textureId
+        effect?.setSampler("DepthSampler", otherDepthSupplier)
     }
 
+    /** Points `DepthSampler` back at the texture this program was made with. */
     fun useSceneDepth() {
-        effect?.setSampler("DepthSampler", SCENE_DEPTH)
+        effect?.setSampler("DepthSampler", madeDepth)
     }
 
     /** Frees the program; the next [get] loads it again from the current resources. */
@@ -43,7 +49,7 @@ class VolumeEffect(private val name: String, private vararg val samplers: Pair<S
 
     // Samplers a program does not declare are ignored, so passes can share one sampler set.
     private fun load(): EffectInstance? = try {
-        EffectInstance(Minecraft.getInstance().resourceManager, name).also {
+        EffectInstance(IncludingResourceManager(Minecraft.getInstance().resourceManager), name).also {
             it.setSampler("DepthSampler", SCENE_DEPTH)
             for ((sampler, texture) in samplers) it.setSampler(sampler, texture)
         }

@@ -24,6 +24,14 @@ class ScreenBounds {
         maxY = -1f
     }
 
+    /** The whole screen. */
+    fun cover() {
+        minX = -1f
+        minY = -1f
+        maxX = 1f
+        maxY = 1f
+    }
+
     @Suppress("LongParameterList") // Mirrors VolumeView.boxVisible.
     fun addBox(view: VolumeView, x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float) {
         if (!view.boxVisible(x0, y0, z0, x1, y1, z1)) return
@@ -38,10 +46,7 @@ class ScreenBounds {
             corner.mul(viewProj)
             // A corner at or behind the eye has no screen position: the box can cover the whole screen.
             if (corner.w <= MIN_W) {
-                minX = -1f
-                minY = -1f
-                maxX = 1f
-                maxY = 1f
+                cover()
                 return
             }
             val x = Mth.clamp(corner.x / corner.w, -1f, 1f)

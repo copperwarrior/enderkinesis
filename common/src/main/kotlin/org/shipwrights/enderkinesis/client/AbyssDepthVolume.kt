@@ -12,8 +12,8 @@ import net.minecraft.util.Mth
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4f
-import org.shipwrights.enderkinesis.client.volume.VolumeComposite
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
+import org.shipwrights.enderkinesis.client.volume.VolumeLayer
 import org.shipwrights.enderkinesis.client.volume.VolumeProxy
 import org.shipwrights.enderkinesis.client.volume.VolumeView
 import org.shipwrights.enderkinesis.item.IncantationOfTheAbyssItem
@@ -47,7 +47,7 @@ object AbyssDepthVolume {
     private var lastLevel: ClientLevel? = null
 
     private val view = VolumeView()
-    private val effect = VolumeEffect("abyss_depth_volume")
+    private val effect = VolumeEffect("abyss_depth_volume", "DepthSampler" to VolumeLayer.depthTexture)
     private var uniforms: Uniforms? = null
     private val localToView = Matrix4f()
 
@@ -122,7 +122,7 @@ object AbyssDepthVolume {
             u.camLocal.set(-sx.toFloat(), -sy.toFloat(), -sz.toFloat())
             u.strength.set(strength)
             u.time.set((now - sphere.startMillis) / MILLIS_PER_SECOND)
-            if (drawn == 0) VolumeProxy.begin(main, VolumeComposite.Blend.PREMULTIPLIED)
+            if (drawn == 0 && !VolumeProxy.beginLayer(main, view, eff)) return
             VolumeProxy.draw(eff)
             drawn++
         }

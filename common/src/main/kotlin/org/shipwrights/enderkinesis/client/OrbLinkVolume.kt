@@ -10,8 +10,8 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.EffectInstance
 import net.minecraft.resources.ResourceLocation
 import org.joml.Matrix4f
-import org.shipwrights.enderkinesis.client.volume.VolumeComposite
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
+import org.shipwrights.enderkinesis.client.volume.VolumeLayer
 import org.shipwrights.enderkinesis.client.volume.VolumeProxy
 import org.shipwrights.enderkinesis.client.volume.VolumeView
 
@@ -47,7 +47,7 @@ object OrbLinkVolume {
     private const val TAU = Math.PI * 2.0
 
     private val view = VolumeView()
-    private val effect = VolumeEffect("orb_link_volume")
+    private val effect = VolumeEffect("orb_link_volume", "DepthSampler" to VolumeLayer.depthTexture)
     private var uniforms: Uniforms? = null
 
     private val localToView = Matrix4f()
@@ -86,7 +86,7 @@ object OrbLinkVolume {
                 if (drawn >= MAX_BEAMS_PER_FRAME) break
                 if (!pushBeam(u, bin, index, tSec)) continue
                 if (drawn == 0) {
-                    VolumeProxy.begin(main, VolumeComposite.Blend.PREMULTIPLIED)
+                    if (!VolumeProxy.beginLayer(main, view, eff)) return
                     VolumeProxy.draw(eff)
                 } else {
                     u.uploadBeam()

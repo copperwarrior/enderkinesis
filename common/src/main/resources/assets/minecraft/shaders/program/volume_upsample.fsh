@@ -1,5 +1,7 @@
 #version 150
 
+#moj_import <volume_march.glsl>
+
 uniform sampler2D DepthSampler;
 // Premultiplied RGBA from the half-res march, or from its VolumeHistory.
 uniform sampler2D HalfSampler;
@@ -22,7 +24,7 @@ in vec2 texCoord;
 out vec4 fragColor;
 
 float ign(vec2 p) {
-    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+    return vmIgn(p);
 }
 
 float linearDepth(float raw) {
@@ -40,6 +42,22 @@ const float SLOPE_SPAN = 3.0;
 // The similarity scale follows the local depth slope, so grazing ground filters smoothly.
 // Where no texel is near in depth, the nearest in depth wins.
 void main() {
+    vec2 halfPos = texCoord * HalfSize - 0.5;
+    ivec2 base = ivec2(floor(halfPos));
+    vec2 f = halfPos - vec2(base);
+    ivec2 maxTexel = ivec2(HalfSize) - 1;
+
+    vec4 s[4];
+    ivec2 texels[4];
+    vec4 most = vec4(-1.0);
+    for (int i = 0; i < 4; i++) {
+        texels[i] = clamp(base + ivec2(i & 1, i >> 1), ivec2(0), maxTexel);
+        s[i] = texelFetch(HalfSampler, texels[i], 0);
+        most = max(most, s[i]);
+    }
+    // The weights are positive, so the blend of 4 empty texels is empty too: discard before the 9 depth reads.
+    if (most.a <= 0.0 && max(max(most.r, most.g), most.b) <= 0.0) discard;
+
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     ivec2 maxPixel = textureSize(DepthSampler, 0) - 1;
     float depth = depthAt(pixel, maxPixel);
@@ -50,18 +68,10 @@ void main() {
         abs(depth - depthAt(pixel - ivec2(0, 1), maxPixel)));
     float invSigma = 1.0 / (DepthTolerance * depth + SLOPE_SPAN * (slopeX + slopeY));
 
-    vec2 halfPos = texCoord * HalfSize - 0.5;
-    ivec2 base = ivec2(floor(halfPos));
-    vec2 f = halfPos - vec2(base);
-    ivec2 maxTexel = ivec2(HalfSize) - 1;
-
-    vec4 s[4];
     float diff[4];
     float bestDiff = 1.0e30;
     for (int i = 0; i < 4; i++) {
-        ivec2 texel = clamp(base + ivec2(i & 1, i >> 1), ivec2(0), maxTexel);
-        s[i] = texelFetch(HalfSampler, texel, 0);
-        diff[i] = abs(linearDepth(texelFetch(HalfDepthSampler, texel, 0).r) - depth);
+        diff[i] = abs(linearDepth(texelFetch(HalfDepthSampler, texels[i], 0).r) - depth);
         bestDiff = min(bestDiff, diff[i]);
     }
 
@@ -77,7 +87,8 @@ void main() {
     }
 
     vec4 colour = sum / weightSum;
-    if (colour.a <= 0.0) discard;
+    // Light-only passes (additive, or premultiplied with alpha 0) leave alpha at 0 and still add their colour.
+    if (colour.a <= 0.0 && max(max(colour.r, colour.g), colour.b) <= 0.0) discard;
     // The layer blends lerp-wise, so main = K + T * opaque; putting the gas under it gives K + T * (gas over opaque).
     if (BehindOn > 0.5) {
         vec4 glass = texelFetch(GlassColourSampler, pixel, 0);

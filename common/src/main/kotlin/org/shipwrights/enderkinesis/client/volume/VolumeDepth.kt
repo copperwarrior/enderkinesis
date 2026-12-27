@@ -11,6 +11,7 @@ import org.lwjgl.opengl.GL14
 import org.lwjgl.opengl.GL30
 import org.shipwrights.enderkinesis.client.MainColorOnlyTarget
 import org.shipwrights.enderkinesis.client.RefractionPass
+import org.shipwrights.enderkinesis.client.profile.GpuZone
 
 /**
  * Scene depth for the volume passes, without particles: particles write depth for each solid sprite texel, so a march
@@ -30,17 +31,19 @@ object VolumeDepth {
     // The glass copy on a split frame: only tripwire draws between the two, and the user chose to ignore it.
     private var sceneCopy = scene
 
+    // Depth that a late pass (the Great Chains) drew after the glass copy; then the scene copy must be taken again.
+    private var lateDepth = false
+
     // Main depth with particles, just before the clouds: where main depth is nearer after the clouds, a cloud drew.
     private val beforeClouds = DepthTextureCopy()
     private val clearZero = FloatArray(4)
 
-    private val perf = VolumePerf.group("volume depth")
-    private val opaqueTimer = perf.timer("opaque copy")
-    private val glassTimer = perf.timer("glass copy")
-    private val alphaTimer = perf.timer("alpha restore")
-    private val sceneTimer = perf.timer("scene copy")
-    private val cloudCopyTimer = perf.timer("cloud copy")
-    private val cloudTimer = perf.timer("cloud depth")
+    private val opaqueZone = GpuZone("volume depth opaque copy")
+    private val glassZone = GpuZone("volume depth glass copy")
+    private val alphaZone = GpuZone("volume depth alpha restore")
+    private val sceneZone = GpuZone("volume depth scene copy")
+    private val cloudCopyZone = GpuZone("volume depth cloud copy")
+    private val cloudZone = GpuZone("volume depth cloud depth")
     private val alphaRestore = VolumeEffect("volume_alpha_restore", "OpaqueColourSampler" to IntSupplier { opaque.colourTextureId })
     private val cloudDepth = VolumeEffect(
         "volume_cloud_depth",
@@ -72,8 +75,8 @@ object VolumeDepth {
         behindClaimed = false
         opaqueCopied = false
         glassCopied = false
+        lateDepth = false
         frame++
-        VolumePerf.beginFrame()
     }
 
     /** A split pass marched this frame, so the next frame copies around the translucent layer. */
@@ -92,7 +95,7 @@ object VolumeDepth {
         if (Minecraft.useShaderTransparency() || alphaRestore.get() == null) return false
         // Blits and glClearBuffer obey the scissor; glClearBuffer obeys the colour mask too.
         RenderSystem.disableScissor()
-        opaqueTimer.begin()
+        opaqueZone.begin()
         val prevFbo = boundDrawFramebuffer(main)
         opaque.copyFrom(main, prevFbo)
         opaqueCopied = true
@@ -101,16 +104,16 @@ object VolumeDepth {
         GL30.glClearBufferfv(GL11.GL_COLOR, 0, clearZero)
         RenderSystem.colorMask(true, true, true, true)
         GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, prevFbo)
-        opaqueTimer.end()
+        opaqueZone.end()
         return true
     }
 
     /** Call just after the real translucent layer, then draw the passes behind glass, then call [endBehind]. */
     fun afterTranslucent(main: RenderTarget) {
         RenderSystem.disableScissor()
-        glassTimer.begin()
+        glassZone.begin()
         glass.copyFrom(main)
-        glassTimer.end()
+        glassZone.end()
         glassCopied = true
         behind = true
     }
@@ -133,9 +136,9 @@ object VolumeDepth {
                 GlStateManager.SourceFactor.ZERO, GlStateManager.DestFactor.ONE,
                 GlStateManager.SourceFactor.ONE_MINUS_DST_ALPHA, GlStateManager.DestFactor.ONE,
             )
-            alphaTimer.begin()
+            alphaZone.begin()
             RefractionPass.drawQuad(effect, main.width, main.height, noUniforms)
-            alphaTimer.end()
+            alphaZone.end()
         }
         VolumeComposite.restore(main)
     }
@@ -157,16 +160,21 @@ object VolumeDepth {
 
     internal fun glassColourTextureId(): Int = glass.colourTextureId
 
+    /** Call after a draw between the translucent layer and [capture] that wrote depth. */
+    fun markLateDepth() {
+        lateDepth = true
+    }
+
     /** Call just before the particle pass. */
     fun capture(main: RenderTarget) {
         if (!wanted) return
         wanted = false
-        if (glassCopied) {
+        if (glassCopied && !lateDepth) {
             sceneCopy = glass
         } else {
-            sceneTimer.begin()
+            sceneZone.begin()
             scene.copyFrom(main)
-            sceneTimer.end()
+            sceneZone.end()
             sceneCopy = scene
         }
         captured = true
@@ -175,9 +183,9 @@ object VolumeDepth {
     /** Call just before the clouds. True when the caller must call [afterClouds] just after them. */
     fun beforeClouds(main: RenderTarget): Boolean {
         if (!captured) return false
-        cloudCopyTimer.begin()
+        cloudCopyZone.begin()
         beforeClouds.copyFrom(main)
-        cloudCopyTimer.end()
+        cloudCopyZone.end()
         return true
     }
 
@@ -197,9 +205,9 @@ object VolumeDepth {
         RenderSystem.colorMask(false, false, false, false)
         RenderSystem.disableBlend()
         RenderSystem.disableCull()
-        cloudTimer.begin()
+        cloudZone.begin()
         RefractionPass.drawQuad(effect, main.width, main.height, noUniforms)
-        cloudTimer.end()
+        cloudZone.end()
         RenderSystem.depthFunc(GL11.GL_LEQUAL)
         RenderSystem.colorMask(true, true, true, true)
         VolumeComposite.restore(main)

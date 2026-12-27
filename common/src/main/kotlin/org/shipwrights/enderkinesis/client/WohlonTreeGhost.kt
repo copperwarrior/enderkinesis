@@ -11,17 +11,18 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.EffectInstance
 import net.minecraft.client.resources.sounds.SoundInstance
 import net.minecraft.core.BlockPos
+import net.minecraft.util.Mth
 import org.joml.Matrix4f
 import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL11
 import org.lwjgl.opengl.GL12
 import org.shipwrights.enderkinesis.block.WohlonRitualNetwork
 import org.shipwrights.enderkinesis.block.WohlonnogondoniaTreeGrower
+import org.shipwrights.enderkinesis.client.volume.BrickDistanceGrid
 import org.shipwrights.enderkinesis.client.volume.HalfResVolume
 import org.shipwrights.enderkinesis.client.volume.ScreenBounds
 import org.shipwrights.enderkinesis.client.volume.VolumeComposite
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
-import org.shipwrights.enderkinesis.client.volume.VolumeLayer
 import org.shipwrights.enderkinesis.client.volume.VolumeProxy
 import org.shipwrights.enderkinesis.client.volume.VolumeTextures
 import org.shipwrights.enderkinesis.client.volume.VolumeView
@@ -70,9 +71,25 @@ object WohlonTreeGhost {
     // The Margin and Warp uniforms in wohlon_tree_ghost.json hold these units.
     private const val MARGIN_UNIT = 4
     private const val WARP_UNIT = 5
+    private const val BRICK_UNIT = 6
+
+    // Pulling in, the reads move by the shader's PULL_DIST toward the Heart, PULL_SWIRL of curl and LEAF_WARP on each axis.
+    // A grid for each pull stage holds that move in its marks, so a stage grid needs no reach.
+    private const val PULL_STAGES = 4
+    private const val PULL_DIST = 8f
+    private const val PULL_SWIRL = 3f
+    private const val LEAF_WARP = 1.5f
+    // Past a linear read's sample: the 2x2x2 texels it blends.
+    private const val LINEAR_REACH = 1f
+    // Pull overlap of the stages, for float error at a stage edge.
+    private const val STAGE_SLACK = 0.01f
+    private const val SQRT3 = 1.7320508f
 
     private class Grid(
         val minX: Int, val minY: Int, val minZ: Int, val dx: Int, val dy: Int, val dz: Int, val margin: ByteBuffer, val edgeEmpty: Boolean,
+        val bricks: BrickDistanceGrid,
+        // Over the march box (the grid plus PULL_ROOM on each side): stage k holds pull in (k, k + 1] / PULL_STAGES.
+        val stages: Array<BrickDistanceGrid>,
     )
 
     /** A [rootGrowth] ghost has no timed out-dispersal: it clears up to the root's reported front. */
@@ -120,7 +137,7 @@ object WohlonTreeGhost {
             }
             val tips = IntArray(buf.readVarInt().coerceIn(0, 1 shl 16)) { buf.readShort().toInt() }
             Util.backgroundExecutor().execute {
-                val grid = voxelize(candle, segments, tips) ?: return@execute
+                val grid = voxelize(candle, portal, segments, tips) ?: return@execute
                 Minecraft.getInstance().execute { onGrid(portal, grid) }
             }
         }
@@ -129,7 +146,7 @@ object WohlonTreeGhost {
             val anchor = BlockPos.of(buf.readLong())
             val segments = FloatArray(buf.readVarInt().coerceIn(0, 1 shl 16)) { buf.readFloat() }
             Util.backgroundExecutor().execute {
-                val grid = voxelize(anchor, segments, IntArray(0)) ?: return@execute
+                val grid = voxelize(anchor, anchor, segments, IntArray(0)) ?: return@execute
                 Minecraft.getInstance().execute { onRootGrid(key, anchor, grid) }
             }
         }
@@ -183,6 +200,8 @@ object WohlonTreeGhost {
     private fun free(g: Ghost) {
         if (g.texture != -1) GlStateManager._deleteTexture(g.texture)
         g.texture = -1
+        g.grid.bricks.free()
+        for (stage in g.grid.stages) stage.free()
     }
 
     // Called with the other world-space volumes, before the fog passes.
@@ -195,8 +214,6 @@ object WohlonTreeGhost {
         view.update(projection, poseStack.last().pose(), cam.x, cam.y, cam.z)
         updateGhosts()
         if (bounds.isEmpty) return
-        // The ghost composites straight over main, so the passes in the shared layer before it must go under it first.
-        VolumeLayer.flush(main)
         view.pushViewProj(eff)
         view.pushInvViewProj(eff)
         if (!volume.beginMarch(main, eff, bounds)) return
@@ -209,6 +226,7 @@ object WohlonTreeGhost {
         VolumeComposite.restore(main)
         VolumeTextures.bind3D(MARGIN_UNIT, 0)
         VolumeTextures.bind3D(WARP_UNIT, 0)
+        VolumeTextures.bind3D(BRICK_UNIT, 0)
     }
 
     /** Frees ended ghosts, sets the draw values of the rest, and fills [bounds] with their boxes. */
@@ -232,7 +250,11 @@ object WohlonTreeGhost {
             g.strength = fadeOut.toFloat()
             g.dispersedIn = smooth((age / IN_SEC).coerceIn(0.0, 1.0).toFloat())
             g.dispersedOut = if (g.rootGrowth) rootDispersal(g, now) else smooth(((age - IN_SEC - HOLD_SEC) / OUT_SEC).coerceIn(0.0, 1.0).toFloat())
-            if (g.texture == -1) g.texture = upload(g.grid, g.grid.margin)
+            if (g.texture == -1) {
+                g.texture = upload(g.grid, g.grid.margin)
+                g.grid.bricks.upload()
+                for (stage in g.grid.stages) stage.upload()
+            }
             val sx = (g.grid.minX - view.camX).toFloat()
             val sy = (g.grid.minY - view.camY).toFloat()
             val sz = (g.grid.minZ - view.camZ).toFloat()
@@ -283,6 +305,16 @@ object WohlonTreeGhost {
         eff.safeGetUniform("Time").set((if (phase <= TIME_PERIOD_SEC) phase else 2.0 * TIME_PERIOD_SEC - phase).toFloat())
         // Each ghost has its own texture, so bind it and apply the program again for each one.
         VolumeTextures.bind3D(MARGIN_UNIT, g.texture)
+        val pull = 1f - g.dispersedIn
+        if (pull > 0f) {
+            grid.stages[(Mth.ceil(pull * PULL_STAGES) - 1).coerceIn(0, PULL_STAGES - 1)].bind(eff, BRICK_UNIT)
+            eff.safeGetUniform("BrickOrigin").set(-PULL_ROOM, -PULL_ROOM, -PULL_ROOM)
+            eff.safeGetUniform("BrickReach").set(0f)
+        } else {
+            grid.bricks.bind(eff, BRICK_UNIT)
+            eff.safeGetUniform("BrickOrigin").set(0f, 0f, 0f)
+            eff.safeGetUniform("BrickReach").set(LINEAR_REACH)
+        }
         VolumeProxy.draw(eff)
     }
 
@@ -315,7 +347,7 @@ object WohlonTreeGhost {
     }
 
     // Worker thread: no level access, only the packet data.
-    private fun voxelize(candle: BlockPos, segments: FloatArray, tips: IntArray): Grid? {
+    private fun voxelize(candle: BlockPos, heart: BlockPos, segments: FloatArray, tips: IntArray): Grid? {
         val stride = WohlonnogondoniaTreeGrower.GHOST_SEGMENT_FLOATS
         val segCount = segments.size / stride
         if (segCount == 0) return null
@@ -324,7 +356,7 @@ object WohlonTreeGhost {
         val f = Fields(bounds[3], bounds[4], bounds[5])
         for (i in 0 until segCount) paintSegment(f, segments, i * stride, ox, oy, oz)
         for (i in 0 until tips.size / 3) paintLeafBlob(f, tips[i * 3] - ox, tips[i * 3 + 1] - oy, tips[i * 3 + 2] - oz)
-        return pack(candle, ox, oy, oz, f)
+        return pack(candle, heart, ox, oy, oz, f)
     }
 
     private fun bounds(segments: FloatArray, segCount: Int, stride: Int, tips: IntArray): IntArray {
@@ -395,17 +427,58 @@ object WohlonTreeGhost {
         }
     }
 
-    private fun pack(candle: BlockPos, ox: Int, oy: Int, oz: Int, f: Fields): Grid {
+    private fun pack(candle: BlockPos, heart: BlockPos, ox: Int, oy: Int, oz: Int, f: Fields): Grid {
         val n = f.dx * f.dy * f.dz
         val margin = BufferUtils.createByteBuffer(n * 3)
+        val bricks = BrickDistanceGrid(f.dx, f.dy, f.dz)
         for (j in 0 until n) {
             val leaf = if (f.leafSum[j] > 0f) LEAF_BLEND * Math.log(f.leafSum[j].toDouble()).toFloat() else -SURFACE_PAD
+            var shown = false
             for (k in 0 until 3) {
                 val m = if (k == 2) leaf else f.margin[j * 2 + k]
-                margin.put(j * 3 + k, (MARGIN_ZERO + m * MARGIN_PER_BLOCK).toInt().coerceIn(0, 255).toByte())
+                val byte = (MARGIN_ZERO + m * MARGIN_PER_BLOCK).toInt().coerceIn(0, 255)
+                margin.put(j * 3 + k, byte.toByte())
+                if (byte >= EMPTY_BELOW) shown = true
+            }
+            if (shown) bricks.mark(j % f.dx, j / f.dx % f.dy, j / (f.dx * f.dy))
+        }
+        bricks.finish()
+        val hx = heart.x + 0.5f - (candle.x + ox); val hy = heart.y + 0.5f - (candle.y + oy); val hz = heart.z + 0.5f - (candle.z + oz)
+        val stages = Array(PULL_STAGES) { pullStage(bricks, f, it, hx, hy, hz) }
+        return Grid(candle.x + ox, candle.y + oy, candle.z + oz, f.dx, f.dy, f.dz, margin, bordersEmpty(f, margin), bricks, stages)
+    }
+
+    /**
+     * Marks each brick of the march box from which a read of the shader, for any pull of [stage], can reach a shown cell.
+     * A read from p in brick B is p - (PULL_DIST * u(p) + PULL_SWIRL * w) * pull (+ LEAF_WARP * w'), u the unit vector
+     * from the Heart, w and w' in [-1, 1] on each axis. It stays within r of c = centre - PULL_DIST * mid * u(centre):
+     * r = half brick + PULL_DIST * (|pull - mid| + top * |u(p) - u(centre)|) + PULL_SWIRL * top + LEAF_WARP + linear reach,
+     * with |u(p) - u(centre)| <= 2 |p - centre| / |centre - heart|, at most 2.
+     */
+    @Suppress("LongParameterList") // A grid, its fields, a stage and the Heart.
+    private fun pullStage(shown: BrickDistanceGrid, f: Fields, stage: Int, hx: Float, hy: Float, hz: Float): BrickDistanceGrid {
+        val room = PULL_ROOM.toInt()
+        val out = BrickDistanceGrid(f.dx + 2 * room, f.dy + 2 * room, f.dz + 2 * room)
+        val low = stage.toFloat() / PULL_STAGES - STAGE_SLACK
+        val top = (stage + 1f) / PULL_STAGES + STAGE_SLACK
+        val mid = 0.5f * (low + top)
+        val b = out.brick
+        val half = 0.5f * b
+        val fixed = half + PULL_DIST * 0.5f * (top - low) + PULL_SWIRL * top + LEAF_WARP + LINEAR_REACH
+        for (bz in 0 until out.bricksZ) for (by in 0 until out.bricksY) for (bx in 0 until out.bricksX) {
+            val px = bx * b + half - room; val py = by * b + half - room; val pz = bz * b + half - room
+            val ux = px - hx; val uy = py - hy; val uz = pz - hz
+            val d = Math.sqrt((ux * ux + uy * uy + uz * uz).toDouble()).toFloat()
+            val turn = if (d > 0f) minOf(2f, 2f * half * SQRT3 / d) else 2f
+            val r = fixed + PULL_DIST * top * turn
+            val shift = if (d > 0f) PULL_DIST * mid / d else 0f
+            val cx = px - ux * shift; val cy = py - uy * shift; val cz = pz - uz * shift
+            if (!shown.boxFree(cx - r, cy - r, cz - r, cx + r, cy + r, cz + r)) {
+                out.markBox(bx * b, by * b, bz * b, bx * b + b - 1, by * b + b - 1, bz * b + b - 1)
             }
         }
-        return Grid(candle.x + ox, candle.y + oy, candle.z + oz, f.dx, f.dy, f.dz, margin, bordersEmpty(f, margin))
+        out.finish()
+        return out
     }
 
     // Leaf unions and grids clamped at MAX_DIM can reach the border, and clamped reads repeat it outside the grid.

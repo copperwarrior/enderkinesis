@@ -18,8 +18,8 @@ import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.ClientShip
 import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.mod.common.getShipManagingPos
-import org.shipwrights.enderkinesis.client.volume.VolumeComposite
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
+import org.shipwrights.enderkinesis.client.volume.VolumeLayer
 import org.shipwrights.enderkinesis.client.volume.VolumeProxy
 import org.shipwrights.enderkinesis.client.volume.VolumeView
 import org.shipwrights.enderkinesis.registry.EKParticles
@@ -57,7 +57,7 @@ object WeatheringFog {
     private val dropAt = BlockPos.MutableBlockPos()
 
     private val view = VolumeView()
-    private val effect = VolumeEffect("ritual_weathering_fog")
+    private val effect = VolumeEffect("ritual_weathering_fog", "DepthSampler" to VolumeLayer.depthTexture)
     private var uniforms: Uniforms? = null
     private val localToView = Matrix4f()
     private val localToViewD = Matrix4d()
@@ -75,7 +75,7 @@ object WeatheringFog {
                 fogs.add(Fog(center, radius, level.gameTime, duration))
             }
         }
-        ClientTickEvent.CLIENT_LEVEL_POST.register(ClientTickEvent.ClientLevel { level -> rain(level) })
+        onClientLevelPostTick(ClientTickEvent.ClientLevel { level -> rain(level) })
     }
 
     private fun rain(level: ClientLevel) {
@@ -126,7 +126,7 @@ object WeatheringFog {
         u.screenSize.set(main.width.toFloat(), main.height.toFloat())
         u.time.set(((System.nanoTime() * 1e-9) % 3600.0).toFloat())
         u.colour.set(COLOUR[0], COLOUR[1], COLOUR[2])
-        VolumeProxy.begin(main, VolumeComposite.Blend.PREMULTIPLIED)
+        if (!VolumeProxy.beginLayer(main, view, eff)) return
         var first = true
         for (fog in fogs) {
             u.front.set(fog.front(now))

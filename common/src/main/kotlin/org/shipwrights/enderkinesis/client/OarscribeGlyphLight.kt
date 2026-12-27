@@ -7,8 +7,8 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.EffectInstance
 import org.joml.Matrix4f
 import org.joml.Vector3fc
-import org.shipwrights.enderkinesis.client.volume.VolumeComposite
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
+import org.shipwrights.enderkinesis.client.volume.VolumeLayer
 import org.shipwrights.enderkinesis.client.volume.VolumeProxy
 import org.shipwrights.enderkinesis.client.volume.VolumeView
 
@@ -36,7 +36,7 @@ object OarscribeGlyphLight {
     private const val BLUE = 0.3f
 
     private val view = VolumeView()
-    private val effect = VolumeEffect("oarscribe_glyph_light")
+    private val effect = VolumeEffect("oarscribe_glyph_light", "DepthSampler" to VolumeLayer.depthTexture)
     private var uniforms: Uniforms? = null
     private val localToView = Matrix4f()
 
@@ -88,7 +88,7 @@ object OarscribeGlyphLight {
             live++
             if (drawn >= MAX_LIGHTS_PER_FRAME || !pushGlyph(u, i, 1f - age / LIFETIME_TICKS)) continue
             if (drawn == 0) {
-                VolumeProxy.begin(main, VolumeComposite.Blend.PREMULTIPLIED)
+                if (!VolumeProxy.beginLayer(main, view, eff)) return
                 VolumeProxy.draw(eff)
             } else {
                 u.uploadGlyph()

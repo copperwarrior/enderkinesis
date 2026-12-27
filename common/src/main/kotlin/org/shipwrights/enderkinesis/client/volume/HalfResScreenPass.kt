@@ -13,6 +13,7 @@ import org.lwjgl.opengl.GL11
 import org.lwjgl.opengl.GL30
 import org.shipwrights.enderkinesis.client.IchaericInkVisuals
 import org.shipwrights.enderkinesis.client.IrisCompat
+import org.shipwrights.enderkinesis.client.profile.GpuZone
 
 /**
  * A half-res screen filter over main: [drawHalfDepth], draw premultiplied RGBA into [layer], then [composite].
@@ -25,9 +26,8 @@ class HalfResScreenPass(name: String) {
     val layer = HalfResTarget(GL30.GL_RGBA16F, GL11.GL_RGBA)
     val halfDepthTexture = IntSupplier { halfDepth.textureId }
 
-    val perf = VolumePerf.group(name) { "${layer.width}x${layer.height}" }
-    private val depthTimer = perf.timer("depth")
-    private val upsampleTimer = perf.timer("upsample")
+    private val depthZone = GpuZone("$name depth")
+    private val upsampleZone = GpuZone("$name upsample")
 
     private val depthEffect = VolumeEffect("volume_half_depth", "DepthSampler" to mainDepth, "NearDepthSampler" to mainDepth)
     private val upsampleEffect = VolumeEffect(
@@ -41,7 +41,7 @@ class HalfResScreenPass(name: String) {
     )
 
     private var view: VolumeView? = null
-    private val pushNothing: (EffectInstance) -> Unit = {}
+    private val pushDepthMode: (EffectInstance) -> Unit = { it.pushHalfDepthMode() }
     private val pushUpsample: (EffectInstance) -> Unit = ::pushUpsample
 
     /** False when a shared program did not load. */
@@ -50,9 +50,9 @@ class HalfResScreenPass(name: String) {
     fun drawHalfDepth(main: RenderTarget) {
         val effect = depthEffect.get() ?: return
         RenderSystem.disableScissor()
-        depthTimer.begin()
-        halfDepth.draw(main, effect, pushNothing)
-        depthTimer.end()
+        depthZone.begin()
+        halfDepth.draw(main, effect, pushDepthMode)
+        depthZone.end()
     }
 
     /** Upsamples [layer] over main by depth and restores the main state. */
@@ -60,9 +60,9 @@ class HalfResScreenPass(name: String) {
         val effect = upsampleEffect.get()
         if (effect != null) {
             this.view = view
-            upsampleTimer.begin()
+            upsampleZone.begin()
             VolumeComposite.drawOverMain(main, effect, pushUpsample, VolumeComposite.Blend.PREMULTIPLIED)
-            upsampleTimer.end()
+            upsampleZone.end()
         }
         VolumeComposite.restore(main)
     }

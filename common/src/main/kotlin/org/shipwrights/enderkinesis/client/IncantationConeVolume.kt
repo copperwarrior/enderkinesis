@@ -304,6 +304,8 @@ object IncantationConeVolume {
             if (!cone.style.column) continue
             val strength = Mth.lerp(partialTick, cone.prevStrength, cone.strength)
             if (strength <= 0f || !pushCone(u, cone)) continue
+            // The shared layer passes drawn before must be on main, so the copy shows them and the column goes over them.
+            if (drawn == 0) VolumeLayer.flush(main)
             if (!SceneCopy.copy()) return
             u.pushStyle(cone.style, cone.range.toFloat())
             u.light.set(lightAt(level, cone, skyDarken))

@@ -1,5 +1,7 @@
 #version 150
 
+#moj_import <volume_march.glsl>
+
 uniform sampler2D DepthSampler;
 uniform sampler3D LightVolume;
 
@@ -24,7 +26,7 @@ const int MAX_STEPS = 64;
 
 // Interleaved gradient noise (Jimenez 2014): a start offset per pixel turns step bands into grain the upsample softens.
 float startJitter(vec2 p) {
-    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+    return vmIgn(p);
 }
 
 void main() {

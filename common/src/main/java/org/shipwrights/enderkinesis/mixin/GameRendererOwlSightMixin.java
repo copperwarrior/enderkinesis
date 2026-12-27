@@ -2,6 +2,7 @@ package org.shipwrights.enderkinesis.mixin;
 
 import net.minecraft.client.renderer.GameRenderer;
 import org.shipwrights.enderkinesis.client.OwlSightPasses;
+import org.shipwrights.enderkinesis.client.profile.GpuZones;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -19,7 +20,9 @@ public abstract class GameRendererOwlSightMixin {
         )
     )
     private void enderkinesis$owlSightHand(CallbackInfo ci) {
+        GpuZones.owlSightHand.begin();
         OwlSightPasses.INSTANCE.onAfterHand();
+        GpuZones.owlSightHand.end();
     }
 
     // Ordinal 0 is the depth clear just before the GUI projection is set up.

@@ -1,5 +1,8 @@
 #version 150
 
+#moj_import <volume_march.glsl>
+#moj_import <volume_noise.glsl>
+
 // Local space: origin at the flame centre, world axes. The volume fills the BoxMax cube; Radius sizes the flame.
 
 // Use SpellClock ticks: GameTime wraps each day, and the noise would jump there.
@@ -44,23 +47,16 @@ const vec3 MOTE = vec3(0.88, 1.0, 0.55);
 // Hash without sin, so it comes out the same on every GPU.
 float h(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 
-float n3(vec3 p) {
-    vec3 i = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(mix(h(i), h(i + vec3(1, 0, 0)), f.x), mix(h(i + vec3(0, 1, 0)), h(i + vec3(1, 1, 0)), f.x), f.y),
-               mix(mix(h(i + vec3(0, 0, 1)), h(i + vec3(1, 0, 1)), f.x), mix(h(i + vec3(0, 1, 1)), h(i + vec3(1, 1, 1)), f.x), f.y), f.z);
-}
-
-float fbm(vec3 p) { return 0.6 * n3(p) + 0.3 * n3(p * 2.03 + 7.1) + 0.1 * n3(p * 4.1 + 3.3); }
+float fbm(vec3 p) { return 0.6 * vmNoise(p) + 0.3 * vmNoise(p * 2.03 + 7.1) + 0.1 * vmNoise(p * 4.1 + 3.3); }
 
 // Teardrop width over the normalized height, 1 at the widest point (about 0.3).
 float profile(float t) { return 2.8 * sqrt(t) * pow(1.0 - t, 1.2); }
 
 // Per flame and frame: x = height scale, y = brightness, zw = tip sway.
 vec4 flicker(float ticks) {
-    float a = n3(vec3(ticks * 0.35, Seed, 1.0));
-    float b = n3(vec3(ticks * 0.8, Seed, 5.0));
-    vec2 sway = vec2(n3(vec3(ticks * 0.12, Seed, 9.0)), n3(vec3(ticks * 0.12, Seed, 13.0))) - 0.5;
+    float a = vmNoise(vec3(ticks * 0.35, Seed, 1.0));
+    float b = vmNoise(vec3(ticks * 0.8, Seed, 5.0));
+    vec2 sway = vec2(vmNoise(vec3(ticks * 0.12, Seed, 9.0)), vmNoise(vec3(ticks * 0.12, Seed, 13.0))) - 0.5;
     return vec4(0.8 + 0.3 * a, 0.8 + 0.35 * b, sway * 0.6);
 }
 
@@ -84,7 +80,7 @@ float flameOf(vec3 p, vec3 c, float ticks, vec4 fl, out vec3 col) {
     vec2 xz = p.xz / FLAME_WIDTH - fl.zw * t * t;
     // Rising sideways warp bends the flame into tongues that lean and twist.
     float scroll = t * 3.0 - ticks * 0.34;
-    vec2 warp = vec2(n3(vec3(scroll, Seed, 2.0)), n3(vec3(scroll, Seed, 6.0))) - 0.5;
+    vec2 warp = vec2(vmNoise(vec3(scroll, Seed, 2.0)), vmNoise(vec3(scroll, Seed, 6.0))) - 0.5;
     xz -= warp * (0.25 + 0.9 * t);
     // Fast upward scroll, so the tongues lick up and break off.
     float n = fbm(vec3(xz * 2.2, t * 4.0 - ticks * 0.36) + Seed);
@@ -166,7 +162,7 @@ void main() {
     float amount = 0.0;
     vec4 fl = flicker(ticks);
     float stepLen = (leave - enter) / float(STEPS);
-    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float jitter = vmIgn(gl_FragCoord.xy);
     float k0 = stepLen / Radius;
     for (int i = 0; i < STEPS; i++) {
         vec3 col;

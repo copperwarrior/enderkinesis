@@ -45,6 +45,9 @@
     { "name": "JetRuns", "type": "int", "count": 1, "values": [ 9 ] },
     { "name": "JetAtlas", "type": "int", "count": 1, "values": [ 10 ] },
     { "name": "FieldBricks", "type": "int", "count": 1, "values": [ 11 ] },
-    { "name": "NoiseTex", "type": "int", "count": 1, "values": [ 3 ] }
+    { "name": "VmBricks", "type": "int", "count": 1, "values": [ 3 ] },
+    { "name": "VmBrickCount", "type": "float", "count": 3, "values": [ 1.0, 1.0, 1.0 ] },
+    { "name": "VmBrickSize", "type": "float", "count": 1, "values": [ 4.0 ] },
+    { "name": "NoiseTex", "type": "int", "count": 1, "values": [ 15 ] }
   ]
 }

@@ -13,6 +13,11 @@ import org.lwjgl.system.MemoryUtil
  */
 object ValueNoise3D {
     const val PERIOD = 32
+    /**
+     * The usual unit of the `NoiseTex` sampler (volume_noise.glsl): the last one GL 3.2 has for sure, far from the units
+     * 0 to n-1 that EffectInstance gives the JSON samplers. VolumeProxy binds it on the unit the program JSON names.
+     */
+    const val UNIT = 15
     private const val UNORM16 = 65535f
 
     private var tex = -1

@@ -2,6 +2,7 @@ package org.shipwrights.enderkinesis.mixin;
 
 import net.minecraft.client.renderer.LevelRenderer;
 import org.shipwrights.enderkinesis.client.OwlSightPasses;
+import org.shipwrights.enderkinesis.client.profile.GpuZones;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -21,6 +22,8 @@ public abstract class LevelRendererOwlSightMixin {
         )
     )
     private void enderkinesis$owlSightMask(CallbackInfo ci) {
+        GpuZones.owlSightMask.begin();
         OwlSightPasses.INSTANCE.onBeforeParticles();
+        GpuZones.owlSightMask.end();
     }
 }

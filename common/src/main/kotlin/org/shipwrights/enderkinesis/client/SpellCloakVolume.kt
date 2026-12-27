@@ -9,6 +9,7 @@ import net.minecraft.client.renderer.EffectInstance
 import org.joml.Matrix4f
 import org.shipwrights.enderkinesis.client.volume.VolumeComposite
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
+import org.shipwrights.enderkinesis.client.volume.VolumeLayer
 import org.shipwrights.enderkinesis.client.volume.VolumeProxy
 import org.shipwrights.enderkinesis.client.volume.VolumeView
 
@@ -20,8 +21,8 @@ object SpellCloakVolume {
     private const val REACH = 0.95f
 
     private val view = VolumeView()
-    private val light = Program(VolumeEffect("spell_cloak_volume"), VolumeComposite.Blend.ADDITIVE)
-    private val dark = Program(VolumeEffect("spell_cloak_dark_volume"), VolumeComposite.Blend.ALPHA)
+    private val light = Program(VolumeEffect("spell_cloak_volume", "DepthSampler" to VolumeLayer.depthTexture), VolumeComposite.Blend.ADDITIVE)
+    private val dark = Program(VolumeEffect("spell_cloak_dark_volume", "DepthSampler" to VolumeLayer.depthTexture), VolumeComposite.Blend.ALPHA)
     private val localToView = Matrix4f()
 
     private var count = 0
@@ -82,7 +83,7 @@ object SpellCloakVolume {
             pushCloak(u, i)
             if (program !== open) {
                 open?.let { VolumeProxy.end(main, it.eff()) }
-                VolumeProxy.begin(main, program.blend)
+                if (!VolumeProxy.beginLayer(main, view, program.eff(), program.blend)) return
                 VolumeProxy.draw(program.eff())
                 open = program
             } else {

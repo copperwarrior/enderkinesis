@@ -1,5 +1,7 @@
 #version 150
 
+#moj_import <volume_march.glsl>
+
 uniform sampler2D DepthSampler;
 
 uniform mat4 InvViewProj;
@@ -128,21 +130,14 @@ void main() {
     float tFar = length(toFar);
     vec3 dir = toFar / tFar;
     vec3 inv = 1.0 / dir;
-    vec3 ta = (BoxMin - CamLocal) * inv;
-    vec3 tb = (BoxMax - CamLocal) * inv;
-    vec3 tMin = min(ta, tb);
-    float t0 = max(max(max(tMin.x, tMin.y), tMin.z), 0.0);
+    float t0 = vmBoxEnter(CamLocal, inv, BoxMin, BoxMax);
     float t1 = tFar;
-    float depth = texture(DepthSampler, texCoord).r;
-    if (depth < 1.0) {
-        vec4 scene = InvViewProj * vec4(vec3(texCoord, depth) * 2.0 - 1.0, 1.0);
-        t1 = min(t1, length(scene.xyz / scene.w));
-    }
+    t1 = vmClipToScene(t1, texture(DepthSampler, texCoord).r, texCoord, InvViewProj);
     if (t1 <= t0 || Reach <= 0.0) discard;
 
     float minStep = Radius * MIN_STEP_RADII;
     float extent = Radius * HALO_SCALE * HALO_REACH;
-    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float jitter = vmIgn(gl_FragCoord.xy);
     initCurve();
     vec3 tip = bezier(Reach);
     vec3 emitted = vec3(0.0);

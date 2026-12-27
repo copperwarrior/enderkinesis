@@ -57,6 +57,19 @@ object VolumeComposite {
         )
     }
 
+    /**
+     * [blend] on colour into [VolumeLayer]; alpha gathers coverage as premultiplied "over", or stays for [Blend.ADDITIVE].
+     * The JSON blend of the pass must match: srcalpha 1 and dstalpha 1-srcalpha, or zero and one when additive.
+     */
+    fun bindLayerBlend(blend: Blend) {
+        val additive = blend == Blend.ADDITIVE
+        RenderSystem.blendFuncSeparate(
+            blend.src, blend.dst,
+            if (additive) GlStateManager.SourceFactor.ZERO else GlStateManager.SourceFactor.ONE,
+            if (additive) GlStateManager.DestFactor.ONE else GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA,
+        )
+    }
+
     /** Call one time after the volume passes of a frame. */
     fun restore(main: RenderTarget) {
         RenderSystem.depthMask(true)

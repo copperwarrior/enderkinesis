@@ -142,6 +142,32 @@
       ]
     },
     {
+      "name": "VmBricks",
+      "type": "int",
+      "count": 1,
+      "values": [
+        6
+      ]
+    },
+    {
+      "name": "VmBrickCount",
+      "type": "float",
+      "count": 3,
+      "values": [
+        1.0,
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "name": "VmBrickSize",
+      "type": "float",
+      "count": 1,
+      "values": [
+        4.0
+      ]
+    },
+    {
       "name": "GridSize",
       "type": "float",
       "count": 3,

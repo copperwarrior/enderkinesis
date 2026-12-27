@@ -8,6 +8,7 @@ import net.minecraft.client.renderer.EffectInstance
 import org.joml.Matrix4f
 import org.lwjgl.opengl.GL11
 import org.lwjgl.opengl.GL30
+import org.shipwrights.enderkinesis.client.profile.GpuZone
 import org.shipwrights.enderkinesis.client.volume.HalfResScreenPass
 import org.shipwrights.enderkinesis.client.volume.HalfResTarget
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
@@ -44,8 +45,8 @@ object SureibjinDistanceBlur {
     )
     private val blurAcross = VolumeEffect("distance_blur", "BlurSampler" to IntSupplier { pass.layer.textureId })
     private val blurDown = VolumeEffect("distance_blur", "BlurSampler" to IntSupplier { pong.textureId })
-    private val prefilterTimer = pass.perf.timer("prefilter")
-    private val blurTimer = pass.perf.timer("blur")
+    private val prefilterZone = GpuZone("sureibjin distance blur prefilter")
+    private val blurZone = GpuZone("sureibjin distance blur blur")
 
     private val view = VolumeView()
     private var blurNear = 0f
@@ -74,13 +75,13 @@ object SureibjinDistanceBlur {
         view.update(projection, poseStack.last().pose(), cam.x, cam.y, cam.z)
 
         pass.drawHalfDepth(main)
-        prefilterTimer.begin()
+        prefilterZone.begin()
         pass.layer.draw(main, prefilter, pushPrefilter)
-        prefilterTimer.end()
-        blurTimer.begin()
+        prefilterZone.end()
+        blurZone.begin()
         pong.draw(main, across, pushAcross)
         pass.layer.draw(main, down, pushDown)
-        blurTimer.end()
+        blurZone.end()
         pass.composite(main, view)
     }
 

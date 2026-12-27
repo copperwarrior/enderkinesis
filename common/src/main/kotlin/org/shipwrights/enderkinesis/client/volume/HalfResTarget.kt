@@ -59,8 +59,8 @@ class HalfResTarget(
     fun pushHalfSize(effect: EffectInstance) = effect.safeGetUniform("HalfSize").set(width.toFloat(), height.toFloat())
 
     private fun ensure(mainWidth: Int, mainHeight: Int) {
-        val w = (mainWidth + 1) / 2
-        val h = (mainHeight + 1) / 2
+        val w = if (volumeFullRes) mainWidth else halfResExtent(mainWidth)
+        val h = if (volumeFullRes) mainHeight else halfResExtent(mainHeight)
         if (fbo != -1 && w == width && h == height) return
         if (textureId == -1) textureId = GlStateManager._genTexture()
         if (fbo == -1) fbo = GlStateManager.glGenFramebuffers()
@@ -81,4 +81,16 @@ class HalfResTarget(
     private companion object {
         val DRAW_BOTH = intArrayOf(GL30.GL_COLOR_ATTACHMENT0, GL30.GL_COLOR_ATTACHMENT1)
     }
+}
+
+/** Dev runs only (-PekVolumeFullRes=true): every half-res volume target is full size, to measure what half res saves. */
+internal val volumeFullRes: Boolean = java.lang.Boolean.getBoolean("enderkinesis.volumeFullRes")
+
+/** Tells a volume_half_depth program whether its target is full size, so it copies depth instead of taking 2x2 blocks. */
+internal fun EffectInstance.pushHalfDepthMode() = safeGetUniform("FullRes").set(if (volumeFullRes) 1f else 0f)
+
+/** Half of a full-res [extent], rounded up, so the half target covers the last odd pixel. */
+fun halfResExtent(extent: Int): Int {
+    require(extent >= 0) { "extent must not be negative: $extent" }
+    return (extent + 1) / 2
 }

@@ -1,5 +1,8 @@
 #version 150
 
+#moj_import <volume_march.glsl>
+#moj_import <volume_bricks.glsl>
+
 uniform sampler2D DepthSampler;
 // Signed margin to the staff surface in grid voxels: r = wood, g = gem. 128 is the surface, 16 per voxel.
 uniform sampler3D Margin;
@@ -52,6 +55,8 @@ const float WARBLE_RATE = 0.08;
 const float WARBLE_SHIFT = 10.0;
 const float FUZZ_SOFT = 2.5;
 const float FUZZ_NOISE = 3.0;
+// Farthest the warble moves the Margin read from its sample on each axis: half a unit of noise.
+const float WARBLE_MOVE = 0.5 * WARBLE_SHIFT;
 // The ritual tendril colours: the ghost in cyan, filled wood in firefly green.
 const vec3 GHOST_COLOUR = vec3(0.0, 1.0, 1.0);
 const vec3 SOLID_COLOUR = vec3(0.557, 0.831, 0.784);
@@ -62,10 +67,7 @@ void main() {
     float tFar = length(toFar);
     vec3 dir = toFar / tFar;
     vec3 inv = 1.0 / dir;
-    vec3 ta = (BoxMin - CamLocal) * inv;
-    vec3 tb = (BoxMax - CamLocal) * inv;
-    vec3 tMin = min(ta, tb);
-    float t0 = max(max(max(tMin.x, tMin.y), tMin.z), 0.0);
+    float t0 = vmBoxEnter(CamLocal, inv, BoxMin, BoxMax);
     float t1 = tFar;
     float depth = texture(DepthSampler, texCoord).r;
     if (depth < 1.0) {
@@ -75,11 +77,19 @@ void main() {
     if (t1 <= t0) discard;
 
     float dt = (t1 - t0) / float(STEPS);
-    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float jitter = vmIgn(gl_FragCoord.xy);
     vec3 emitted = vec3(0.0);
     float through = 1.0;
+    // The host binds the bricks marked for this Warble's skip test, so the skips keep the image.
+    float reach = WARBLE_MOVE * Warble + VM_LINEAR_REACH;
+    vec3 safeInv = vmSafeInv(dir);
     for (int i = 0; i < STEPS; i++) {
         vec3 p = CamLocal + dir * (t0 + (float(i) + jitter) * dt);
+        float room = vmBrickRoom(p, safeInv, reach);
+        if (room > 0.0) {
+            i += vmSkipSteps(room, dt) - 1;
+            continue;
+        }
         vec3 q = p;
         float soft = SURFACE_SOFT;
         if (Warble > 0.0) {

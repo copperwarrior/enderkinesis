@@ -12,6 +12,7 @@ import org.joml.Matrix4f;
 import org.shipwrights.enderkinesis.client.WohlonAtmosphere;
 import org.shipwrights.enderkinesis.client.WohlonBiomeSkyState;
 import org.shipwrights.enderkinesis.client.WohlonSkyBand;
+import org.shipwrights.enderkinesis.client.profile.GpuZones;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -39,7 +40,11 @@ public class LevelRendererWohlonBiomeSkyMixin {
         PoseStack poseStack, Matrix4f projectionMatrix, float partialTick, Camera camera, boolean isFoggy,
         Runnable setupFog, CallbackInfo ci
     ) {
-        if (level != null && WohlonBiomeSkyState.shouldRenderWohlonSky()) WohlonSkyBand.render(poseStack, level, partialTick);
+        if (level != null && WohlonBiomeSkyState.shouldRenderWohlonSky()) {
+            GpuZones.wohlonSkyBand.begin();
+            WohlonSkyBand.render(poseStack, level, partialTick);
+            GpuZones.wohlonSkyBand.end();
+        }
     }
 
     @WrapOperation(
