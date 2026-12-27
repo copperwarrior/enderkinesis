@@ -412,7 +412,7 @@ internal class VoidDrakeStrollGoal(private val drake: VoidDrakeEntity) : WaterAv
     }
 }
 
-/** Free flight through open air, never toward the void floor; in Ygann the legs are long. */
+/** Free flight through open air; in Ygann the legs are long. */
 internal class VoidDrakeFlyWanderGoal(private val drake: VoidDrakeEntity) : Goal() {
     private val target = Vector3d()
     private var ticks = 0
@@ -431,7 +431,7 @@ internal class VoidDrakeFlyWanderGoal(private val drake: VoidDrakeEntity) : Goal
     private fun pickTarget(): Boolean {
         val level = drake.level()
         val long = level.dimension() == YgannAbyss.LEVEL_KEY
-        val floor = level.minBuildHeight + MIN_ABOVE_FLOOR
+        val floor = level.minBuildHeight
         val ceiling = level.maxBuildHeight - MIN_BELOW_TOP
         repeat(TRIES) {
             val angle = drake.random.nextDouble() * 2 * Math.PI
@@ -487,7 +487,6 @@ internal class VoidDrakeFlyWanderGoal(private val drake: VoidDrakeEntity) : Goal
         const val LONG_MAX = 96.0
         const val LONG_RISE = 16.0
         const val LONG_SEGMENTS = 6
-        const val MIN_ABOVE_FLOOR = 24
         const val MIN_BELOW_TOP = 8
         const val SHORT_MAX_TICKS = 200
         const val LONG_MAX_TICKS = 800

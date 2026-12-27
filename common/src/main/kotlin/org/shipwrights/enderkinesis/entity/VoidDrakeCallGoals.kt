@@ -225,7 +225,7 @@ internal class VoidDrakeRescueGoal(private val drake: VoidDrakeEntity) : Goal() 
             return false
         }
         // Over the void as before, or any fall whose landing kills.
-        if (!o.overVoid() && !(o.freeFalling() && impact.probe(o).deadly(o))) return false
+        if (!o.overVoid() && !(o.freeFalling() && impact.probe(o).deadly(o, fallWatch.rate))) return false
         owner = o
         return true
     }
@@ -521,7 +521,7 @@ internal class VoidDrakeRescueGoal(private val drake: VoidDrakeEntity) : Goal() 
     private fun updateUrgency(o: Player, seatY: Double) {
         impact.probe(o)
         val m = urgencyModel
-        val deadly = impact.deadly(o)
+        val deadly = impact.deadly(o, ownerVelocity.y)
         m.impactTicks = if (deadly) ticksToDrop(o.y - impact.y, ownerVelocity.y, MAX_IMPACT_TICKS) else Int.MAX_VALUE
         m.gap.set(o.x - drake.x, seatY - BELOW - drake.y, o.z - drake.z)
         m.ownerVelocity.set(ownerVelocity)

@@ -6,9 +6,16 @@ import net.minecraft.world.entity.player.Player
 import net.minecraft.world.level.ClipContext
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
+import org.joml.Matrix4d
 import org.joml.Vector3d
 import org.joml.Vector3dc
 import org.shipwrights.enderkinesis.dimension.killPlaneY
+import org.shipwrights.enderkinesis.util.TICKS_PER_SECOND
+import org.shipwrights.enderkinesis.util.pointVelocity
+import org.valkyrienskies.core.api.ships.Ship
+import org.valkyrienskies.core.api.ships.ShipPhysicalPiece
+import org.valkyrienskies.mod.common.allShips
+import org.valkyrienskies.mod.common.getShipManagingPos
 
 /** Ticks until a body that falls at [vy] (blocks a tick, down is negative) drops [drop] blocks, by vanilla gravity; [cap] at most. */
 internal fun ticksToDrop(drop: Double, vy: Double, cap: Int): Int {
@@ -22,6 +29,38 @@ internal fun ticksToDrop(drop: Double, vy: Double, cap: Int): Int {
         if (fallen >= drop) return t
     }
     return cap
+}
+
+/** The fall speed (blocks a tick, down is negative) of a body that falls at [vy] when it has dropped [drop] blocks; [cap] ticks at most. */
+internal fun impactVelocity(drop: Double, vy: Double, cap: Int): Double {
+    require(cap >= 0) { "cap $cap" }
+    var v = vy
+    var fallen = 0.0
+    repeat(cap) {
+        if (fallen - v >= drop) return v
+        fallen -= v
+        v = (v - FALL_GRAVITY) * FALL_DRAG
+    }
+    return v
+}
+
+/**
+ * The height a body falls from rest to land at [speed] blocks a tick, as VS2's ShipCollisionDamage.fallFor converts
+ * a closing speed against a deck into the fall distance that hurts.
+ */
+internal fun fallForSpeed(speed: Double): Double {
+    var fallen = 0.0
+    var velocity = 0.0
+    var steps = 0
+    while (velocity < speed && steps++ < MAX_PREDICT) {
+        val next = (velocity + FALL_GRAVITY) * FALL_DRAG
+        if (next - velocity < TERMINAL_STEP) break
+        if (next >= speed) return fallen + velocity * (speed - velocity) / (next - velocity)
+        fallen += velocity
+        velocity = next
+    }
+    // Past vanilla's terminal speed, as a fall without drag.
+    return if (velocity >= speed) fallen else fallen + (speed * speed - velocity * velocity) / (2.0 * FALL_GRAVITY)
 }
 
 /** Vanilla fall damage for a fall of [blocks], with no jump boost, enchantment or soft block. */
@@ -82,31 +121,75 @@ internal class FallImpact {
     var water = false
         private set
     private var killY = 0.0
+    private var onDeck = false
+    /** The deck's world vertical speed at the impact point, blocks a tick. */
+    private var deckVy = 0.0
+    private val point = Vector3d()
+    private val scratch = Vector3d()
+    private val pieceWorldToShipWorld = Matrix4d()
 
     fun probe(o: Player): FallImpact {
         val level = o.level()
         killY = killPlaneY(level.minBuildHeight)
         val from = o.position().add(0.0, IMPACT_CLIP_LIFT, 0.0)
         val hit = level.clip(ClipContext(from, Vec3(from.x, killY, from.z), ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, o))
+        onDeck = false
         if (hit.type == HitResult.Type.MISS) {
             y = killY
             water = false
         } else {
             y = hit.location.y
             water = level.getFluidState(hit.blockPos).`is`(FluidTags.WATER)
+            // VS2 clip: blockPos is in the shipyard, location in the world.
+            level.getShipManagingPos(hit.blockPos)?.let { ship ->
+                point.set(hit.location.x, hit.location.y, hit.location.z)
+                val piece = nearestPiece(level.allShips.getSplitPieces(ship.id), hit.blockPos.x + 0.5, hit.blockPos.y + 1.0, hit.blockPos.z + 0.5, o)
+                deckVy = hullVelocity(ship, piece).y / TICKS_PER_SECOND
+                onDeck = true
+            }
         }
         return this
     }
 
+    // As VS2 ShipCollisionDamage.land: the split piece whose copy of the block top is nearest the entity.
+    @Suppress("LongParameterList") // A block point as plain numbers, so the probe allocates nothing.
+    private fun nearestPiece(pieces: List<ShipPhysicalPiece>, x: Double, y: Double, z: Double, o: Player): ShipPhysicalPiece? {
+        var best: ShipPhysicalPiece? = null
+        var bestSq = Double.MAX_VALUE
+        for (piece in pieces) {
+            val d = piece.shipToWorld.transformPosition(scratch.set(x, y, z)).distanceSquared(o.x, o.y, o.z)
+            if (d < bestSq) {
+                bestSq = d
+                best = piece
+            }
+        }
+        return best
+    }
+
+    // As VS2 EntityDragger.hullVelocity (internal there): a piece moves as the ship does, turned as the piece is from it.
+    private fun hullVelocity(ship: Ship, piece: ShipPhysicalPiece?): Vector3d {
+        if (piece == null) return ship.pointVelocity(point, scratch)
+        pieceWorldToShipWorld.set(ship.shipToWorld).mul(piece.worldToShip)
+        pieceWorldToShipWorld.transformPosition(point)
+        ship.pointVelocity(point, scratch)
+        return pieceWorldToShipWorld.invert().transformDirection(scratch)
+    }
+
     val intoVoid: Boolean get() = y <= killY
 
-    /** Whether [o] dies on landing; errs towards a rescue, as soft blocks and Feather Falling are not counted. */
-    fun deadly(o: Player): Boolean {
+    /**
+     * Whether [o], falling at [vy] blocks a tick, dies on landing; errs towards a rescue, as soft blocks and Feather
+     * Falling are not counted, and a deck landing takes the harder of the still-ground fall and VS2's closing-speed fall.
+     */
+    fun deadly(o: Player, vy: Double): Boolean {
         if (water) return false
         // The void kills creative players too; only a ground landing goes by fall damage.
         if (intoVoid) return true
         if (o.abilities.invulnerable || o.hasEffect(MobEffects.SLOW_FALLING)) return false
-        return fallDamage(o.fallDistance + (o.y - y)) >= o.health + o.absorptionAmount
+        val drop = o.y - y
+        var fall = o.fallDistance + drop
+        if (onDeck) fall = Math.max(fall, fallForSpeed(deckVy - impactVelocity(drop, vy, MAX_PREDICT)))
+        return fallDamage(fall) >= o.health + o.absorptionAmount
     }
 }
 
@@ -116,6 +199,10 @@ internal class FallImpact {
  * Urgency 0 is the base profile; 1 cuts the react to 0 and scales accel, top speed, turn and gains by their maxima.
  */
 internal class RescueUrgency(private val baseReact: Int, private val baseAccel: Double, private val baseMaxSpeed: Double) {
+    init {
+        require(baseReact >= 0 && baseAccel > 0.0 && baseMaxSpeed > 0.0) { "react $baseReact, accel $baseAccel, max $baseMaxSpeed" }
+    }
+
     /** The owner's chase point less the drake's position. */
     val gap = Vector3d()
     val ownerVelocity = Vector3d()
@@ -200,3 +287,4 @@ internal const val PROXIMITY_NEAR = 2.5
 internal const val PROXIMITY_TURN = Math.PI
 internal const val PROXIMITY_ACCEL_SCALE = 3.0
 private const val MIN_CLOSE = 1.0e-3
+private const val TERMINAL_STEP = 1.0e-4

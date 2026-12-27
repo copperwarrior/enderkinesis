@@ -9,7 +9,6 @@ import net.minecraft.core.Direction
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.core.registries.Registries
 import net.minecraft.nbt.CompoundTag
-import net.minecraft.network.chat.Component
 import net.minecraft.network.syncher.EntityDataAccessor
 import net.minecraft.network.syncher.EntityDataSerializers
 import net.minecraft.network.syncher.SynchedEntityData
@@ -27,6 +26,7 @@ import net.minecraft.world.entity.AgeableMob
 import net.minecraft.world.entity.AnimationState
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.EntityType
+import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.Mob
 import net.minecraft.world.entity.TamableAnimal
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier
@@ -203,11 +203,6 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
 
     override fun isFlying(): Boolean = entityData.get(DATA_FLYING)
 
-    /**
-     * Vanilla turns the body to the walk only when x - xo moved this tick. On a deck VS moves the client entity after its
-     * tick (EntityLerper, the reason it also defers the walk animation), so that test never fires and the body stays put.
-     * The walk speed is deck-relative there, so it decides instead; turns are capped for smoothness.
-     */
     override fun createBodyControl(): BodyRotationControl = object : BodyRotationControl(this) {
         override fun clientTick() {
             // The bite goal turns the body with the ship and pins the head to it; the client must draw that same yaw.
@@ -215,11 +210,11 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
                 yBodyRot = yHeadRot
                 return
             }
-            // Flying, vanilla's moved-this-tick test flips on lerp gaps; the body follows the lerped yaw every tick instead.
-            if (walkAnimation.speed() < WALKING_SPEED && !isFlying) {
+            if (!isFlying) {
                 super.clientTick()
                 return
             }
+            // Flying, vanilla's moved-this-tick test flips on lerp gaps; the body follows the lerped yaw every tick instead.
             yBodyRot = Mth.approachDegrees(yBodyRot, yRot, BODY_TURN_PER_TICK)
             val max = maxHeadYRot.toFloat()
             yHeadRot = yBodyRot + Mth.clamp(Mth.wrapDegrees(yHeadRot - yBodyRot), -max, max)
@@ -309,7 +304,7 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
                 sitReturn.clear()
                 setOrderedToSit(!isOrderedToSit)
                 navigation.stop()
-                if (!isOrderedToSit) endCommand(null)
+                if (!isOrderedToSit) endCommand()
             }
             return InteractionResult.SUCCESS
         }
@@ -321,6 +316,17 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
     override fun getHurtSound(source: DamageSource): SoundEvent = EKSounds.VOID_DRAKE_HURT.get()
 
     override fun getDeathSound(): SoundEvent = EKSounds.VOID_DRAKE_DEATH.get()
+
+    private var dying = false
+
+    override fun die(source: DamageSource) {
+        dying = true
+        super.die(source)
+        dying = false
+    }
+
+    // TamableAnimal.die sends the owner a chat message, and has no other switch for it.
+    override fun getOwner(): LivingEntity? = if (dying) null else super.getOwner()
 
     override fun playStepSound(pos: BlockPos, state: BlockState) = playSound(EKSounds.VOID_DRAKE_STEP.get(), 1f, 1f)
 
@@ -340,27 +346,24 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
 
     private fun toggleCommandMode(player: Player) {
         if (commanderId == player.uuid) {
-            endCommand(player, "cancel")
+            endCommand()
             return
         }
         entityData.set(DATA_COMMANDER, Optional.of(player.uuid))
         commandUntil = level().gameTime + COMMAND_TIMEOUT_TICKS
-        player.displayClientMessage(Component.translatable(COMMAND_KEY + "enter"), true)
     }
 
-    private fun endCommand(player: Player?, reason: String? = null) {
-        if (commanderId == null) return
-        entityData.set(DATA_COMMANDER, Optional.empty())
-        if (player != null && reason != null) player.displayClientMessage(Component.translatable(COMMAND_KEY + reason), true)
+    private fun endCommand() {
+        if (commanderId != null) entityData.set(DATA_COMMANDER, Optional.empty())
     }
 
     /**
      * Server: the commander right-clicked block [pos] on [face]; [pos] is in the frame of the block (shipyard on a ship).
      */
-    fun commandBreath(player: Player, pos: BlockPos, face: Direction) {
+    fun commandBreath(pos: BlockPos, face: Direction) {
         val server = level() as? ServerLevel ?: return
         sitReturn.clear()
-        startBreath(server, player, pos, face)
+        startBreath(server, pos, face)
     }
 
     /** Server, once the drake sits after a rescue return: breathes again at the old target if that block is still there. */
@@ -369,10 +372,10 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
         val server = level() as? ServerLevel ?: return
         val pos = sitReturn.takeBreath() ?: return
         if (server.breathTargetGone(pos)) return
-        startBreath(server, null, pos, sitReturn.breathFace)
+        startBreath(server, pos, sitReturn.breathFace)
     }
 
-    private fun startBreath(server: ServerLevel, player: Player?, pos: BlockPos, face: Direction) {
+    private fun startBreath(server: ServerLevel, pos: BlockPos, face: Direction) {
         val ship = server.getLoadedShipManagingPos(pos)
         aim.mouthWorld(breathTick, x, y, z, yBodyRot, aimNow, mouth)
         val local = Vector3d(pos.x + HALF + face.stepX * HALF, pos.y + HALF + face.stepY * HALF, pos.z + HALF + face.stepZ * HALF)
@@ -381,7 +384,7 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
         val vent = state.block as? GasVentBlock
         breathTarget = null
         if (vent != null && ventAimPoint(server, pos, state, vent, ship, mouth, local) != null) {
-            breathTarget = ventTarget(pos, state, vent, ship?.id ?: 0L)
+            breathTarget = ventTarget(server, pos, state, vent, ship?.id ?: 0L)
         }
         val world = Vector3d(local)
         ship?.transform?.shipToWorld?.transformPosition(world)
@@ -394,9 +397,7 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
         inhaleTicks = 0
         updateBreathWorld(server)
         entityData.set(DATA_AIMING, true)
-        endCommand(player, "target")
-        // Told once: the run is still accepted and waits for the vent.
-        if (!ventCanTake(server)) player?.displayClientMessage(Component.translatable(COMMAND_KEY + "vent_blocked"), true)
+        endCommand()
     }
 
     override fun tick() {
@@ -667,7 +668,7 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
         tickAction(server)
         tickCommand(server)
         tickBreath(server)
-        keepOutOfVoid(server)
+        catchFallAndHoldRushFloor(server)
         if (!isTame && !isFlying && level().gameTime > landedUntil && action == VoidDrakeAction.NONE) takeOff()
         if (action == VoidDrakeAction.NONE && !isAiming && !isFlying && random.nextInt(IDLE_CHANCE) == 0 && navigation.isDone) {
             val idles = if (isInSittingPose) VoidDrakeAction.SITTING_IDLES else VoidDrakeAction.STANDING_IDLES
@@ -731,14 +732,12 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
         val commander = commanderId ?: return
         val player = server.getPlayerByUUID(commander)
         if (player == null) {
-            endCommand(null)
+            endCommand()
             return
         }
         when {
-            !player.isAlive || player.level() != server -> endCommand(null)
-            !isTame || !isInSittingPose || !isOwnedBy(player) -> endCommand(player, "cancel")
-            server.gameTime > commandUntil -> endCommand(player, "timeout")
-            player.distanceToSqr(this) > COMMAND_RANGE * COMMAND_RANGE -> endCommand(player, "cancel")
+            !player.isAlive || player.level() != server || !isTame || !isInSittingPose || !isOwnedBy(player) ||
+                server.gameTime > commandUntil || player.distanceToSqr(this) > COMMAND_RANGE * COMMAND_RANGE -> endCommand()
             server.gameTime % HIGHLIGHT_PERIOD == 0L && player is ServerPlayer -> {
                 // Only the commander sees the waiting drake shimmer.
                 aim.mouthWorld(breathTick, x, y, z, yBodyRot, aimNow, mouth)
@@ -897,7 +896,7 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
     internal fun dropTasksForRescue() {
         // A rescue during a return keeps the first seat: the drake is not seated now.
         if (isOrderedToSit && isInSittingPose) sitReturn.remember(this, if (isAiming) breathPos else null, breathFace)
-        endCommand(null)
+        endCommand()
         if (isAiming) stopBreath()
         endBiteAim()
         setInSittingPose(false)
@@ -912,17 +911,15 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
 
     // checkFallDamage is a no-op here, so fallDistance stays 0 and cannot show a fall.
     // Vanilla air thrust is 0.02 a tick, too weak to brake a fall before the kill plane, so the fall is cut at once.
-    private fun keepOutOfVoid(server: ServerLevel) {
+    private fun catchFallAndHoldRushFloor(server: ServerLevel) {
         val falling = !isFlying && !onGround() && deltaMovement.y < 0.0
         unsupportedTicks = if (falling) unsupportedTicks + 1 else 0
         if (unsupportedTicks >= UNSUPPORTED_TICKS && groundBelow(SUPPORT_PROBE) == null) loseSupport()
         // A rescue may dive deep after its owner, but never past the kill plane.
-        val floor: Double =
-            if (isRushing) killPlaneY(server.minBuildHeight) + RUSH_FLOOR_MARGIN else (server.minBuildHeight + VOID_MARGIN).toDouble()
-        if (y < floor) {
+        if (!isRushing) return
+        if (y < killPlaneY(server.minBuildHeight) + RUSH_FLOOR_MARGIN) {
             if (!isFlying) loseSupport()
             if (deltaMovement.y < 0.0) deltaMovement = deltaMovement.multiply(1.0, 0.0, 1.0)
-            if (!isRushing) moveControl.setWantedPosition(x, Math.max(y + CLIMB, floor + CLIMB), z, 1.0)
         }
     }
 
@@ -992,8 +989,6 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
         private const val UNDER_EASE = 0.12f
         private const val UNDER_ROLL_EASE = 0.2f
         private const val UNDER_REST = 1.0e-3f
-        /** Walk speed (vanilla units, 4x blocks a tick) above which the body faces the walk. */
-        private const val WALKING_SPEED = 0.05f
         private const val BODY_TURN_PER_TICK = 25f
         const val EYES = 3
         private val EYE_RATES = floatArrayOf(0.18f, 0.11f, 0.26f)
@@ -1009,7 +1004,6 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
         private const val TAG_FLYING = "Flying"
         /** The drakes eat barnacles, so barnacle limbs do not hurt them. */
         private val BARNACLE_DAMAGE: TagKey<DamageType> = TagKey.create(Registries.DAMAGE_TYPE, EnderkinesisMod.id("barnacle_damage"))
-        private const val COMMAND_KEY = "entity.enderkinesis.void_drake.command."
         private const val NO_SHIP = Long.MIN_VALUE
         private const val TAME_HEARTS: Byte = 7
         private const val TAME_SMOKE: Byte = 6
@@ -1054,12 +1048,10 @@ class VoidDrakeEntity(type: EntityType<out VoidDrakeEntity>, level: Level) : Tam
         /** A tenth of the sack's stream: a little gas while the mouth is open. */
         private const val LEAK_MASS = GasJetTuning.MASS_PER_TICK * 0.1f
         private const val IDLE_CHANCE = 400
-        private const val VOID_MARGIN = 16
         private const val UNSUPPORTED_TICKS = 2
         // Over the 2.2-block touch height of the seat landings, so a drop onto a seat is not a lost support.
         private const val SUPPORT_PROBE = 3
         private const val RUSH_FLOOR_MARGIN = 8
-        private const val CLIMB = 4.0
         private const val TAKE_OFF_LIFT = 0.4
         private const val LAND_COOLDOWN_MIN = 1200L
         private const val LAND_COOLDOWN_SPREAD = 2400

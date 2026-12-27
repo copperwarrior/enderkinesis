@@ -19,7 +19,7 @@ object VoidDrakeCommands {
     @Suppress("UNUSED_PARAMETER") // Shape fixed by InteractionEvent.RightClickBlock.
     private fun onRightClickBlock(player: Player, hand: InteractionHand, pos: BlockPos, face: Direction): EventResult {
         val drake = waitingDrake(player) ?: return EventResult.pass()
-        if (!player.level().isClientSide) drake.commandBreath(player, pos, face)
+        if (!player.level().isClientSide) drake.commandBreath(pos, face)
         // Fabric sends the use packet on SUCCESS, so the server hears the click too.
         return EventResult.interruptTrue()
     }

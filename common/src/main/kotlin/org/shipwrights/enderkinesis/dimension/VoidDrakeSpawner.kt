@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.dimension
 
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
@@ -10,6 +9,7 @@ import org.shipwrights.enderkinesis.registry.EKEntities
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 
 /**
  * Spawns Void Drakes in open Abyss air near players. Biome spawners pick a height from the column heightmap, which in
@@ -18,7 +18,7 @@ import kotlin.math.sin
 object VoidDrakeSpawner {
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(::tickLevel)
+        onServerLevelPostTick(::tickLevel)
     }
 
     private fun tickLevel(level: ServerLevel) {

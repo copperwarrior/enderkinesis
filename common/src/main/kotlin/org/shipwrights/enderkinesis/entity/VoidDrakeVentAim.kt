@@ -20,23 +20,25 @@ import org.valkyrienskies.core.api.ships.Ship
 /**
  * Where a breath at the vent at [ventPos] aims, in the vent's frame, into [out]: the middle of its intake cell (behind the
  * vent, so the vent's own outflow cannot blow the stream back) when the mouth sees it, else the open intake face nearest
- * the mouth that it sees, else the middle anyway. Null when the intake cell is closed, as the vent then takes nothing.
+ * the mouth that it sees, else the middle anyway. A duct-fed vent is its own intake. Null when the intake cell is closed.
  */
 @Suppress("LongParameterList") // The vent, its frame, the mouth and the result.
 internal fun ventAimPoint(
     level: ServerLevel, ventPos: BlockPos, state: BlockState, vent: GasVentBlock, ship: Ship?, mouth: Vector3d, out: Vector3d,
 ): Vector3d? {
-    val intake = vent.inputPos(state, ventPos)
-    if (!GasField.open(level, intake)) return null
+    val intake = vent.feedPos(level, state, ventPos)
+    // A duct-fed vent takes a feed into the vent itself, through its four side faces.
+    val throughVent = intake == ventPos
+    if (!throughVent && !GasField.open(level, intake)) return null
     val toVent = state.getValue(BlockStateProperties.FACING)
     out.set(intake.x + HALF, intake.y + HALF, intake.z + HALF)
-    if (sees(level, ship, mouth, out)) return out
+    if (!throughVent && sees(level, ship, mouth, out)) return out
     var best = Double.MAX_VALUE
     val face = Vector3d()
     val world = Vector3d()
     for (d in Direction.entries) {
         // The face toward the vent is the vent's back; the stream can only come in through the other five.
-        if (d == toVent || !GasField.open(level, intake.relative(d))) continue
+        if (d == toVent || (throughVent && d == toVent.opposite) || !GasField.open(level, intake.relative(d))) continue
         face.set(intake.x + HALF + d.stepX * FACE_IN, intake.y + HALF + d.stepY * FACE_IN, intake.z + HALF + d.stepZ * FACE_IN)
         toWorld(ship, face, world)
         val dist = world.distanceSquared(mouth)
@@ -56,12 +58,12 @@ internal fun ventCapture(ventPos: BlockPos): JetCapture = JetCapture { level, ma
     // Room for one tick of breath waits in the intake, like one feed of the Hrass Sack.
     val room = vent.intakeRoom(server, ventPos, state, GasKind.DRAKE_BREATH, maxOf(mass, GasJetTuning.MASS_PER_TICK))
     val give = minOf(room, mass)
-    if (give <= 0f) 0f else GasField.add(server, vent.inputPos(state, ventPos), give, GasKind.DRAKE_BREATH)
+    if (give <= 0f) 0f else vent.feed(server, ventPos, state, GasKind.DRAKE_BREATH, give)
 }
 
 /** A capture target at the middle of the intake cell of the vent at [ventPos], in frame [frame]. */
-internal fun ventTarget(ventPos: BlockPos, state: BlockState, vent: GasVentBlock, frame: Long): JetTarget {
-    val intake = vent.inputPos(state, ventPos)
+internal fun ventTarget(level: ServerLevel, ventPos: BlockPos, state: BlockState, vent: GasVentBlock, frame: Long): JetTarget {
+    val intake = vent.feedPos(level, state, ventPos)
     return JetTarget().apply {
         this.frame = frame
         point.set(intake.x + HALF, intake.y + HALF, intake.z + HALF)
