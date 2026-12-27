@@ -279,22 +279,22 @@ internal fun ServerPlayer.payReel(data: WoggakVineData, vine: WoggakVine, reeled
 
 /**
  * Makes [vine] again at its rest length, with the same id, anchors and joints. VS lays it out at
- * its spacing, so a vine squeezed to the [reelFloor] gets fewer links. Null when it cannot.
+ * [layAt], so a vine squeezed to the [reelFloor] gets fewer links. Null when it cannot.
  */
 @OptIn(GameTickOnly::class)
-internal fun ServerLevel.rebuildRespaced(data: WoggakVineData, vine: WoggakVine, chain: ServerChain): WoggakVine? {
+internal fun ServerLevel.rebuildRespaced(data: WoggakVineData, vine: WoggakVine, chain: ServerChain, layAt: Double = vine.spacing): WoggakVine? {
     val status = chain.status
     val nodes = status.nodeCount
     val links = nodes - 1
     val rest = status.currentRestLength
     val positions = DoubleArray(nodes * 3)
     if (chain.copyNodePositions(positions) != nodes) return null
+    val path = fineNodes(vine, positions, nodes)
     val piece = addPiece(
-        positions, nodeVelocities(chain, nodes), 0 until nodes, rest, vine.start, vine.end, vine.fromBreak, vine.dropsOnFade,
-        vine.spacing, vine.id, width = vine.width,
+        path, fineVelocities(vine, chain, nodes), 0 until path.size / 3, rest, vine.start, vine.end, vine.fromBreak, vine.dropsOnFade,
+        vine.spacing, vine.id, width = vine.width, layAt = layAt,
     ) ?: return null
-    val spacing = vine.spacing
-    replaceRebuilt(data, vine, piece) { node -> extendedNode(node, links, rest, 0.0, false, spacing) }
+    replaceRebuilt(data, vine, piece) { node -> extendedNode(node, links, rest, 0.0, false, layAt) }
     return piece
 }
 
@@ -305,6 +305,7 @@ internal fun ServerLevel.rebuildRespaced(data: WoggakVineData, vine: WoggakVine,
 @OptIn(GameTickOnly::class)
 internal fun ServerLevel.replaceRebuilt(data: WoggakVineData, vine: WoggakVine, piece: WoggakVine, renumber: (Int) -> Int) {
     piece.reelCredit = vine.reelCredit
+    piece.thinning = vine.thinning
     if (!shipObjectWorld.deleteChain(vine.chain)) LOG.warn("Woggak Vine {} was already removed", vine.chain.value)
     data.remove(vine)
     for (other in data.vines) {

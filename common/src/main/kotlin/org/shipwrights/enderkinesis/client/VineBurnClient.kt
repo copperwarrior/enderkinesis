@@ -34,18 +34,19 @@ object VineBurnClient {
 
     fun clear() = clearBurnLoops()
 
-    /** Effects at the [burning] links of vine [chainId], whose [count] chain nodes are in [p]. */
-    fun effects(level: ClientLevel, chainId: Long, p: DoubleArray, count: Int, burning: IntArray) {
+    /** Effects at the [burning] fine links of vine [chainId], whose [count] chain nodes are in [p], with [parts] fine links between two. */
+    fun effects(level: ClientLevel, chainId: Long, p: DoubleArray, count: Int, burning: IntArray, parts: Int) {
         val camera = Minecraft.getInstance().gameRenderer.mainCamera.position
         val random = level.random
         for (front in burning.indices) {
             if (budget <= 0) return
-            val link = burning[front]
+            val link = burning[front] / parts
             if (link !in 0 until count - 1) continue
             val k = link * 3
-            val x = (p[k] + p[k + 3]) * 0.5
-            val y = (p[k + 1] + p[k + 4]) * 0.5
-            val z = (p[k + 2] + p[k + 5]) * 0.5
+            val along = (burning[front] % parts + 0.5) / parts
+            val x = p[k] + (p[k + 3] - p[k]) * along
+            val y = p[k + 1] + (p[k + 4] - p[k + 1]) * along
+            val z = p[k + 2] + (p[k + 5] - p[k + 2]) * along
             if (camera.distanceToSqr(x, y, z) > EFFECT_DISTANCE * EFFECT_DISTANCE) continue
             budget--
             if (random.nextInt(FLAME_CHANCE) == 0) {

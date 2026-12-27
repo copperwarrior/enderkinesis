@@ -27,7 +27,7 @@ import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.mod.common.shipObjectWorld
 
 internal const val CHUNK_TAG = "enderkinesis:woggak_vines"
-/** A page closes past this size; a live entry is at most 99 bytes and a parked or new one carries its nodes, far under the 1 MiB payload cap. */
+/** A page closes past this size; a live entry is at most 100 bytes and a parked or new one carries its nodes, far under the 1 MiB payload cap. */
 private const val PAGE_BYTES = 256 * 1024
 /** What follows a synced vine's head: nothing, the frozen shape of a sleeping vine, or the path of a new one. */
 const val VINE_SHAPE_NONE = 0
@@ -55,6 +55,7 @@ class VineRecord(
     val width: Double = VINE_WIDTH,
     /** Fire fronts as (link, direction, ticks to the next step) triples; see [saveBurns]. */
     val burns: IntArray = NO_SAVED_BURNS,
+    val thinning: Int = NO_THINNING,
 ) {
     init {
         require(positions.size % 3 == 0 && positions.size >= 6) { "Woggak Vine record $id has ${positions.size} coordinates" }
@@ -84,6 +85,7 @@ class VineRecord(
         putBoolean("natural", natural)
         putDouble("width", width)
         putIntArray("burns", burns)
+        putInt("thinning", thinning)
     }
 
     companion object {
@@ -102,7 +104,7 @@ class VineRecord(
                 tag.getLong("id"), tag.getAnchor("a"), tag.getAnchor("b"), tag.getLong("fade"),
                 tag.getBoolean("fromBreak"), !tag.getBoolean("noDrops"), rest, positions, tag.getIntArray("broken"),
                 tag.getLong("chain"), validReelCredit(tag.getDouble("reelCredit")), spacing,
-                tag.getBoolean("natural"), width, burns,
+                tag.getBoolean("natural"), width, burns, tag.getInt("thinning"),
             )
         }
     }
@@ -280,7 +282,7 @@ private fun ServerLevel.vineRecord(vine: WoggakVine): VineRecord? {
             return VineRecord(
                 vine.id, vine.start, vine.end, vine.fadeStart, vine.fromBreak, vine.dropsOnFade, rest, positions,
                 status.brokenLinks.toIntArray(), vine.chain.value, vine.reelCredit, vine.spacing, vine.natural, vine.width,
-                vine.burns.saveBurns(gameTime),
+                vine.burns.saveBurns(gameTime), vine.thinning,
             )
         }
     }
@@ -289,6 +291,7 @@ private fun ServerLevel.vineRecord(vine: WoggakVine): VineRecord? {
     return VineRecord(
         vine.id, vine.start, vine.end, vine.fadeStart, vine.fromBreak, vine.dropsOnFade, vine.seedRest, seed,
         IntArray(0), vine.chain.value, vine.reelCredit, vine.spacing, vine.natural, vine.width, vine.burns.saveBurns(gameTime),
+        vine.thinning,
     )
 }
 
@@ -466,9 +469,10 @@ private fun ServerLevel.rebuildVine(data: WoggakVineData, record: VineRecord, ch
         if (vine != null) {
             vine.natural = record.natural && runs.size == 1
             vine.fadeStart = record.fadeStart
+            vine.thinning = record.thinning
             // The credit stays with the first piece, which keeps the id; a later piece starts with none.
             if (id == record.id) vine.reelCredit = record.reelCredit
-            data.restoreBurns(vine, record.burns, gameTime, run)
+            data.restoreBurns(vine, record.burns, gameTime, run.first * vine.parts..run.last * vine.parts)
             pieces += SplitPiece(run, vine)
         }
         id = newVineId()
@@ -594,7 +598,7 @@ private fun sendVinePages(
 
 /** A new vine before VS has its nodes also sends the path it was made along, so the client draws it at once. */
 private fun FriendlyByteBuf.writeVine(vine: WoggakVine) {
-    writeVineHead(vine.id, vine.chain.value, vine.fadeStart, vine.start, vine.end, vine.spacing, vine.width, vine.burns)
+    writeVineHead(vine.id, vine.chain.value, vine.fadeStart, vine.start, vine.end, vine.spacing, vine.width, vine.thinning, vine.burns)
     val seed = vine.seedNodes
     if (seed == null || seed.size < 6) {
         writeByte(VINE_SHAPE_NONE)
@@ -606,7 +610,7 @@ private fun FriendlyByteBuf.writeVine(vine: WoggakVine) {
 
 /** A sleeping vine has no chain, so its nodes go along. */
 private fun FriendlyByteBuf.writeParked(record: VineRecord) {
-    writeVineHead(record.id, 0L, record.fadeStart, record.start, record.end, record.spacing, record.width, emptyList())
+    writeVineHead(record.id, 0L, record.fadeStart, record.start, record.end, record.spacing, record.width, record.thinning, emptyList())
     writeByte(VINE_SHAPE_PARKED)
     writeDouble(record.restLength)
     writeNodes(record.positions, record.nodeCount)
@@ -622,7 +626,7 @@ private fun FriendlyByteBuf.writeNodes(p: DoubleArray, nodes: Int) {
 @Suppress("LongParameterList") // The synced fields of one vine, live or parked.
 private fun FriendlyByteBuf.writeVineHead(
     id: Long, chain: Long, fadeStart: Long, start: WoggakVineAnchor, end: WoggakVineAnchor, spacing: Double, width: Double,
-    burns: List<VineBurnFront>,
+    thinning: Int, burns: List<VineBurnFront>,
 ) {
     writeLong(id)
     writeLong(chain)
@@ -634,6 +638,7 @@ private fun FriendlyByteBuf.writeVineHead(
     writeHold(end)
     writeDouble(spacing)
     writeDouble(width)
+    writeVarInt(thinning - NO_THINNING)
     // Each burn step is a split, and a split sends the chunk again, so the burning links need no packet of their own.
     writeVarInt(burns.size)
     for (front in burns) writeVarInt(front.link)

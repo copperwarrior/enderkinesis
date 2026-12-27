@@ -4,7 +4,6 @@ import com.mojang.logging.LogUtils
 import dev.architectury.event.events.common.InteractionEvent
 import dev.architectury.event.events.common.LifecycleEvent
 import dev.architectury.event.events.common.PlayerEvent
-import dev.architectury.event.events.common.TickEvent
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
@@ -22,7 +21,10 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.saveddata.SavedData
 import org.joml.Vector3d
 import org.joml.Vector3dc
+import org.shipwrights.enderkinesis.body.onBodyLinksChanged
+import org.shipwrights.enderkinesis.registry.EKSounds
 import org.shipwrights.enderkinesis.EnderkinesisMod
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.core.api.chains.ChainAttachmentState
 import org.valkyrienskies.core.api.chains.ChainCreateData
 import org.valkyrienskies.core.api.chains.ChainEnd
@@ -54,12 +56,14 @@ internal const val VINE_BREAK_FORCE = 1.0e7
 internal const val VINE_LINK_STIFFNESS = Double.POSITIVE_INFINITY
 /** Full width of a player-made vine; the physics values above are for this width. */
 const val VINE_WIDTH = 2 * VINE_HALF_WIDTH
-const val MIN_VINE_WIDTH = 3.0 / 16
+const val MIN_VINE_WIDTH = 2.0 / 16
 const val MAX_VINE_WIDTH = 6.0 / 16
 private const val MIN_LENGTH = 1.0
 internal const val BLOCKS_PER_ITEM = 1.0
-private const val SAG_FRACTION = 0.08
-private const val PATH_POINTS = 9
+/** Rule 2 cap on the block tests for the route of one new vine. */
+private const val MAX_ROUTE_TESTS = 40_000
+/** [WoggakVine.thinning] of a vine that keeps its full width all along. */
+const val NO_THINNING = -1
 private const val DATA_NAME = "enderkinesis_woggak_vines"
 
 internal val LOG = LogUtils.getLogger()
@@ -98,7 +102,7 @@ class WoggakVineAnchor(val point: VinePoint?) {
  * [fromBreak]: made by a split after a link broke; such a vine does not split again on a break.
  */
 class WoggakVine(
-    val id: Long, val chain: ChainId, val start: WoggakVineAnchor, end: WoggakVineAnchor, val fromBreak: Boolean = false,
+    val id: Long, val chain: ChainId, start: WoggakVineAnchor, end: WoggakVineAnchor, val fromBreak: Boolean = false,
     /** The VS target link length; every rebuild of this vine uses it again. */
     val spacing: Double = VINE_TARGET_SPACING,
     /** Rope width in blocks; it sets the drawn size and the particle radius, mass and strength. */
@@ -109,12 +113,19 @@ class WoggakVine(
         require(validVineWidth(width)) { "Woggak Vine $id has width $width" }
     }
 
+    var start = start
+        internal set
     var end = end
         internal set
     /** Game time when the last anchor went, or -1. */
     var fadeStart = -1L
     /** False on a piece that a creative cut set free; else the vine drops vine items at the end of its fade. */
     var dropsOnFade = true
+    /**
+     * [NO_THINNING], or the thinner steps this vine starts with; it then gets one step thinner at each vine joined to it.
+     * Only the drawn rope thins.
+     */
+    var thinning = NO_THINNING
     /** Paid blocks that the vine does not hold (reeled in, or a pay-out remainder); always under [BLOCKS_PER_ITEM]. */
     var reelCredit = 0.0
     /** The chunk (ChunkPos long) that saves this vine and whose trackers get it; see [fixedBlockHome]. */
@@ -127,8 +138,8 @@ class WoggakVine(
     internal var natural = false
     /** Fire fronts on this vine; a save keeps them as ticks left, so a fire goes on after a reload. */
     internal var burns: List<VineBurnFront> = emptyList()
-    /** Game time before which a joined end of this vine does not creak again; not saved. */
-    internal var nextStrainTick = 0L
+    /** When a joined end of this vine may creak again; not saved. */
+    internal val strainGate = StrainGate { EKSounds.WOGGAK_VINE_STRAIN.get() }
 
     /** Bit 0: the start is joined to another vine; bit 1: the end is. */
     val joinedEnds: Int
@@ -216,10 +227,10 @@ class WoggakVineData : SavedData() {
     internal val aims = HashMap<UUID, VineAim>()
     /** Thrown vines in flight, by vine id; they count as anchored. Not saved, so a reload ends the flight in a fade. */
     internal val throws = Long2ObjectOpenHashMap<VineThrow>()
-    /** Ritual of Capturing runs; not saved, so a reload leaves the vines as they are. */
-    internal val captures = ArrayList<VineCapture>()
-    /** Cross-link chains the captures may make this tick; reset each tick. */
-    internal val captureBudget = VineBuildBudget(CAPTURE_LINK_NODES_PER_TICK, CAPTURE_LINKS_PER_TICK)
+    /** Ritual of Capturing strikes in flight; not saved. */
+    internal val strikes = ArrayList<VineStrike>()
+    /** Chains the landed strikes may make this tick; reset each tick. */
+    internal val strikeBudget = VineBuildBudget(STRIKE_NODES_PER_TICK, STRIKE_CHAINS_PER_TICK)
     /** Set once the first tick deleted the hold particles that the last session left; not saved. */
     internal var strayHoldsDeleted = false
     internal val sleep = VineSleep()
@@ -308,6 +319,7 @@ class WoggakVineData : SavedData() {
                 putDouble("reelCredit", vine.reelCredit)
                 putDouble("spacing", vine.spacing)
                 putDouble("width", vine.width)
+                putInt("thinning", vine.thinning)
                 putBoolean("natural", vine.natural)
                 putLong("home", vine.home)
                 putIntArray("burns", vine.burns.saveBurns(clock))
@@ -315,7 +327,6 @@ class WoggakVineData : SavedData() {
         }
         if (strayCount < strays.size) strays = strays.copyOf(strayCount)
         tag.put("vines", list)
-        tag.put("captures", ListTag().apply { captures.forEach { add(it.save()) } })
         tag.putLongArray("chunkChains", strays)
         return tag
     }
@@ -335,14 +346,13 @@ class WoggakVineData : SavedData() {
                 vine.natural = t.getBoolean("natural")
                 vine.fadeStart = t.getLong("fade")
                 vine.dropsOnFade = !t.getBoolean("noDrops")
+                vine.thinning = t.getInt("thinning")
                 vine.reelCredit = validReelCredit(t.getDouble("reelCredit"))
                 vine.home = t.getLong("home")
                 data.add(vine)
                 data.restoreBurns(vine, t.getIntArray("burns"), now, null)
             }
             data.strayChains = tag.getLongArray("chunkChains")
-            val captures = tag.getList("captures", Tag.TAG_COMPOUND.toInt())
-            for (i in 0 until captures.size) VineCapture.load(captures.getCompound(i))?.let(data.captures::add)
             return data
         }
     }
@@ -369,7 +379,7 @@ val ServerLevel.woggakVines: WoggakVineData
 internal val ServerLevel.loadedWoggakVines: WoggakVineData? get() = loadedVines[this]
 
 fun registerWoggakVineEvents() {
-    TickEvent.SERVER_LEVEL_POST.register { level -> level.tickWoggakVines() }
+    onServerLevelPostTick { level -> level.tickWoggakVines() }
     registerVinePushes()
     registerVineJoints()
     registerVineHolds()
@@ -393,34 +403,38 @@ fun registerWoggakVineEvents() {
     VineCutNetwork.init()
 }
 
-/** [cost] is the number of vine items the vine uses; [error] is set when no vine is made. */
-class VineResult(val error: Component?, val cost: Int)
+/** [cost] is the number of vine items the vine uses, null when no vine is made; [error] is the thought to show, if any. */
+class VineResult(val cost: Int?, val error: Component? = null)
+
+internal fun vineWontReachThought(): Component = Component.translatable("item.enderkinesis.woggak_vine.not_enough")
 
 /** Vine items for a vine between two points; one for each started [BLOCKS_PER_ITEM] blocks. */
 fun woggakVineCost(length: Double): Int = ceil(length / BLOCKS_PER_ITEM).toInt().coerceAtLeast(1)
 
+/** The longest span that [items] vine items can link; see [woggakVineCost]. */
+internal fun woggakVineReach(items: Int): Double = items * BLOCKS_PER_ITEM
+
 @OptIn(GameTickOnly::class)
 fun ServerLevel.createWoggakVine(a: VinePoint, b: VinePoint, available: Int): VineResult {
-    fun fail(key: String, vararg args: Any) = VineResult(Component.translatable("item.enderkinesis.woggak_vine.$key", *args), 0)
-    val (worldA, start) = attachment(a) ?: return fail("no_ship")
-    val (worldB, end) = attachment(b) ?: return fail("no_ship")
+    val (worldA, start) = attachment(a) ?: return VineResult(null)
+    val (worldB, end) = attachment(b) ?: return VineResult(null)
     val length = worldA.distance(worldB)
-    if (length < MIN_LENGTH) return fail("too_short")
+    if (length < MIN_LENGTH) return VineResult(null)
     val cost = woggakVineCost(length)
-    if (cost > available) return fail("not_enough", cost)
+    if (cost > available) return VineResult(null, vineWontReachThought())
 
-    val path = sagPath(worldA, worldB)
-    val chain = makeVineChain(path, start, end) ?: return fail("unsupported")
+    val path = newVinePath(worldA, worldB)
+    val chain = makeVineChain(path, start, end) ?: return VineResult(null)
     addVine(WoggakVine(newVineId(), chain.id, WoggakVineAnchor(a), WoggakVineAnchor(b)), path)
-    return VineResult(null, cost)
+    return VineResult(cost)
 }
 
-/** The laid-out path of a new vine from [a] to [b]: a parabola that sags by [fraction] of the span. */
-internal fun sagPath(a: Vector3dc, b: Vector3dc, fraction: Double = SAG_FRACTION): List<Vector3dc> {
-    val sag = a.distance(b) * fraction
-    return List(PATH_POINTS) { i ->
-        val t = i / (PATH_POINTS - 1.0)
-        Vector3d(a).lerp(b, t).sub(0.0, 4.0 * sag * t * (1.0 - t), 0.0)
+/** The path of a new vine from [a] to [b], clear of blocks where it can be. */
+private fun ServerLevel.newVinePath(a: Vector3dc, b: Vector3dc): List<Vector3dc> {
+    val obstacles = vineObstacles(this).apply { findShips(this@newVinePath, a, b) }
+    return VineRoute(obstacles).run {
+        lay(a, b, VINE_SAG, newVineLength(a.distance(b)), MAX_ROUTE_TESTS)
+        toPath()
     }
 }
 
@@ -495,7 +509,7 @@ private fun ServerLevel.tickWoggakVines() {
     rebuildLoadedVines(data)
     data.collider.clear()
     tickVineThrows(data)
-    tickVineCaptures(data)
+    tickVineStrikes(data)
     tickVineHolds(data)
     tickVineReels(data)
     tickVineRiders(data)
@@ -542,7 +556,7 @@ private fun ServerLevel.tickWoggakVines() {
         }
         if (vine.fadeStart >= 0 && gameTime - vine.fadeStart >= WOGGAK_VINE_FADE_TICKS) {
             if (vine.dropsOnFade && vine.burns.isEmpty()) dropFadedVine(chain, vine.reelCredit)
-            puffVine(chain)
+            puffVine(chain, vine.parts)
             if (!world.deleteChain(vine.chain)) LOG.warn("Woggak Vine {} was already removed", vine.chain.value)
             data.removeAt(i); count--; topology = true
             continue
@@ -558,6 +572,7 @@ private fun ServerLevel.tickWoggakVines() {
     publishJointPairs(data)
     if (data.anchorsDirty) {
         data.anchorsDirty = false
+        onBodyLinksChanged()
         if (data.startFadeOfUnanchored(gameTime) { isJointWaiting(data, it) }) data.setDirty()
     }
     flushVineSync(data)
@@ -583,7 +598,7 @@ private fun ServerLevel.releaseIfLost(chain: ServerChain, end: ChainEnd, anchor:
 }
 
 /** False while the chunk is not ready: Level.getBlockState blocks the server thread until a pending chunk loads. */
-private fun ServerLevel.isAnchorBlockGone(pos: BlockPos): Boolean {
+internal fun ServerLevel.isAnchorBlockGone(pos: BlockPos): Boolean {
     if (isOutsideBuildHeight(pos)) return false
     val chunk = chunkSource.getChunkNow(SectionPos.blockToSectionCoord(pos.x), SectionPos.blockToSectionCoord(pos.z))
         ?: return false

@@ -8,23 +8,16 @@ import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.world.entity.player.Player
 import org.joml.Vector3d
 import org.shipwrights.enderkinesis.vine.ThrowFlight
-import org.shipwrights.enderkinesis.vine.VINE_TARGET_SPACING
 import org.shipwrights.enderkinesis.vine.WOGGAK_VINE_THROW_END
 import org.shipwrights.enderkinesis.vine.WOGGAK_VINE_THROW_START
 import org.shipwrights.enderkinesis.vine.clientVineHold
 import org.shipwrights.enderkinesis.vine.handPoint
 import org.shipwrights.enderkinesis.vine.stepFlight
-import kotlin.math.sqrt
 
 /** Rule 2 backstop: a landed flight hands over to its vine after this many ticks, even with no frame of the let-go. */
 private const val MAX_LANDING_TICKS = 40
 /** Rule 2 cap on flights at one time; a full list drops the oldest. */
 private const val MAX_FLIGHTS = 32
-/** A shorter last link than this joins the link before it. */
-private const val MIN_LAST_LINK = 0.05
-private const val MIN_ROPE = 1e-3
-/** The drawn vine goes from the last stand-in shape to the real chain over this time, so the hand-off shows no jump. */
-private const val HANDOFF_BLEND_NANOS = 150e6
 
 /**
  * Flies the thrown tips from the server's start packets, and draws a stand-in rope for the whole flight. The real
@@ -44,26 +37,11 @@ object VineThrowClient {
     }
 
     val flights = ArrayList<Flight>()
+    private val path = RopePath()
     /** The last [sampleRope] result, xyz per node. */
-    var rope = DoubleArray(0)
-        private set
-    private var raw = DoubleArray(0)
+    val rope: DoubleArray get() = path.rope
     private val hidden = LongOpenHashSet()
-    private val blends = Long2ObjectOpenHashMap<Blend>()
-
-    /** A landed flight's last stand-in nodes, with their arc-length share from the hand. */
-    private class Blend(val points: DoubleArray, val count: Int, val start: Long) {
-        val along = DoubleArray(count)
-
-        init {
-            var total = 0.0
-            for (i in 1 until count) {
-                total += distance(points, i - 1, i)
-                along[i] = total
-            }
-            if (total > 0.0) for (i in 1 until count) along[i] /= total
-        }
-    }
+    private val blends = Long2ObjectOpenHashMap<RopeBlend>()
 
     /** True while the real vine of [chain] stays hidden behind a flight's stand-in rope. */
     fun hides(chain: Long): Boolean = hidden.contains(chain)
@@ -118,51 +96,23 @@ object VineThrowClient {
 
     private fun handOver(level: ClientLevel, f: Flight) {
         val count = sampleRope(level, f, 1f)
-        // Rule 2: a vine that went before it drew leaves its blend; a full map starts again.
-        if (blends.size >= MAX_FLIGHTS) blends.clear()
-        if (count >= 2) blends.put(f.chain, Blend(rope.copyOf(count * 3), count, System.nanoTime()))
+        blendFrom(f.chain, rope, count)
         f.shown = true
         drop(f)
     }
 
-    /**
-     * Mixes the last stand-in shape into the [count] drawn nodes of [chain] in [out] for a short time after the hand-off.
-     * Each node takes the stand-in point at its own arc-length share, as the two have other node counts.
-     */
+    /** The vine of [chain] starts from the stand-in shape in the first [count] nodes of [nodes]. */
+    internal fun blendFrom(chain: Long, nodes: DoubleArray, count: Int) {
+        if (count < 2) return
+        // Rule 2: a vine that went before it drew leaves its blend; a full map starts again.
+        if (blends.size >= MAX_FLIGHTS) blends.clear()
+        blends.put(chain, RopeBlend().take(nodes, count))
+    }
+
+    /** Mixes the last stand-in shape into the [count] drawn nodes of [chain] in [out] for a short time after the hand-off. */
     fun blendInto(chain: Long, out: DoubleArray, count: Int) {
         if (blends.isEmpty() || count < 2) return
-        val b = blends.get(chain) ?: return
-        val left = 1.0 - (System.nanoTime() - b.start) / HANDOFF_BLEND_NANOS
-        if (left <= 0.0) {
-            blends.remove(chain)
-            return
-        }
-        val w = left * left * (3.0 - 2.0 * left)
-        var total = 0.0
-        for (i in 1 until count) total += distance(out, i - 1, i)
-        if (total < MIN_ROPE) return
-        var along = 0.0
-        var px = out[0]; var py = out[1]; var pz = out[2]
-        var j = 0
-        for (i in 0 until count) {
-            val k = i * 3
-            val x = out[k]; val y = out[k + 1]; val z = out[k + 2]
-            if (i > 0) {
-                val dx = x - px; val dy = y - py; val dz = z - pz
-                along += sqrt(dx * dx + dy * dy + dz * dz)
-            }
-            px = x; py = y; pz = z
-            val share = along / total
-            // share only grows, so j only moves forward and stays under b.count.
-            while (j < b.count - 2 && b.along[j + 1] < share) j++
-            val span = b.along[j + 1] - b.along[j]
-            val s = if (span > 0.0) ((share - b.along[j]) / span).coerceIn(0.0, 1.0) else 0.0
-            val a = j * 3
-            for (c in 0 until 3) {
-                val target = b.points[a + c] + (b.points[a + 3 + c] - b.points[a + c]) * s
-                out[k + c] += (target - out[k + c]) * w
-            }
-        }
+        if (blends.get(chain)?.mixInto(out, count) == false) blends.remove(chain)
     }
 
     fun tick(level: ClientLevel) {
@@ -196,7 +146,7 @@ object VineThrowClient {
         if (f.shown) return 0
         val points = f.flight.points
         val n = maxOf(f.flight.count, 2)
-        if (raw.size < n * 3) raw = DoubleArray(n * 3)
+        val raw = path.reserve(n)
         val thrower = level.getEntity(f.throwerId) as? Player
         if (thrower != null) {
             val hand = handPoint(
@@ -213,42 +163,6 @@ object VineThrowClient {
         raw[k] = f.previousTip.x + (tip.x - f.previousTip.x) * t
         raw[k + 1] = f.previousTip.y + (tip.y - f.previousTip.y) * t
         raw[k + 2] = f.previousTip.z + (tip.z - f.previousTip.z) * t
-        return resample(n)
+        return path.resample(n)
     }
-
-    /** The [n] raw points as nodes [VINE_TARGET_SPACING] apart from the first, and the last point; into [rope]. */
-    private fun resample(n: Int): Int {
-        var total = 0.0
-        for (i in 0 until n - 1) total += segment(i)
-        if (total < MIN_ROPE) return 0
-        val nodes = (total / VINE_TARGET_SPACING).toInt() + 2
-        if (rope.size < nodes * 3) rope = DoubleArray(nodes * 3)
-        var count = 0
-        var nextAt = 0.0
-        var along = 0.0
-        for (i in 0 until n - 1) {
-            val length = segment(i)
-            // Each segment takes the nodes that fall in it; nextAt grows by one spacing per node, so this ends.
-            while (nextAt <= along + length && nextAt < total - MIN_LAST_LINK) {
-                val s = if (length > 0.0) (nextAt - along) / length else 0.0
-                val a = i * 3
-                rope[count * 3] = raw[a] + (raw[a + 3] - raw[a]) * s
-                rope[count * 3 + 1] = raw[a + 1] + (raw[a + 4] - raw[a + 1]) * s
-                rope[count * 3 + 2] = raw[a + 2] + (raw[a + 5] - raw[a + 2]) * s
-                count++
-                nextAt += VINE_TARGET_SPACING
-            }
-            along += length
-        }
-        val last = (n - 1) * 3
-        rope[count * 3] = raw[last]; rope[count * 3 + 1] = raw[last + 1]; rope[count * 3 + 2] = raw[last + 2]
-        return count + 1
-    }
-
-    private fun segment(i: Int): Double = distance(raw, i, i + 1)
-}
-
-private fun distance(p: DoubleArray, a: Int, b: Int): Double {
-    val dx = p[b * 3] - p[a * 3]; val dy = p[b * 3 + 1] - p[a * 3 + 1]; val dz = p[b * 3 + 2] - p[a * 3 + 2]
-    return sqrt(dx * dx + dy * dy + dz * dz)
 }

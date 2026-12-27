@@ -17,6 +17,7 @@ import net.minecraft.world.phys.shapes.VoxelShape
 import org.joml.Vector3d
 import org.shipwrights.enderkinesis.EnderkinesisMod
 import org.shipwrights.enderkinesis.physics.physicsStepSeconds
+import org.shipwrights.enderkinesis.util.TICKS_PER_SECOND
 import org.shipwrights.enderkinesis.util.gravity
 import org.shipwrights.enderkinesis.util.hitboxMass
 import org.valkyrienskies.core.api.VsBeta
@@ -33,7 +34,6 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-private const val TICKS_PER_SECOND = 20.0
 internal const val SECONDS_PER_TICK = 1.0 / TICKS_PER_SECOND
 /** Blocked movement under this, in blocks per tick, is rounding in the collision code, not a contact. */
 internal const val MIN_BLOCKED = 1e-4

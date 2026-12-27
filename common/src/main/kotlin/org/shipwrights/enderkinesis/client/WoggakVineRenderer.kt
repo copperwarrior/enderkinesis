@@ -31,12 +31,14 @@ import org.joml.Matrix4f
 import org.joml.Vector3d
 import org.joml.Vector3dc
 import org.joml.Vector3f
+import org.joml.primitives.AABBd
 import org.shipwrights.enderkinesis.registry.EKParticles
 import org.shipwrights.enderkinesis.vine.BLOCK_END
 import org.shipwrights.enderkinesis.vine.BLOCK_START
 import org.shipwrights.enderkinesis.vine.JOINED_END
 import org.shipwrights.enderkinesis.vine.JOINED_START
 import org.shipwrights.enderkinesis.vine.MAX_VINE_BURN_FRONTS
+import org.shipwrights.enderkinesis.vine.NO_THINNING
 import org.shipwrights.enderkinesis.vine.SHIP_END
 import org.shipwrights.enderkinesis.vine.SHIP_START
 import org.shipwrights.enderkinesis.vine.VINE_HALF_WIDTH
@@ -47,6 +49,11 @@ import org.shipwrights.enderkinesis.vine.VINE_SHAPE_NONE
 import org.shipwrights.enderkinesis.vine.VINE_SHAPE_PARKED
 import org.shipwrights.enderkinesis.vine.VINE_SHAPE_SEED
 import org.shipwrights.enderkinesis.vine.VINE_TARGET_SPACING
+import org.shipwrights.enderkinesis.vine.FineRope
+import org.shipwrights.enderkinesis.vine.VineBends
+import org.shipwrights.enderkinesis.vine.curvePoint
+import org.shipwrights.enderkinesis.vine.fineParts
+import org.shipwrights.enderkinesis.vine.VinePoint
 import org.shipwrights.enderkinesis.vine.VineSplit
 import org.shipwrights.enderkinesis.vine.clientVineCollider
 import org.shipwrights.enderkinesis.vine.rayHitsSegment
@@ -55,6 +62,7 @@ import org.shipwrights.enderkinesis.vine.WOGGAK_VINE_FADE_TICKS
 import org.shipwrights.enderkinesis.vine.WOGGAK_VINE_FORGET
 import org.shipwrights.enderkinesis.vine.WOGGAK_VINE_PUSH
 import org.shipwrights.enderkinesis.vine.WOGGAK_VINE_SYNC
+import org.shipwrights.enderkinesis.util.TICKS_PER_SECOND
 import org.shipwrights.enderkinesis.util.gravity
 import org.valkyrienskies.core.api.chains.ChainId
 import org.valkyrienskies.core.api.chains.ClientChain
@@ -62,6 +70,7 @@ import org.valkyrienskies.core.api.chains.QueryableChainData
 import org.valkyrienskies.core.api.particles.ClientVsParticle
 import org.valkyrienskies.core.api.particles.QueryableParticleData
 import org.valkyrienskies.core.api.ships.ClientShip
+import org.valkyrienskies.mod.common.getShipsIntersecting
 import org.valkyrienskies.mod.common.shipObjectWorld
 import kotlin.math.PI
 import kotlin.math.abs
@@ -80,6 +89,7 @@ object WoggakVineRenderer {
     private val ROPE_FILE = ResourceLocation("enderkinesis", "textures/block/woggak_vine_rope.png")
     private val BURN = ResourceLocation("enderkinesis", "block/woggak_vine_burn")
     private val NO_BURNING = IntArray(0)
+    private val NO_NODES = IntArray(0)
     private val SOLID: RenderType = RenderType.entityCutout(InventoryMenu.BLOCK_ATLAS)
     private val LEAVES = Array(LEAF_VARIANTS) { ResourceLocation("enderkinesis", "block/woggak_vine_leaf_$it") }
     private val LEAF_FILES = Array(LEAF_VARIANTS) { ResourceLocation("enderkinesis", "textures/block/woggak_vine_leaf_$it.png") }
@@ -122,16 +132,20 @@ object WoggakVineRenderer {
      */
     @Suppress("LongParameterList") // One synced vine: ids, fade, flags and what holds each end.
     private class ClientVine(
-        val key: Long, val id: ChainId, val chunk: Long, val fadeStart: Long, val joinedEnds: Int,
+        val key: Long, val id: ChainId, val chunk: Long, val fadeStart: Long, var joinedEnds: Int,
         val startTarget: Long?, val startNode: Int, val startAnchor: Hold?,
         val endTarget: Long?, val endNode: Int, val endAnchor: Hold?,
         val spacing: Double = VINE_TARGET_SPACING,
         /** Over zero on a vine whose chain the server took out of physics; it draws frozen at this rest length. */
         val parkedRest: Double = 0.0,
         val width: Double = VINE_WIDTH,
-        /** The chain links that burn now; the server sends the vine again at each burn step. */
+        /** The fine links that burn now; the server sends the vine again at each burn step. */
         val burning: IntArray = NO_BURNING,
+        /** The thinner steps this vine starts with, or [NO_THINNING]. */
+        val thinning: Int = NO_THINNING,
     ) {
+        /** The nodes from which a thinning vine is one step thinner. */
+        var thinNodes = NO_NODES
         val halfWidth: Double get() = width * 0.5
         val parked: Boolean get() = parkedRest > 0.0
         val startHold: Hold? get() = startAnchor?.takeIf { it.ship != null }
@@ -142,6 +156,15 @@ object WoggakVineRenderer {
         val endFree: Boolean get() = (joinedEnds and FIXED_END) == 0
         val bothFixed: Boolean get() = !startFree && !endFree
         var frames = VineFrames()
+        private val chainParts = fineParts(spacing)
+        /** Fine links in one node step; a vine on the path it was made along has its nodes close already. */
+        val parts: Int get() = if (frames.frozen && !parked) 1 else chainParts
+        /** Blocks in one fine link. */
+        val fineSpacing: Double get() = spacing / chainParts
+        val bends = if (chainParts > 1) VineBends(width, ::blockShape) else null
+        /** The ship whose blocks bend this vine, or null for the world. */
+        var bendShip: ClientShip? = null
+        var bendTick = -1L
         // Per link, then the start and end knots; sampled once per client tick, so light lags by up to one tick.
         var lights = IntArray(0)
         var lightTick = -1L
@@ -175,6 +198,10 @@ object WoggakVineRenderer {
     private val byChunk = HashMap<Long, ArrayList<ClientVine>>()
     /** Stand-in vines of the thrown tips in flight, by flight id. */
     private val flightVines = Long2ObjectOpenHashMap<ClientVine>()
+    /** Stand-in vines of the ropes in [VineStrikeClient], by vine key. */
+    private val strikeVines = Long2ObjectOpenHashMap<ClientVine>()
+    /** Stand-in vines from a marked point to a hand, by [HandVineClient.HandVine.key]. */
+    private val handVines = Long2ObjectOpenHashMap<ClientVine>()
     private var positions = DoubleArray(0)
     private var targetPositions = DoubleArray(0)
     private var copiedTarget: ChainId? = null
@@ -199,6 +226,8 @@ object WoggakVineRenderer {
     // Per node, the unit bend direction in frame axes (A, B) and the miter stretch minus one.
     private var miters = DoubleArray(0)
     private var smoothPositions = DoubleArray(0)
+    private val fineRope = FineRope()
+    private val bendBox = AABBd()
     // Per render node, the source link it starts; per source node, its render node.
     private var segLink = IntArray(0)
     private var linkFirst = IntArray(0)
@@ -318,10 +347,25 @@ object WoggakVineRenderer {
             }
             byKey[vine.key] = vine
             list.add(vine)
+            if (prior == null && vine.frames.frozen && !vine.parked) takeFromHand(vine)
         }
         old?.forEach { if (byKey[it.key] === it) byKey.remove(it.key) }
         if (list.isEmpty()) byChunk.remove(chunk)
         rebuildVineList()
+    }
+
+    /** A new [vine] that starts at the mark in a player's hand goes on from the shape and twist of the vine drawn there. */
+    private fun takeFromHand(vine: ClientVine) {
+        val held = HandVineClient.takeOver { vine.startsAt(it) } ?: return
+        VineThrowClient.blendFrom(vine.id.value, held.curve.nodes, held.curve.count)
+        handVines.remove(held.key)?.let { vine.seedSide.set(it.seedSide) }
+    }
+
+    private fun ClientVine.startsAt(mark: VinePoint): Boolean {
+        val joint = mark.joint
+        if (joint != null) return startTarget == joint.vine && startNode == joint.node
+        val hold = startAnchor ?: return false
+        return hold.ship == mark.shipId && hold.block == mark.block && hold.point == mark.local
     }
 
     private fun retire(prior: ClientVine, pieces: LongArray, chains: QueryableChainData<ClientChain>?) {
@@ -391,7 +435,19 @@ object WoggakVineRenderer {
         vines.clear()
         byId.clear()
         for (list in byChunk.values) vines.addAll(list)
-        for (vine in vines) if (!vine.parked) byId[vine.id] = vine
+        for (vine in vines) {
+            if (!vine.parked) byId[vine.id] = vine
+            vine.thinNodes = NO_NODES
+        }
+        for (vine in vines) {
+            thinAt(vine.startTarget, vine.startNode)
+            thinAt(vine.endTarget, vine.endNode)
+        }
+    }
+
+    private fun thinAt(target: Long?, node: Int) {
+        val vine = byKey[target ?: return] ?: return
+        if (vine.thinning != NO_THINNING) vine.thinNodes += node
     }
 
     private fun FriendlyByteBuf.readVine(chunk: Long): ClientVine {
@@ -409,6 +465,8 @@ object WoggakVineRenderer {
         require(spacing.isFinite() && spacing > 0) { "Bad Woggak Vine spacing $spacing" }
         val width = readDouble()
         require(validVineWidth(width)) { "Bad Woggak Vine width $width" }
+        val thinning = readVarInt() + NO_THINNING
+        require(thinning >= NO_THINNING) { "Bad Woggak Vine thinning $thinning" }
         val burnCount = readVarInt()
         require(burnCount in 0..MAX_VINE_BURN_FRONTS) { "Bad Woggak Vine burn count $burnCount" }
         val burning = if (burnCount == 0) NO_BURNING else IntArray(burnCount) { readVarInt() }
@@ -416,18 +474,18 @@ object WoggakVineRenderer {
             VINE_SHAPE_NONE ->
                 ClientVine(
                     key, id, chunk, fadeStart, joined, startTarget, startNode, startAnchor, endTarget, endNode, endAnchor, spacing,
-                    width = width, burning = burning,
+                    width = width, burning = burning, thinning = thinning,
                 )
             VINE_SHAPE_SEED -> ClientVine(
                 key, id, chunk, fadeStart, joined, startTarget, startNode, startAnchor, endTarget, endNode, endAnchor, spacing,
-                width = width, burning = burning,
+                width = width, burning = burning, thinning = thinning,
             ).also { readFrozenNodes(it.frames) }
             VINE_SHAPE_PARKED -> {
                 val rest = readDouble()
                 require(rest.isFinite() && rest > 0) { "Bad parked Woggak Vine rest length $rest" }
                 ClientVine(
                     key, id, chunk, fadeStart, joined, startTarget, startNode, startAnchor, endTarget, endNode, endAnchor, spacing, rest, width,
-                    burning,
+                    burning, thinning,
                 ).also { readFrozenNodes(it.frames) }
             }
             else -> throw IllegalArgumentException("Bad Woggak Vine shape $shape")
@@ -464,6 +522,30 @@ object WoggakVineRenderer {
         clock.clear()
         clientVineCollider.clear()
         flightVines.clear()
+        strikeVines.clear()
+        handVines.clear()
+    }
+
+    fun forgetHandVine(key: Long) {
+        handVines.remove(key)
+    }
+
+    fun forgetStrikeVine(key: Long) {
+        strikeVines.remove(key)
+    }
+
+    /** The real vine [key] starts with the twist of its stand-in, so the rope does not roll at the hand-off. */
+    fun adoptStrikeVine(key: Long) {
+        val drawn = strikeVines.remove(key) ?: return
+        byKey[key]?.seedSide?.set(drawn.seedSide)
+    }
+
+    fun isSynced(key: Long): Boolean = byKey.containsKey(key)
+
+    /** True once VS sent a frame of vine [key]'s chain; before that, the vine only has the path it was made along. */
+    fun showsChain(level: ClientLevel, key: Long): Boolean {
+        val vine = byKey[key] ?: return false
+        return vine.parked || (vine.frames.newestTick >= 0 && level.shipObjectWorld.allChains.getById(vine.id) != null)
     }
 
     /** Forgets the stand-in vine of a flight that [VineThrowClient] dropped. */
@@ -501,7 +583,7 @@ object WoggakVineRenderer {
             val count = level.shapeNodes(vine, chains, at, clock.horizon, drawn = false)
             if (count >= 2) clientVineCollider.add(chain, positions, count, vine.joinedEnds, shownAt, vine.halfWidth)
             if (count >= 3) level.maybeDrip(vine, chain, count)
-            if (count >= 2 && vine.burning.isNotEmpty()) VineBurnClient.effects(level, vine.id.value, positions, count, vine.burning)
+            if (count >= 2 && vine.burning.isNotEmpty()) VineBurnClient.effects(level, vine.id.value, positions, count, vine.burning, vine.parts)
         }
     }
 
@@ -556,7 +638,9 @@ object WoggakVineRenderer {
         poseStack: PoseStack, buffers: MultiBufferSource,
         cameraX: Double, cameraY: Double, cameraZ: Double, partialTicks: Float,
     ) {
-        if (vines.isEmpty() && retiring.isEmpty() && VineThrowClient.flights.isEmpty()) return
+        if (vines.isEmpty() && retiring.isEmpty() && VineThrowClient.flights.isEmpty() && VineStrikeClient.strikes.isEmpty() &&
+            HandVineClient.marked.isEmpty()
+        ) return
         val mc = Minecraft.getInstance()
         val level = mc.level ?: return
         val chains = level.shipObjectWorld.allChains
@@ -579,15 +663,17 @@ object WoggakVineRenderer {
         loadPose(matrix, poseStack.last().normal())
         camX = cameraX; camY = cameraY; camZ = cameraZ
         frustum.set(viewProj.set(RenderSystem.getProjectionMatrix()).mul(matrix), false)
+        VineStrikeClient.pose(level, partialTicks)
 
         for (vine in vines) {
-            if (heldBack.contains(vine.key) || VineThrowClient.hides(vine.id.value)) continue
+            if (vine.isHidden()) continue
             val status = chains.getById(vine.id)?.status
             // A new vine draws its seed path until VS sends its chain.
             if (status == null && !vine.frames.frozen) continue
             val count = level.shapeNodes(vine, chains, at, clock.horizon, drawn = true)
             if (count < 2) continue
             VineThrowClient.blendInto(vine.id.value, positions, count)
+            VineStrikeClient.blendInto(vine.key, positions, count)
             if (!inFrustum(count)) continue
             level.drawOne(mc, buffers, vine, status?.brokenLinks ?: emptySet(), status?.currentRestLength ?: vine.parkedRest, count, rope, time)
         }
@@ -600,16 +686,60 @@ object WoggakVineRenderer {
             level.drawOne(mc, buffers, r.vine, status?.brokenLinks ?: r.broken, status?.currentRestLength ?: r.rest, count, rope, time)
         }
         level.drawFlights(buffers, rope, partialTicks)
+        level.drawStrikes(mc, buffers, rope, time)
+        level.drawHandVines(mc, buffers, rope, chains, time, partialTicks)
         for (s in beardStashes) s.flush(buffers)
     }
 
-    /** Draws [vine], whose [count] chain nodes are in [positions]: rope, leaves, decor and the grey fade. */
+    /** True while a stand-in or an older vine is drawn in this vine's place. */
+    private fun ClientVine.isHidden(): Boolean =
+        heldBack.contains(key) || VineThrowClient.hides(id.value) || VineStrikeClient.hides(key)
+
+    /**
+     * Puts the fine nodes of a light [vine], whose [count] chain nodes are in [positions], there instead; returns the
+     * node count. From here on a light vine draws and picks as a normal vine. [brokenFlags] is for its fine links.
+     */
+    private fun ClientLevel.refine(vine: ClientVine, count: Int, hasBroken: Boolean): Int {
+        val bends = vine.bends ?: return count
+        if (vine.parts == 1) return count
+        if (vine.bendTick != clientTicks) {
+            vine.bendTick = clientTicks
+            findBendShip(vine, bends, count)
+        }
+        val transform = vine.bendShip?.renderTransform
+        bends.moveTo(transform?.worldToShip, transform?.shipToWorld, clientTicks)
+        val fine = fineRope.lay(positions, count, vine.parts, if (hasBroken) brokenFlags else null, bends)
+        if (positions.size < fine * 3) positions = DoubleArray(fine * 3)
+        System.arraycopy(fineRope.nodes, 0, positions, 0, fine * 3)
+        return fine
+    }
+
+    private fun ClientLevel.findBendShip(vine: ClientVine, bends: VineBends, count: Int) {
+        bendBox.setMin(positions[0], positions[1], positions[2]).setMax(positions[0], positions[1], positions[2])
+        for (n in 1 until count) bendBox.union(positions[n * 3], positions[n * 3 + 1], positions[n * 3 + 2])
+        val held = vine.endHold?.ship ?: vine.startHold?.ship
+        var near: ClientShip? = null
+        for (ship in getShipsIntersecting(bendBox)) {
+            if (ship !is ClientShip) continue
+            if (near == null || ship.id == held) near = ship
+        }
+        if (near?.id != vine.bendShip?.id) bends.clear()
+        vine.bendShip = near
+    }
+
+    private fun blockShape(pos: BlockPos): VoxelShape? {
+        val level = Minecraft.getInstance().level ?: return null
+        return level.getBlockState(pos).getCollisionShape(level, pos)
+    }
+
+    /** Draws [vine], whose [chainNodes] chain nodes are in [positions]: rope, leaves, decor and the grey fade. */
     @Suppress("LongParameterList") // Minecraft, buffers, the vine, its broken links and rest length, the node count, rope sprite and time.
     private fun ClientLevel.drawOne(
-        mc: Minecraft, buffers: MultiBufferSource, vine: ClientVine, broken: Set<Int>, rest: Double, count: Int,
+        mc: Minecraft, buffers: MultiBufferSource, vine: ClientVine, broken: Set<Int>, rest: Double, chainNodes: Int,
         rope: TextureAtlasSprite, time: Double,
     ) {
-        val hasBroken = broken.copyBroken(count)
+        val hasBroken = broken.copyBroken(chainNodes, vine.parts)
+        val count = refine(vine, chainNodes, hasBroken)
         val sampleLight = takeLights(vine, count)
         val tight = if (hasBroken) 0.0 else tightness(vine, rest, count)
         val drawn = drawRope(buffers, vine, count, rope, hasBroken, tight, sampleLight)
@@ -663,6 +793,7 @@ object WoggakVineRenderer {
         computeFrames(vine, drawn)
         computeMiters(drawn)
         computeWidths(drawn, tight)
+        thinSteps(vine, count, drawn)
         prepareView(drawn)
         out = buffers.getBuffer(SOLID)
         u0 = rope.u0; u1 = rope.u1; v0 = rope.v0; v1 = rope.v1
@@ -691,6 +822,91 @@ object WoggakVineRenderer {
 
     /** A stand-in vine with two free ends, which keeps a flight's frame seed and light cache between draws. */
     private fun flightVine(key: Long) = ClientVine(key, ChainId(0L), 0L, -1L, 0, null, 0, null, null, 0, null)
+
+    /** The ropes of each Ritual of Capturing strike whose real vines do not show yet. */
+    private fun ClientLevel.drawStrikes(mc: Minecraft, buffers: MultiBufferSource, sprite: TextureAtlasSprite, time: Double) {
+        for (strike in VineStrikeClient.strikes) for (i in strike.ropes.indices) {
+            val rope = strike.ropes[i]
+            val count = rope.shape.count
+            if (rope.phase != VineStrikeClient.Phase.DRAWN || count < 2) continue
+            if (positions.size < count * 3) positions = DoubleArray(count * 3)
+            System.arraycopy(rope.shape.nodes, 0, positions, 0, count * 3)
+            if (!inFrustum(count)) continue
+            drawOne(mc, buffers, strikeVine(strike, i), emptySet(), rope.shape.restLength, count, sprite, time)
+        }
+    }
+
+    /** The stand-in vine of rope [index]; at its landing the rope gets a new one that the hull holds. */
+    private fun strikeVine(strike: VineStrikeClient.Strike, index: Int): ClientVine {
+        val rope = strike.ropes[index]
+        val old = strikeVines.get(rope.plan.vineId)
+        if (old != null && old.endFree != rope.landed) return old
+        val plan = rope.plan
+        val anchor = plan.anchor
+        val startFlag = anchor?.startFlag() ?: JOINED_START
+        val vine = ClientVine(
+            plan.vineId, ChainId(0L), 0L, -1L, startFlag or (if (rope.landed) SHIP_END else 0),
+            null, 0, anchor?.toHold(), null, 0, if (rope.landed) plan.latch.toHold() else null,
+            plan.spacing, width = plan.width, thinning = if (plan.isTrunk) 0 else NO_THINNING,
+        )
+        if (plan.isTrunk) vine.thinNodes = strike.splitNodes(index)
+        old?.let(vine::keepFrameTiming)
+        strikeVines.put(plan.vineId, vine)
+        return vine
+    }
+
+    /** The vine from the marked point of a half-done link to the hand that holds the item. */
+    @Suppress("LongParameterList") // Minecraft, buffers, rope sprite, the chains and the two times.
+    private fun ClientLevel.drawHandVines(
+        mc: Minecraft, buffers: MultiBufferSource, sprite: TextureAtlasSprite, chains: QueryableChainData<ClientChain>, time: Double,
+        partialTicks: Float,
+    ) {
+        val marked = HandVineClient.marked
+        for (i in marked.indices) {
+            val held = marked[i]
+            if (!held.shown || !findMark(held.mark, chains, point)) {
+                held.hide()
+                continue
+            }
+            held.lay(this, point, partialTicks)
+            val count = held.curve.count
+            if (count < 2) continue
+            if (positions.size < count * 3) positions = DoubleArray(count * 3)
+            System.arraycopy(held.curve.nodes, 0, positions, 0, count * 3)
+            if (!inFrustum(count)) continue
+            val vine = handVines.get(held.key) ?: handVine(held).also { handVines.put(held.key, it) }
+            // The hand holds the end; an end that does not come to the hand is free and has a bud.
+            vine.joinedEnds = held.mark.startFlag() or (if (held.short) 0 else BLOCK_END)
+            drawOne(mc, buffers, vine, emptySet(), held.curve.length, count, sprite, time)
+        }
+    }
+
+    private fun handVine(held: HandVineClient.HandVine): ClientVine = ClientVine(
+        held.key, ChainId(0L), 0L, -1L, 0, null, 0, if (held.mark.joint == null) held.mark.toHold() else null, null, 0, null,
+    )
+
+    /** Puts the drawn world place of [mark] into [out]; false when its ship or vine is not here. */
+    private fun ClientLevel.findMark(mark: VinePoint, chains: QueryableChainData<ClientChain>, out: Vector3d): Boolean {
+        out.set(mark.local)
+        val joint = mark.joint
+        if (joint != null) {
+            val target = byKey[joint.vine] ?: return false
+            if (positions.size < 3) positions = DoubleArray(3)
+            // A parked target has no chain to sample; the clicked place is then near enough.
+            positions[0] = out.x; positions[1] = out.y; positions[2] = out.z
+            snapToTarget(chains, target, joint.node, 0, drawAt, clock.horizon, drawn = true)
+            out.set(positions[0], positions[1], positions[2])
+            return true
+        }
+        val shipId = mark.shipId ?: return true
+        val ship = shipObjectWorld.allShips.getById(shipId) as? ClientShip ?: return false
+        ship.renderTransform.shipToWorld.transformPosition(out)
+        return true
+    }
+
+    private fun VinePoint.startFlag(): Int = if (joint != null) JOINED_START else if (shipId != null) SHIP_START else BLOCK_START
+
+    private fun VinePoint.toHold() = Hold(shipId, block, local)
 
     /** True once the vine of [chain] is synced and its VS chain is here, so a landed flight can stop drawing. */
     fun isDrawable(level: ClientLevel, chain: Long): Boolean {
@@ -725,6 +941,19 @@ object WoggakVineRenderer {
         for (i in insetStart + 1..last) {
             along += sqrt(distSq(i * 3 - 3, i * 3))
             widthScale[i] = 1.0 - TAUT_THIN * tight * sin(PI * (along / total).coerceIn(0.0, 1.0))
+        }
+    }
+
+    /** Makes a thinning vine one step thinner from each of its splits on; [drawn] render nodes for [count] fine nodes. */
+    private fun thinSteps(vine: ClientVine, count: Int, drawn: Int) {
+        if (vine.thinning == NO_THINNING) return
+        for (r in 0 until drawn) {
+            var steps = vine.thinning
+            for (node in vine.thinNodes) {
+                val fine = node * vine.parts
+                if (fine < count && linkFirst[fine] <= r) steps++
+            }
+            widthScale[r] *= 1.0 - SPLIT_THIN * minOf(steps, MAX_THIN_STEPS)
         }
     }
 
@@ -868,7 +1097,7 @@ object WoggakVineRenderer {
     private fun clamp(x: Double, lo: Double, hi: Double): Double = maxOf(lo, minOf(hi, x))
 
     /**
-     * The 8 world corners of link [link] of vine [chainId] as the last draw placed it, [margin] out from the rope
+     * The 8 world corners of fine link [link] of vine [chainId] as the last draw placed it, [margin] out from the rope
      * faces in the rotation-minimizing frame: 4 around the start node, then 4 around the end node. False when not here.
      */
     fun drawnLinkBox(chainId: Long, link: Int, margin: Double, out: DoubleArray): Boolean {
@@ -879,13 +1108,16 @@ object WoggakVineRenderer {
         if (vine == null) return false
         val chains = level.shipObjectWorld.allChains
         val chain = chains.getById(vine.id) ?: return false
-        val count = level.shapeNodes(vine, chains, drawAt, clock.horizon, drawn = true)
-        if (link !in 0 until count - 1) return false
-        val drawn = smooth(count, chain.status.brokenLinks.copyBroken(count))
+        val chainNodes = level.shapeNodes(vine, chains, drawAt, clock.horizon, drawn = true)
+        if (link !in 0 until (chainNodes - 1) * vine.parts) return false
+        val hasBroken = chain.status.brokenLinks.copyBroken(chainNodes, vine.parts)
+        val count = level.refine(vine, chainNodes, hasBroken)
+        val drawn = smooth(count, hasBroken)
         level.computeFrames(vine, drawn)
         computeMiters(drawn)
         if (widthScale.size < drawn) widthScale = DoubleArray(drawn)
         widthScale.fill(1.0, 0, drawn)
+        thinSteps(vine, count, drawn)
         val drawnHalf = half
         half = vine.halfWidth + margin
         for (end in 0..1) {
@@ -912,15 +1144,17 @@ object WoggakVineRenderer {
         var found = false
         for (i in vines.indices) {
             val vine = vines[i]
-            if (vine.fadeStart >= 0 || heldBack.contains(vine.key) || VineThrowClient.hides(vine.id.value)) continue
+            if (vine.fadeStart >= 0 || vine.isHidden()) continue
             // The collider holds the tick sample; the margin covers the move from it to the drawn frame.
             if (!clientVineCollider.rayNearVine(vine.id.value, origin, dir, best, vine.halfWidth + PICK_MOVE_MARGIN)) continue
             val chain = chains.getById(vine.id) ?: continue
-            val count = level.shapeNodes(vine, chains, drawAt, clock.horizon, drawn = true)
-            if (count < 2) continue
-            VineThrowClient.blendInto(vine.id.value, positions, count)
-            val hasBroken = chain.status.brokenLinks.copyBroken(count)
-            val drawn = smooth(count, hasBroken)
+            val chainNodes = level.shapeNodes(vine, chains, drawAt, clock.horizon, drawn = true)
+            if (chainNodes < 2) continue
+            VineThrowClient.blendInto(vine.id.value, positions, chainNodes)
+            VineStrikeClient.blendInto(vine.key, positions, chainNodes)
+            val parts = vine.parts
+            val hasBroken = chain.status.brokenLinks.copyBroken(chainNodes, parts)
+            val drawn = smooth(level.refine(vine, chainNodes, hasBroken), hasBroken)
             for (r in 0 until drawn - 1) {
                 val link = segLink[r]
                 if (hasBroken && brokenFlags[link]) continue
@@ -929,8 +1163,10 @@ object WoggakVineRenderer {
                 best = t
                 val pieces = linkFirst[link + 1] - linkFirst[link]
                 out.chainId = vine.id.value
-                out.link = link
-                out.along = ((r - linkFirst[link]) + pieceShare(r * 3, origin, dir, t)) / pieces
+                val along = ((r - linkFirst[link]) + pieceShare(r * 3, origin, dir, t)) / pieces
+                out.fineLink = link
+                out.link = link / parts
+                out.along = (link % parts + along) / parts
                 out.distance = t
                 found = true
             }
@@ -975,12 +1211,12 @@ object WoggakVineRenderer {
         (maxX - camX + margin).toFloat(), (maxY - camY + margin).toFloat(), (maxZ - camZ + margin).toFloat(),
     )
 
-    /** Copies [broken] into [brokenFlags] for the first [count] links; returns false when no link is broken. */
-    private fun Set<Int>.copyBroken(count: Int): Boolean {
+    /** Sets [brokenFlags] for the fine links of the first [count] links; returns false when no link is broken. */
+    private fun Set<Int>.copyBroken(count: Int, parts: Int): Boolean {
         if (isEmpty()) return false
-        if (brokenFlags.size < count) brokenFlags = BooleanArray(count)
-        brokenFlags.fill(false, 0, count)
-        for (link in this) if (link in 0 until count) brokenFlags[link] = true
+        if (brokenFlags.size < count * parts) brokenFlags = BooleanArray(count * parts)
+        brokenFlags.fill(false, 0, count * parts)
+        for (link in this) if (link in 0 until count) brokenFlags.fill(true, link * parts, (link + 1) * parts)
         return true
     }
 
@@ -1545,13 +1781,10 @@ object WoggakVineRenderer {
             val prev = if (i > 0 && !cut && !(hasBroken && brokenFlags[i - 1])) (i - 1) * 3 else -1
             val next = if (i < count - 2 && !cut && !(hasBroken && brokenFlags[i + 1])) (i + 2) * 3 else -1
             val k = i * 3
-            val g1 = sqrt(sqrt(distSq(k, k + 3))).coerceAtLeast(MIN_KNOT_GAP)
-            val g0 = if (prev >= 0) sqrt(sqrt(distSq(prev, k))).coerceAtLeast(MIN_KNOT_GAP) else g1
-            val g2 = if (next >= 0) sqrt(sqrt(distSq(k + 3, next))).coerceAtLeast(MIN_KNOT_GAP) else g1
             for (j in 0 until pieces) {
                 val r = linkFirst[i] + j
                 segLink[r] = i
-                curvePoint(k, prev, next, g0, g1, g2, j.toDouble() / pieces, r * 3)
+                curvePoint(positions, prev, k, k + 3, next, j.toDouble() / pieces, smoothPositions, r * 3)
             }
         }
         val last = (count - 1) * 3
@@ -1587,31 +1820,6 @@ object WoggakVineRenderer {
         val cosBend = dot / sqrt(l0Sq * l1Sq)
         for (p in 1 until MAX_CURVE_PIECES) if (cosBend >= COS_STEPS[p]) return p
         return MAX_CURVE_PIECES
-    }
-
-    /**
-     * The curve point [u] of the way along the link from node offset [k] into [smoothPositions] at [out]. A missing
-     * [prev] or [next] node (-1) is mirrored from the link, so the curve stays straight there. [g0], [g1] and [g2]
-     * are the centripetal knot gaps of the three links.
-     */
-    @Suppress("LongParameterList") // The link's nodes, its knot gaps, the fraction along and the output slot.
-    private fun curvePoint(k: Int, prev: Int, next: Int, g0: Double, g1: Double, g2: Double, u: Double, out: Int) {
-        val t1 = g0
-        val t2 = t1 + g1
-        val t3 = t2 + g2
-        val t = t1 + u * g1
-        for (a in 0..2) {
-            val p1 = positions[k + a]
-            val p2 = positions[k + 3 + a]
-            val p0 = if (prev >= 0) positions[prev + a] else 2 * p1 - p2
-            val p3 = if (next >= 0) positions[next + a] else 2 * p2 - p1
-            val a1 = ((t1 - t) * p0 + t * p1) / t1
-            val a2 = ((t2 - t) * p1 + (t - t1) * p2) / g1
-            val a3 = ((t3 - t) * p2 + (t - t2) * p3) / g2
-            val b1 = ((t2 - t) * a1 + t * a2) / t2
-            val b2 = ((t3 - t) * a2 + (t - t1) * a3) / (t3 - t1)
-            smoothPositions[out + a] = ((t2 - t) * b1 + (t - t1) * b2) / g1
-        }
     }
 
     /**
@@ -1652,7 +1860,7 @@ object WoggakVineRenderer {
         val p1 = unit(phases, 0) * 2 * PI
         val p2 = unit(phases, 16) * 2 * PI
         // The same leaves for each block on a vine with longer links.
-        val slots = (LEAF_SLOTS * vine.spacing / VINE_TARGET_SPACING).roundToInt().coerceAtLeast(1)
+        val slots = (LEAF_SLOTS * vine.fineSpacing / VINE_TARGET_SPACING).roundToInt().coerceAtLeast(1)
         for (i in 0 until count - 1) {
             if (hasBroken && brokenFlags[i]) continue
             light = lights[i]
@@ -1662,7 +1870,7 @@ object WoggakVineRenderer {
                 val h = mix(seed + (i.toLong() * slots + slot + 1) * GOLDEN)
                 val f = 0.15 + 0.7 * unit(h, 16)
                 // By link index, not drawn length, so a stretch does not move a leaf over a cluster edge.
-                if (unit(h, 0) >= clusterChance((i + f) * vine.spacing, p1, p2)) continue
+                if (unit(h, 0) >= clusterChance((i + f) * vine.fineSpacing, p1, p2)) continue
                 val along = f * pieces
                 val piece = minOf(along.toInt(), pieces - 1)
                 if (linkVisible((first + piece) * 3, LEAF_CULL_MARGIN)) leaf(first + piece, along - piece, h, grey)
@@ -1796,7 +2004,7 @@ object WoggakVineRenderer {
 
     /** Moss strands under the rope, within [BEARD_DRAW_DISTANCE] of the camera; placed by link, so they stay put. */
     private fun drawBeard(vine: ClientVine, count: Int, hasBroken: Boolean, shed: Boolean) {
-        val length = (count - 1) * vine.spacing
+        val length = (count - 1) * vine.fineSpacing
         val drop = if (vine.bothFixed) 1.0 else BEARD_FREE_SCALE
         var s = BEARD_EDGE
         var n = 0L
@@ -1804,7 +2012,7 @@ object WoggakVineRenderer {
         while (s < length - BEARD_EDGE && shedCount < SHED_MAX) {
             n++
             val h = mix(vine.key + n * GOLDEN + BEARD_SALT)
-            if (unit(h, 0) >= BEARD_SKIP && ropePoint(s, vine.spacing, count, hasBroken) && nearCamera(BEARD_DRAW_DISTANCE)) {
+            if (unit(h, 0) >= BEARD_SKIP && ropePoint(s, vine.fineSpacing, count, hasBroken) && nearCamera(BEARD_DRAW_DISTANCE)) {
                 if (shed) {
                     shedAt(EKParticles.woggakVineShedBeard(), point.x, point.y - BEARD_DROP, point.z)
                     shedCount++
@@ -2085,7 +2293,6 @@ object WoggakVineRenderer {
     private val COS_STEPS = DoubleArray(MAX_CURVE_PIECES + 1) { cos(it * CURVE_STEP) }
     /** Covers a leaf's far corner: the mitered rope face plus a full leaf diagonal. */
     private const val LEAF_CULL_MARGIN = 0.8
-    private const val MIN_KNOT_GAP = 1e-3
     private const val MIN_LINK = 1e-4
     private const val MAX_LINK_PIECES = 32
     private const val LEAF_VARIANTS = 3
@@ -2107,7 +2314,6 @@ object WoggakVineRenderer {
     private const val GREY_SIZE = 16
     private const val GREY_ROWS = 2 + LEAF_VARIANTS
     private const val GOLDEN = -0x61c8864680b583ebL
-    private const val TICKS_PER_SECOND = 20.0
     /** Blocks that the middle of a sleeping vine sways; 0 turns the sway off. */
     private const val PARKED_SWAY_AMPLITUDE = 0.12
     private const val PARKED_SWAY_RATE = 0.05
@@ -2173,4 +2379,7 @@ object WoggakVineRenderer {
     /** End-to-end distance over rest length where a span starts to thin; at 1 it has the full thinning. */
     private const val TAUT_SLACK = 0.95
     private const val TAUT_THIN = 0.15
+    /** The width share that a thinning vine loses at each split, up to [MAX_THIN_STEPS] times. */
+    private const val SPLIT_THIN = 0.13
+    private const val MAX_THIN_STEPS = 3
 }

@@ -70,6 +70,9 @@ internal class VineTip {
         internal set
     var spacing = VINE_TARGET_SPACING
         internal set
+    /** The part of the link that the bite takes, from [node] on; the whole link unless the vine is light. */
+    var biteLength = VINE_TARGET_SPACING
+        internal set
     internal var nodeHold: NodeHold? = null
     internal var partnerHold: NodeHold? = null
 }
@@ -173,6 +176,7 @@ internal fun ServerLevel.findEdibleVineTip(
     out.vineId = vine.id
     out.chain = vine.chain
     out.spacing = vine.spacing
+    out.biteLength = vine.spacing / vine.parts
     out.tipEnd = when (out.node) {
         0 -> ChainEnd.START
         out.nodeCount - 1 -> ChainEnd.END
@@ -258,13 +262,16 @@ internal fun ServerLevel.eatVineTip(tip: VineTip): Boolean {
     val vine = data.vine(tip.vineId) ?: return false
     val chain = shipObjectWorld.allChains.getById(vine.chain) ?: return false
     if (vine.chain != tip.chain || chain.status.nodeCount != tip.nodeCount) return false
-    if (!splitWoggakVine(vine, chain, false, minOf(tip.node, tip.partner))) return false
+    if (!splitWoggakVine(vine, chain, false, bittenLink(tip.node, tip.partner, vine.parts))) return false
     data.remove(vine)
     data.anchorsDirty = true
     data.jointsDirty = true
     data.setDirty()
     return true
 }
+
+/** The fine link (see [fineParts]) from [node] toward [partner]. */
+internal fun bittenLink(node: Int, partner: Int, parts: Int): Int = if (partner > node) node * parts else node * parts - 1
 
 @OptIn(GameTickOnly::class)
 private fun ServerLevel.newHold(chain: ServerChain, node: Int): NodeHold? {
@@ -309,18 +316,9 @@ private fun inedibleReason(data: WoggakVineData, vine: WoggakVine, chain: Server
         status.reel != null || data.reels.containsKey(vine.id) -> "vine reeled"
         data.throws.containsKey(vine.id) -> "vine thrown"
         data.sleep.busyChains.contains(vine.chain.value) -> "vine held or climbed"
-        data.sleep.busyVines.contains(vine.id) || isCaptureLink(data, vine.id) -> "vine captured"
         data.sleep.jointTargets.contains(vine.id) -> "another vine is joined to it"
         else -> null
     }
-}
-
-private fun isCaptureLink(data: WoggakVineData, vineId: Long): Boolean {
-    for (i in 0 until data.captures.size) {
-        val links = data.captures[i].links
-        for (j in 0 until links.size) if (links[j] == vineId) return true
-    }
-    return false
 }
 
 /** Copies the world places of [tip]'s node and partner into it; false when one is not found. */

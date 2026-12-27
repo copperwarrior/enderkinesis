@@ -3,11 +3,11 @@ package org.shipwrights.enderkinesis.vine
 import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.sounds.SoundEvent
 import net.minecraft.sounds.SoundSource
 import org.joml.Vector3d
 import org.joml.Vector3dc
 import org.shipwrights.enderkinesis.physics.physicsStepSeconds
-import org.shipwrights.enderkinesis.registry.EKSounds
 import org.shipwrights.enderkinesis.util.pointVelocity
 import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.chains.ChainEnd
@@ -25,12 +25,17 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 // Fake joint until VS exposes a chain-node endpoint: the joined end is free, and each physics tick equal and
-// opposite impulses pull it and the target node together, so both vines carry the load.
+// opposite impulses pull it and the target node together, so both chains carry the load. Woggak vines and the
+// Crepusculight's mini-chains (body/CrepusculightChains.kt) share it.
 
 /** Share of the position error removed in one physics tick; low enough that the correction does not overshoot. */
-private const val POSITION_CORRECTION = 0.2
+internal const val POSITION_CORRECTION = 0.2
 /** Share of the break impulse where a joined end starts to creak; the volume goes from this share to 1 at the break. */
 private const val STRAIN_SOUND_SHARE = 0.6
+/** The integral term holds at most this share of the break impulse. */
+private const val INTEGRAL_MAX_SHARE = 0.5
+/** Share of the integral kept for each physics tick of overshoot. */
+private const val INTEGRAL_BLEED = 0.8
 private const val STRAIN_SOUND_GAP_TICKS = 60L
 private const val STRAIN_SOUND_SPREAD_TICKS = 20
 
@@ -56,6 +61,15 @@ class VineJoint(vine: Long, node: Int, home: Long) {
     }
 }
 
+/** Which feature published a set of joint pairs; each set is replaced on its own. */
+enum class JointSource { VINES, CREPUSCULIGHT }
+
+/** When the owner of joined ends may creak again, and with which sound. Server thread only; not saved. */
+class StrainGate(private val sound: () -> SoundEvent) {
+    var nextTick = 0L
+    val soundEvent: SoundEvent get() = sound()
+}
+
 internal const val NO_CONTACTS = 0
 internal const val ALL_CONTACTS = -1
 
@@ -67,9 +81,29 @@ internal fun JointPair.restoreContacts(level: ServerLevel) {
 
 /**
  * Pulls [follower] to a point on the link from [target] to [second], at [weight] from [target]. The physics thread
- * sets [broken]; the server thread reads it and moves [weight] while a player climbs.
+ * sets [broken] past [breakForce] newtons; the server thread reads it and moves [weight] while a player climbs.
  */
-class JointPair(val follower: ParticleId, val target: ParticleId, val second: ParticleId? = null) {
+class JointPair(
+    val follower: ParticleId, val target: ParticleId, val second: ParticleId? = null,
+    val breakForce: Double = VINE_BREAK_FORCE,
+    /**
+     * 0 for a vine. Above 0, an integral term at this rate (1/s) adds to the soft pull, so a steady load (a hung
+     * lamp on a light follower) leaves no steady gap; the soft pull alone settles at load * dt^2 / (0.2 * follower mass).
+     */
+    val integralRate: Double = 0.0,
+    /** Share of the gap removed in one physics tick; a vine keeps [POSITION_CORRECTION]. */
+    val correction: Double = POSITION_CORRECTION,
+    /**
+     * 0 for a vine. Extra relative-velocity impulse as a share of the one that stops it: the base pull damps only the
+     * light follower, too little for a heavy hung load. Under 1, so a slack follower still does not reverse past it.
+     */
+    val damping: Double = 0.0,
+) {
+    // Physics thread only: the time integral of the gap, in metre-seconds.
+    internal var gapX = 0.0
+    internal var gapY = 0.0
+    internal var gapZ = 0.0
+
     @Volatile var broken = false
     @Volatile private var rate = 0.0
     @Volatile private var goal = 0.0
@@ -90,16 +124,16 @@ class JointPair(val follower: ParticleId, val target: ParticleId, val second: Pa
         strain = share
     }
 
-    /** Server: plays the creak of the strain that the physics thread kept, unless [vine] creaked a short time ago. */
-    internal fun takeStrain(level: ServerLevel, vine: WoggakVine) {
+    /** Server: plays the creak of the strain that the physics thread kept, unless [gate] creaked a short time ago. */
+    internal fun takeStrain(level: ServerLevel, gate: StrainGate) {
         val share = strain
         if (share <= 0.0) return
         // A share that the physics thread writes between these two lines is lost; the next one creaks.
         strain = 0.0
-        if (level.gameTime < vine.nextStrainTick) return
-        vine.nextStrainTick = level.gameTime + STRAIN_SOUND_GAP_TICKS + level.random.nextInt(STRAIN_SOUND_SPREAD_TICKS)
+        if (level.gameTime < gate.nextTick) return
+        gate.nextTick = level.gameTime + STRAIN_SOUND_GAP_TICKS + level.random.nextInt(STRAIN_SOUND_SPREAD_TICKS)
         level.playSound(
-            null, strainX, strainY, strainZ, EKSounds.WOGGAK_VINE_STRAIN.get(), SoundSource.BLOCKS,
+            null, strainX, strainY, strainZ, gate.soundEvent, SoundSource.BLOCKS,
             share.coerceIn(STRAIN_SOUND_SHARE, 1.0).toFloat(), 1f,
         )
     }
@@ -132,8 +166,14 @@ class JointPair(val follower: ParticleId, val target: ParticleId, val second: Pa
     }
 }
 
-// Server thread publishes, physics thread reads; each array is replaced, never changed.
-private val publishedPairs = ConcurrentHashMap<DimensionId, Array<JointPair>>()
+// Server thread publishes, physics thread reads; each array is replaced, never changed. One map for each source.
+private val publishedPairs = Array(JointSource.entries.size) { ConcurrentHashMap<DimensionId, Array<JointPair>>() }
+
+/** Replaces the joint pairs that [source] runs in this level. */
+internal fun ServerLevel.publishJointPairs(source: JointSource, pairs: List<JointPair>) {
+    val map = publishedPairs[source.ordinal]
+    if (pairs.isEmpty()) map.remove(dimensionId) else map[dimensionId] = pairs.toTypedArray()
+}
 
 /** Current world position of the joined node, or null when the target vine is gone or not loaded. */
 @OptIn(GameTickOnly::class)
@@ -161,36 +201,53 @@ internal fun ServerLevel.followJoint(chain: ServerChain, end: ChainEnd, anchor: 
     val data = woggakVines
     val vine = data.vine(joint.vine) ?: return isJointWaiting(data, joint)
     val target = shipObjectWorld.allChains.getById(vine.chain) ?: return false
+    return followTarget(chain, end, anchor.pair, target, joint.node, VINE_BREAK_FORCE) {
+        anchor.pair = it
+        data.jointsDirty = true
+    }
+}
+
+/**
+ * The shared rule of a live joint from [end] of [chain] to node [node] of [target]: a pending or suspended target
+ * keeps it, a removed or failed one lets go (false). With no [pair] yet, a new pair goes to [made].
+ */
+@OptIn(GameTickOnly::class)
+internal inline fun ServerLevel.followTarget(
+    chain: ServerChain, end: ChainEnd, pair: JointPair?, target: ServerChain, node: Int, breakForce: Double,
+    integralRate: Double = 0.0, correction: Double = POSITION_CORRECTION, damping: Double = 0.0,
+    made: (JointPair) -> Unit,
+): Boolean {
     when (target.status.lifecycle) {
         ChainLifecycle.PENDING, ChainLifecycle.SUSPENDED -> return true
         ChainLifecycle.REMOVED, ChainLifecycle.FAILED -> return false
         ChainLifecycle.ACTIVE -> Unit
     }
-    if (anchor.pair == null) {
-        // Node ids are fixed for the life of a chain, so one lookup holds until the vine is split or removed.
-        val own = chain.nodeIds
-        val other = target.nodeIds
-        if (own.isEmpty() || other.isEmpty()) return false
-        val follower = if (end == ChainEnd.START) own.first() else own.last()
-        anchor.pair = JointPair(follower, other[jointNode(joint, other.size)])
-        // The joined node sits on the target node, and a contact would push them apart. Mask 0 stops its contacts,
-        // as vs-core's ParticleChainApiTest does for a node and its anchor body; the native collideConnected is not public.
-        shipObjectWorld.allParticles.getById(follower)?.setCollisionMask(NO_CONTACTS)
-        data.jointsDirty = true
-    }
+    if (pair != null) return true
+    // Node ids are fixed for the life of a chain, so one lookup holds until the target is split or removed.
+    val own = chain.nodeIds
+    val other = target.nodeIds
+    if (own.isEmpty() || other.isEmpty()) return false
+    val follower = if (end == ChainEnd.START) own.first() else own.last()
+    made(JointPair(follower, other[jointNode(node, other.size)], breakForce = breakForce, integralRate = integralRate,
+        correction = correction, damping = damping))
+    // The joined node sits on the target node, and a contact would push them apart. Mask 0 stops its contacts,
+    // as vs-core's ParticleChainApiTest does for a node and its anchor body; the native collideConnected is not public.
+    shipObjectWorld.allParticles.getById(follower)?.setCollisionMask(NO_CONTACTS)
     return true
 }
 
 /** VS lays a rebuilt target out again, so its node count can change by one; the joint then holds its last node. */
-internal fun jointNode(joint: VineJoint, nodes: Int): Int = joint.node.coerceIn(0, nodes - 1)
+internal fun jointNode(joint: VineJoint, nodes: Int): Int = jointNode(joint.node, nodes)
+
+internal fun jointNode(node: Int, nodes: Int): Int = node.coerceIn(0, nodes - 1)
 
 /**
  * Creaks the joined ends of [vine] near their break. Player holds and riders are not read: a player is about 78 kg,
  * far below the share, so only a ship or other heavy load on a vine joint creaks.
  */
 internal fun ServerLevel.creakJoinedEnds(vine: WoggakVine) {
-    if (vine.start.isJoined) vine.start.pair?.takeStrain(this, vine)
-    if (vine.end.isJoined) vine.end.pair?.takeStrain(this, vine)
+    if (vine.start.isJoined) vine.start.pair?.takeStrain(this, vine.strainGate)
+    if (vine.end.isJoined) vine.end.pair?.takeStrain(this, vine.strainGate)
 }
 
 /** Sends the live joint pairs of this level to the physics thread when they changed. */
@@ -204,7 +261,7 @@ internal fun ServerLevel.publishJointPairs(data: WoggakVineData) {
     }
     for (hold in data.holds.values) pairs.add(hold.pair)
     for (rider in data.riding.riders.values) pairs.add(rider.pair)
-    if (pairs.isEmpty()) publishedPairs.remove(dimensionId) else publishedPairs[dimensionId] = pairs.toTypedArray()
+    publishJointPairs(JointSource.VINES, pairs)
 }
 
 @OptIn(VsBeta::class, PhysTickOnly::class)
@@ -213,15 +270,19 @@ fun registerVineJoints() {
 }
 
 fun clearVineJoints() {
-    publishedPairs.clear()
+    for (map in publishedPairs) map.clear()
 }
 
 @OptIn(PhysTickOnly::class)
 private fun PhysLevel.solveJoints(dt: Double) {
-    val pairs = publishedPairs[dimension] ?: return
-    val maxImpulse = VINE_BREAK_FORCE * dt
+    for (map in publishedPairs) map[dimension]?.let { solvePairs(it, dt) }
+}
+
+@OptIn(PhysTickOnly::class)
+private fun PhysLevel.solvePairs(pairs: Array<JointPair>, dt: Double) {
     for (pair in pairs) {
         if (pair.broken) continue
+        val maxImpulse = pair.breakForce * dt
         val a = getParticleById(pair.follower) ?: continue
         val b = getParticleById(pair.target) ?: continue
         val secondId = pair.second
@@ -235,13 +296,43 @@ private fun PhysLevel.solveJoints(dt: Double) {
         val reduced = 1.0 / (1.0 / a.mass + wb * wb / b.mass + (if (c == null) 0.0 else wc * wc / c.mass))
         if (!reduced.isFinite() || reduced <= 0.0) continue
         // Soft constraint: remove the relative velocity and a share of the gap in this tick.
-        val k = POSITION_CORRECTION / dt
-        val jx = -reduced * ((va.x() - vb.x() * wb - vc.x() * wc) + k * (pa.x() - pb.x() * wb - pc.x() * wc))
-        val jy = -reduced * ((va.y() - vb.y() * wb - vc.y() * wc) + k * (pa.y() - pb.y() * wb - pc.y() * wc))
-        val jz = -reduced * ((va.z() - vb.z() * wb - vc.z() * wc) + k * (pa.z() - pb.z() * wb - pc.z() * wc))
+        val k = pair.correction / dt
+        var jx = -reduced * ((va.x() - vb.x() * wb - vc.x() * wc) + k * (pa.x() - pb.x() * wb - pc.x() * wc))
+        var jy = -reduced * ((va.y() - vb.y() * wb - vc.y() * wc) + k * (pa.y() - pb.y() * wb - pc.y() * wc))
+        var jz = -reduced * ((va.z() - vb.z() * wb - vc.z() * wc) + k * (pa.z() - pb.z() * wb - pc.z() * wc))
+        if (pair.damping > 0.0) {
+            jx -= reduced * pair.damping * (va.x() - vb.x() * wb - vc.x() * wc)
+            jy -= reduced * pair.damping * (va.y() - vb.y() * wb - vc.y() * wc)
+            jz -= reduced * pair.damping * (va.z() - vb.z() * wb - vc.z() * wc)
+        }
+        if (pair.integralRate > 0.0) {
+            val gx = pa.x() - pb.x() * wb - pc.x() * wc
+            val gy = pa.y() - pb.y() * wb - pc.y() * wc
+            val gz = pa.z() - pb.z() * wb - pc.z() * wc
+            // Past the target the stored push only drives the overshoot, so it bleeds away instead of ringing.
+            if (gx * pair.gapX + gy * pair.gapY + gz * pair.gapZ < 0.0) {
+                pair.gapX *= INTEGRAL_BLEED; pair.gapY *= INTEGRAL_BLEED; pair.gapZ *= INTEGRAL_BLEED
+            }
+            pair.gapX += gx * dt
+            pair.gapY += gy * dt
+            pair.gapZ += gz * dt
+            val gain = reduced * k * pair.integralRate
+            var ix = -gain * pair.gapX
+            var iy = -gain * pair.gapY
+            var iz = -gain * pair.gapZ
+            // No wind-up past a share of the break impulse: a held snag must not grow into a break.
+            val iSize = sqrt(ix * ix + iy * iy + iz * iz)
+            val iMax = maxImpulse * INTEGRAL_MAX_SHARE
+            if (iSize > iMax) {
+                val s = iMax / iSize
+                ix *= s; iy *= s; iz *= s
+                pair.gapX *= s; pair.gapY *= s; pair.gapZ *= s
+            }
+            jx += ix; jy += iy; jz += iz
+        }
         val size = sqrt(jx * jx + jy * jy + jz * jz)
         if (!size.isFinite() || size <= 0.0) continue
-        // The same strength as a vine link; past it the joint lets go, as a link would.
+        // For a vine, the same strength as a vine link; past it the joint lets go, as a link would.
         if (size > maxImpulse) { pair.broken = true; continue }
         if (size >= maxImpulse * STRAIN_SOUND_SHARE) pair.recordStrain(size / maxImpulse, pa.x(), pa.y(), pa.z())
         if (a.isSleeping) a.wake()

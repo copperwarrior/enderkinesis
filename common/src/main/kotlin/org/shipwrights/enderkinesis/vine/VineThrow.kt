@@ -107,6 +107,11 @@ private const val SETTLE_DAMP_SECONDS = 1.0
 private const val SETTLE_WATCH_SECONDS = 3.0
 /** m/s; a landed vine whose fastest node moves slower than this over the anchor counts as settled. */
 private const val SETTLED_SPEED = 0.5
+/** A block top this near under the feet counts as the block the thrower stands on. */
+private const val FOOT_PROBE_DEPTH = 0.25
+private const val FOOT_PROBE_RISE = 0.1
+/** Keeps the corner probes inside the foot box, so that a sneak at a block edge still finds the block. */
+private const val FOOT_PROBE_INSET = 0.01
 
 /**
  * The tip of a thrown vine and its path from the hand, in world coordinates; the server and each client fly it alike.
@@ -242,10 +247,6 @@ internal fun chainSpacing(length: Double, targetSpacing: Double): Double {
     return length / ceil(length / targetSpacing).toInt().coerceAtLeast(1)
 }
 
-/** The whole [length] as a reel target: whole spacings, never under the length, so the refund pays all the items. */
-internal fun fullReelTarget(length: Double, spacing: Double): Double =
-    ceil(length / spacing - LENGTH_EPS).coerceAtLeast(1.0) * spacing
-
 /** Node spacing of a throw at tip [speed] in m/s: one node per physics tick pays out faster than the tip flies. */
 internal fun throwSpacing(speed: Double): Double =
     (speed / PHYSICS_TICKS_PER_SECOND * PAYOUT_SPEED_MARGIN).coerceIn(FIRST_LINK, BLOCKS_PER_ITEM)
@@ -260,6 +261,15 @@ internal fun throwPayoutTarget(distance: Double, spacing: Double, maxLinks: Doub
 /** Reel rate in m/s: the given speed, and at least one node per physics tick. */
 internal fun throwReelRate(speed: Double, spacing: Double): Double =
     max(speed, spacing * PHYSICS_TICKS_PER_SECOND * REEL_RATE_MARGIN)
+
+/** Vine length of a sneak throw from the feet anchor to the tip anchor, [span] apart: the span and the landing slack. */
+internal fun feetVineLength(span: Double): Double = span * (1.0 + LANDING_SLACK)
+
+/** Probe x/z offsets from the feet, as pairs: the centre first, then the corners of a foot box of [halfWidth]. */
+internal fun footProbeOffsets(halfWidth: Double): DoubleArray {
+    val c = (halfWidth - FOOT_PROBE_INSET).coerceAtLeast(0.0)
+    return doubleArrayOf(0.0, 0.0, -c, -c, c, -c, -c, c, c, c)
+}
 
 /** The hand point: in front of the eye, to the [side] (+1 right arm, -1 left arm) and down a little. */
 internal fun handPoint(eye: Vec3, look: Vec3, yawDegrees: Float, side: Double): Vector3d {
@@ -283,6 +293,8 @@ internal fun Player.handSide(hand: InteractionHand): Double {
  */
 internal class ThrowStep(
     val tip: Vector3dc, val hand: Vector3dc, val velocity: Vector3dc, val ending: Boolean, val anchor: ChainEndpoint?,
+    /** The start fixes here on the ending step, or goes free when null; then the rest is at least [minRest]. */
+    val startAnchor: ChainEndpoint? = null, val minRest: Double = 0.0,
 )
 
 /** The physics side of a throw. The volatile fields cross threads; the others belong to the physics thread. */
@@ -315,18 +327,24 @@ private val throwDrives = ConcurrentHashMap<ChainId, ThrowDrive>()
 internal class VineThrow(
     val id: Long, val player: UUID, val chain: ChainId, val flight: ThrowFlight, val side: Double, val items: Int,
     val creative: Boolean, val drive: ThrowDrive, val trackedFrom: ChunkPos,
+    /** A sneak throw: on a hit, the start fixes on the block under the feet. */
+    val toFeet: Boolean = false,
 ) {
     val next = Vector3d()
     val lead = Vector3d()
     val hand = Vector3d(flight.tip)
     /** The block the tip hit; the vine end fixes there once the physics thread let go. */
     var contact: VinePoint? = null
+    /** The block under the feet of a sneak throw; the vine start fixes there, with at least [feetLength] of vine. */
+    var feet: VinePoint? = null
+    var feetLength = 0.0
     var settleTicks = 0
     /** Set once the chain was active; a split or cut after that keeps the paid vine in its pieces. */
     var wasActive = false
 
-    fun publish(tip: Vector3dc, velocity: Vector3dc, ending: Boolean, anchor: ChainEndpoint?) {
-        drive.step = ThrowStep(Vector3d(tip), Vector3d(hand), velocity, ending, anchor)
+    fun publish(tip: Vector3dc, velocity: Vector3dc, ending: Boolean, anchor: ChainEndpoint?,
+        startAnchor: ChainEndpoint? = null, minRest: Double = 0.0) {
+        drive.step = ThrowStep(Vector3d(tip), Vector3d(hand), velocity, ending, anchor, startAnchor, minRest)
     }
 }
 
@@ -342,9 +360,9 @@ internal fun registerVineThrows() {
 
 /** Throws the whole [stack] from [hand] at bow [power]; the vine pays out from the hand behind the flying tip. */
 @OptIn(GameTickOnly::class)
-internal fun ServerLevel.throwWoggakVine(player: ServerPlayer, hand: InteractionHand, stack: ItemStack, power: Float): Boolean {
+internal fun ServerLevel.throwWoggakVine(player: ServerPlayer, hand: InteractionHand, stack: ItemStack, power: Float) {
     val items = stack.count
-    if (items <= 0) return false
+    if (items <= 0) return
     val side = player.handSide(hand)
     val start = handPoint(player.eyePosition, player.lookAngle, player.yRot, side)
     val look = player.lookAngle
@@ -355,20 +373,19 @@ internal fun ServerLevel.throwWoggakVine(player: ServerPlayer, hand: Interaction
     val spacing = throwSpacing(speed)
     val seed = ReelSeed(start, dir, spacing, 1)
     val chain = makeVineChain(seed.path, ChainEndpoint.World(Vector3d(start)), ChainEndpoint.Free,
-        Vector3d(velocity).div(SECONDS_PER_TICK), seed.massPerLength, seed.targetSpacing) ?: return false
+        Vector3d(velocity).div(SECONDS_PER_TICK), seed.massPerLength, seed.targetSpacing) ?: return
     val creative = player.abilities.instabuild
     val flight = ThrowFlight(start, velocity, throwLength(items))
     val drive = ThrowDrive(dimensionId, chain.id, seed.spacing, maxThrowLinks(flight.length, seed.spacing),
         throwReelRate(speed, seed.spacing), seed.path.last(), start)
     val thrown = VineThrow(newVineId(), player.uuid, chain.id, flight, side, items, creative, drive,
-        ChunkPos(BlockPos.containing(start.x, start.y, start.z)))
+        ChunkPos(BlockPos.containing(start.x, start.y, start.z)), player.isShiftKeyDown)
     addVine(WoggakVine(thrown.id, chain.id, WoggakVineAnchor(null), WoggakVineAnchor(null)), seed.path)
     throwDrives[chain.id] = drive
     woggakVines.throws.put(thrown.id, thrown)
     sendThrowStart(thrown, player.id, side)
     playSound(null, player.x, player.y, player.z, EKSounds.WOGGAK_VINE_THROW.get(), SoundSource.PLAYERS, 1f, 1f)
     if (!creative) stack.shrink(items)
-    return true
 }
 
 private fun ServerLevel.sendThrowStart(thrown: VineThrow, throwerId: Int, side: Double) {
@@ -436,8 +453,9 @@ private fun ServerLevel.stepThrow(data: WoggakVineData, thrown: VineThrow): Bool
     LOG.warn("Woggak Vine throw {} had no physics release, failure {}; the server lets go", thrown.id, thrown.drive.failure)
     thrown.drive.done = true
     throwDrives.remove(thrown.chain)
-    val paid = chain.status.currentRestLength
-    chain.setEndpoint(ChainEnd.START, ChainEndpoint.Free)
+    val current = chain.status.currentRestLength
+    val paid = if (thrown.feet != null && !(current >= thrown.feetLength)) thrown.feetLength else current
+    chain.setEndpoint(ChainEnd.START, thrown.feet?.let { attachment(it)?.second } ?: ChainEndpoint.Free)
     chain.setEndpoint(ChainEnd.END, thrown.contact?.let { attachment(it)?.second } ?: ChainEndpoint.Free)
     if (paid.isFinite() && paid > 0) chain.setTargetLength(paid)
     settle(data, thrown, chain, paid)
@@ -462,10 +480,43 @@ private fun ServerLevel.fly(thrown: VineThrow) {
     val anchor = contact?.let { attachment(it) }
     if (contact != null && anchor != null) {
         thrown.contact = contact
-        thrown.publish(anchor.first, velocity, true, anchor.second)
+        val feet = if (thrown.toFeet && player != null) feetAnchor(thrown, player, anchor.first) else null
+        thrown.publish(anchor.first, velocity, true, anchor.second, feet, thrown.feetLength)
     } else {
         thrown.publish(flight.tip, velocity, true, null)
     }
+}
+
+/**
+ * The start anchor of a sneak throw whose tip fixed at [tip]: the block under the feet. Null, so the start goes free as
+ * in a normal throw, when nothing is under the feet or the thrown items do not pay for the vine.
+ */
+private fun ServerLevel.feetAnchor(thrown: VineThrow, player: Player, tip: Vector3dc): ChainEndpoint? {
+    val feet = standingContact(player) ?: return null
+    val (world, endpoint) = attachment(feet) ?: return null
+    val length = feetVineLength(world.distance(tip))
+    val cost = woggakVineCost(length)
+    if (!thrown.creative && cost > thrown.items) {
+        player.displayClientMessage(vineWontReachThought(), true)
+        return null
+    }
+    thrown.feet = feet
+    thrown.feetLength = length
+    return endpoint
+}
+
+/** The anchor on top of the block under the feet of [player], ship blocks too; null when nothing is under the feet. */
+private fun ServerLevel.standingContact(player: Player): VinePoint? {
+    val probes = footProbeOffsets(player.bbWidth / 2.0)
+    for (i in 0 until probes.size / 2) {
+        val x = player.x + probes[i * 2]
+        val z = player.z + probes[i * 2 + 1]
+        // A world-frame ray; VS2's clip also hits ship blocks, as for the tip.
+        val hit = clip(ClipContext(Vec3(x, player.y + FOOT_PROBE_RISE, z), Vec3(x, player.y - FOOT_PROBE_DEPTH, z),
+            ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
+        if (hit.type == HitResult.Type.BLOCK) blockContact(hit)?.let { return it }
+    }
+    return null
 }
 
 /** The physics thread let go at [rest]: fix the end on a hit, pay for the vine, and give back the unused items. */
@@ -475,6 +526,7 @@ private fun ServerLevel.settle(data: WoggakVineData, thrown: VineThrow, chain: S
     val contact = thrown.contact
     if (vine != null && contact != null) {
         vine.end = WoggakVineAnchor(contact)
+        thrown.feet?.let { vine.start = WoggakVineAnchor(it) }
         data.jointsDirty = true
     }
     val paid = if (rest.isFinite() && rest > 0) rest else 0.0
@@ -593,7 +645,7 @@ private fun PhysLevel.releaseThrow(chain: PhysChain, drive: ThrowDrive, step: Th
     val anchor = step.anchor
     chain.setEndpoint(ChainEnd.END, anchor ?: ChainEndpoint.Free)
     if (anchor == null) nodes.lastOrNull()?.let { getParticleById(it)?.setVelocity(step.velocity) }
-    chain.setEndpoint(ChainEnd.START, ChainEndpoint.Free)
+    chain.setEndpoint(ChainEnd.START, step.startAnchor ?: ChainEndpoint.Free)
     val paid = (nodes.size - 1) * drive.spacing
     var rest = paid
     if (nodes.size >= 2) {
@@ -606,6 +658,8 @@ private fun PhysLevel.releaseThrow(chain: PhysChain, drive: ThrowDrive, step: Th
         if (!energy.isNaN() && settle.still) settle.damp(this, 1.0 - LANDING_KEEP) else settle.calmPending = settle.anchored
         drive.settle = settle
     }
+    // A feet anchor is off the hand node, so the paid path can be shorter than the vine needs.
+    rest = max(rest, step.minRest)
     chain.setTargetLength(rest)
     // The let-go acts in the next step, so frames from the one after the last published tick show it.
     drive.releaseTick = chain.status.physicsTick + 1

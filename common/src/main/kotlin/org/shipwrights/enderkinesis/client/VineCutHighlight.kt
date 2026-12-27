@@ -38,6 +38,8 @@ private const val MIN_EDGE = 1e-4
 class DrawnVinePick {
     var chainId = 0L
     var link = 0
+    /** The same place as a fine link (see fineParts), which a cut takes. */
+    var fineLink = 0
     var along = 0.0
     var distance = 0.0
     /** The chain node nearer to the hit. */
@@ -111,7 +113,7 @@ object VineCutHighlight {
         val level = mc.level ?: return
         if (clientVineCollider.isEmpty || !(player.shearsGetTheUse() || player.mainHandItem.item is SwordItem)) return
         if (!pickLink(player, mc, level, partialTicks)) return
-        if (!WoggakVineRenderer.drawnLinkBox(pick.chainId, pick.link, OUTLINE_MARGIN, box)) return
+        if (!WoggakVineRenderer.drawnLinkBox(pick.chainId, pick.fineLink, OUTLINE_MARGIN, box)) return
         val out = buffers.getBuffer(RenderType.lines())
         val matrix = poseStack.last().pose()
         val normal = poseStack.last().normal()

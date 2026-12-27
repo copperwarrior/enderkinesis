@@ -50,7 +50,7 @@ private const val ENTITY_FIRE_DAMAGE = 1f
 private const val TOUCH_MARGIN = 0.06
 private const val SHIP_SEARCH_MARGIN = 1.0
 
-/** Fire on [link] that burns it away at [due]; then a front moves on toward the start (-1), the end (+1), or both (0). */
+/** Fire on fine link [link] (see [fineParts]) that burns it away at [due]; then a front moves on toward the start (-1), the end (+1), or both (0). */
 internal class VineBurnFront(val link: Int, val dir: Int, val due: Long)
 
 internal val NO_SAVED_BURNS = IntArray(0)
@@ -74,7 +74,7 @@ internal fun validSavedBurns(saved: IntArray): Boolean =
 
 /**
  * Puts the [saved] fronts back on [vine] at game time [now]. With a [run], [vine] is that run of the saved vine: only
- * fronts on its links come back, counted from the run start.
+ * fronts on its links come back, counted from the run start. [run] is in fine nodes.
  */
 internal fun WoggakVineData.restoreBurns(vine: WoggakVine, saved: IntArray, now: Long, run: IntRange?) {
     if (!validSavedBurns(saved)) return
@@ -130,10 +130,10 @@ private fun lightWoggakVine(player: Player, hand: InteractionHand): Boolean {
     val pick = level.pickWoggakVine(player) ?: return false
     burns.lastLight[player.uuid] = level.gameTime
     (player as? ServerPlayer)?.swing(hand, true)
-    val nodes = burns.copyPositions(pick.chain)
+    val nodes = burns.copyPositions(pick.vine, pick.chain)
     if (nodes < 2) return true
     level.collectShips(burns, burns.positions, nodes)
-    if (!level.igniteLink(data, pick.vine, pick.link, burns.positions)) return true
+    if (!level.igniteLink(data, pick.vine, pick.fineLink, burns.positions)) return true
     level.playSound(
         null, pick.hit.x, pick.hit.y, pick.hit.z, EKSounds.WOGGAK_VINE_IGNITE.get(), SoundSource.BLOCKS, 1f, level.random.nextFloat() * 0.4f + 0.8f,
     )
@@ -160,7 +160,7 @@ internal fun ServerLevel.tickVineBurns(data: WoggakVineData) {
         i++
         val chain = chains.getById(vine.chain)
         if (chain == null || chain.status.lifecycle != ChainLifecycle.ACTIVE) continue
-        val nodes = burns.copyPositions(chain)
+        val nodes = burns.copyPositions(vine, chain)
         if (nodes < 2) continue
         burnTouching(vine, burns, nodes)
         if (vine.burns.any { it.due <= gameTime }) stepBurn(data, vine, chain)
@@ -218,7 +218,7 @@ private fun WoggakVineData.placeFront(
     if (link < 0 || link in broken) return
     val piece = pieces.firstOrNull { link >= it.run.first && link + 1 <= it.run.last } ?: return
     if (fresh && level.linkWet(burns, positions, link)) return
-    val local = link - piece.run.first
+    val local = piece.linkOf(link)
     val target = piece.vine
     if (target.burns.size >= MAX_VINE_BURN_FRONTS || target.burns.any { it.link == local && it.dir == dir }) return
     addFront(target, VineBurnFront(local, dir, due))
@@ -248,7 +248,7 @@ private fun ServerLevel.scanForFlames(data: WoggakVineData) {
         if (Math.floorMod(vine.id + gameTime, FLAME_SCAN_TICKS) != 0L) continue
         val chain = chains.getById(vine.chain) ?: continue
         if (chain.status.lifecycle != ChainLifecycle.ACTIVE) continue
-        val nodes = burns.copyPositions(chain)
+        val nodes = burns.copyPositions(vine, chain)
         if (nodes < 2) continue
         collectShips(burns, burns.positions, nodes)
         val half = vine.width * 0.5
@@ -377,11 +377,15 @@ private fun ServerLevel.collectShips(burns: VineBurns, p: DoubleArray, nodes: In
     for (ship in getShipsIntersecting(box)) burns.ships.add(ship)
 }
 
-/** Copies [chain]'s node positions into [VineBurns.positions]; returns the node count, or 0 on a failed copy. */
+/** Puts [vine]'s fine nodes into [VineBurns.positions]; returns their count, or 0 on a failed copy. */
 @OptIn(GameTickOnly::class)
-private fun VineBurns.copyPositions(chain: ServerChain): Int {
+private fun VineBurns.copyPositions(vine: WoggakVine, chain: ServerChain): Int {
     val nodes = chain.status.nodeCount
     if (nodes < 2) return 0
-    if (positions.size < nodes * 3) positions = DoubleArray(nodes * 3)
-    return if (chain.copyNodePositions(positions) == nodes) nodes else 0
+    val parts = vine.parts
+    val fine = (nodes - 1) * parts + 1
+    if (positions.size < fine * 3) positions = DoubleArray(fine * 3)
+    if (chain.copyNodePositions(positions) != nodes) return 0
+    if (parts > 1) positions.toFine(nodes, parts, positions)
+    return fine
 }

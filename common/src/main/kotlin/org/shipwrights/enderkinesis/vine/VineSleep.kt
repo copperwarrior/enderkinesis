@@ -85,9 +85,8 @@ internal class VineSleep {
     /** Players and ships of this level as boxes, [OBSERVER_STRIDE] doubles each; filled each tick. */
     private var observers = DoubleArray(OBSERVER_STRIDE * 4)
     private var observerCount = 0
-    /** VS chains that a player holds or rides, and vines that a capture uses; filled each tick. */
+    /** VS chains that a player holds or rides; filled each tick. */
     val busyChains = LongOpenHashSet()
-    val busyVines = LongOpenHashSet()
     /** Vines that another vine is joined to, and the home chunks of those targets; filled each tick. */
     val jointTargets = LongOpenHashSet()
     val jointHomes = LongOpenHashSet()
@@ -154,14 +153,12 @@ internal class VineSleep {
     /** Fills the busy and joint sets, and clears [WoggakVine.natural] for good on each vine that is in use. */
     fun scanVines(data: WoggakVineData) {
         busyChains.clear()
-        busyVines.clear()
         jointTargets.clear()
         jointHomes.clear()
         wakeCount = 0
         budget.reset()
         for (hold in data.holds.values) busyChains.add(hold.chain.value)
         for (rider in data.riding.riders.values) busyChains.add(rider.chain.value)
-        for (capture in data.captures) for (strand in capture.strands) busyVines.add(strand.vineId)
         for (vine in data.vines) {
             if (vine.joinedEnds == 0) continue
             noteJoint(vine.start)
@@ -172,7 +169,7 @@ internal class VineSleep {
 
     fun inUse(data: WoggakVineData, vine: WoggakVine): Boolean =
         vine.shipEnds != 0 || vine.joinedEnds != 0 || jointTargets.contains(vine.id) ||
-            busyVines.contains(vine.id) || busyChains.contains(vine.chain.value) ||
+            busyChains.contains(vine.chain.value) ||
             data.reels.containsKey(vine.id) || data.throws.containsKey(vine.id)
 
     private fun noteJoint(anchor: WoggakVineAnchor) {

@@ -12,8 +12,10 @@ import org.valkyrienskies.core.api.chains.ChainReelControl
 import org.valkyrienskies.core.api.chains.ServerChain
 import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.mod.common.shipObjectWorld
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -74,7 +76,7 @@ internal fun ServerPlayer.extendVine(stack: ItemStack): Boolean {
     val anchor = if (end == ChainEnd.START) vine.start else vine.end
     // VS pays out only at an end on a world point or a body; a free or joined end is rebuilt.
     val grew = if (attached == ChainAttachmentState.ATTACHED && !anchor.isJoined) {
-        payOutBlock(vine, chain, end, creative)
+        level.payOutBlocks(data, vine, chain, end, creative, 1)
     } else {
         level.rebuildLonger(data, vine, chain, end)
     }
@@ -115,7 +117,7 @@ internal fun ServerPlayer.dropVineAt(stack: ItemStack, point: VinePoint): Boolea
     if (!status.isReelable() || status.reelBusy() || attached != ChainAttachmentState.ATTACHED) return true
     val creative = abilities.instabuild
     val items = if (creative) DROP_BLOCKS else min(DROP_BLOCKS, stack.count)
-    if (items <= 0 || !payOutBlocks(vine, chain, end, creative, items)) return true
+    if (items <= 0 || !level.payOutBlocks(data, vine, chain, end, creative, items)) return true
     data.setDirty()
     if (!creative) stack.shrink(items)
     level.playSound(null, x, y, z, EKSounds.WOGGAK_VINE_EXTEND.get(), SoundSource.PLAYERS, 1f, 1f)
@@ -134,13 +136,13 @@ private fun WoggakVineAnchor.isAt(point: VinePoint): Boolean {
         own.local.distanceSquared(point.local) <= SAME_SPOT_DISTANCE * SAME_SPOT_DISTANCE
 }
 
-@OptIn(GameTickOnly::class)
-private fun payOutBlock(vine: WoggakVine, chain: ServerChain, end: ChainEnd, creative: Boolean): Boolean =
-    payOutBlocks(vine, chain, end, creative, 1)
-
 /** A VS pay-out of [items] blocks at the attached [end]; the remainder of whole links stays in the vine's credit. */
 @OptIn(GameTickOnly::class)
-private fun payOutBlocks(vine: WoggakVine, chain: ServerChain, end: ChainEnd, creative: Boolean, items: Int): Boolean {
+@Suppress("LongParameterList") // The vine, its end and what the player pays.
+private fun ServerLevel.payOutBlocks(
+    data: WoggakVineData, vine: WoggakVine, chain: ServerChain, end: ChainEnd, creative: Boolean, items: Int,
+): Boolean {
+    if (vine.parts > 1) return lengthenLight(data, vine, chain, items * BLOCKS_PER_ITEM)
     val status = chain.status
     val spacing = status.reel?.nodeSpacing ?: (status.currentRestLength / (status.nodeCount - 1))
     if (!spacing.isFinite() || spacing <= 0.0) return false
@@ -159,24 +161,48 @@ private fun payOutBlocks(vine: WoggakVine, chain: ServerChain, end: ChainEnd, cr
     return true
 }
 
+/** Chain links for a light vine that grows from [links] links to [target] blocks: more only when they would get over [spacing]. */
+internal fun lengthenedLinks(links: Int, target: Double, spacing: Double): Int = max(links, respacedLinks(target, spacing))
+
+/**
+ * Lets out [added] blocks of a light vine. VS pays out whole links only, and one is longer than the block of an item,
+ * so every link gets a little longer instead. False while an earlier change of length still runs.
+ */
+@OptIn(GameTickOnly::class)
+private fun ServerLevel.lengthenLight(data: WoggakVineData, vine: WoggakVine, chain: ServerChain, added: Double): Boolean {
+    val status = chain.status
+    val rest = status.currentRestLength
+    val links = status.nodeCount - 1
+    if (links < 1 || !rest.isFinite() || rest <= 0.0 || abs(status.targetLength - rest) > LINK_EPS) return false
+    val target = rest + added
+    val needed = lengthenedLinks(links, target, vine.spacing)
+    // VS rounds the link count up, so a hair over the exact length keeps it at the needed count.
+    val grown = if (needed == links) chain
+    else rebuildRespaced(data, vine, chain, rest / needed * (1.0 + LINK_EPS))?.let { shipObjectWorld.allChains.getById(it.chain) } ?: return false
+    grown.setTargetLength(target, REEL_RATE)
+    return true
+}
+
 /** Makes [vine] again with one more block past its node at [end], with the same id, anchors and joints. */
 @OptIn(GameTickOnly::class)
 private fun ServerLevel.rebuildLonger(data: WoggakVineData, vine: WoggakVine, chain: ServerChain, end: ChainEnd): Boolean {
     val status = chain.status
-    val nodes = status.nodeCount
-    val links = nodes - 1
+    val chainNodes = status.nodeCount
+    val links = chainNodes - 1
     val rest = status.currentRestLength
     if (links < 1 || !rest.isFinite() || rest <= 0.0) return false
-    val old = DoubleArray(nodes * 3)
-    if (chain.copyNodePositions(old) != nodes) return false
-    val oldVelocities = nodeVelocities(chain, nodes)
+    val chainShape = DoubleArray(chainNodes * 3)
+    if (chain.copyNodePositions(chainShape) != chainNodes) return false
+    val old = fineNodes(vine, chainShape, chainNodes)
+    val nodes = old.size / 3
+    val oldVelocities = fineVelocities(vine, chain, chainNodes)
     val atStart = end == ChainEnd.START
     val shift = if (atStart) 1 else 0
     val positions = DoubleArray((nodes + 1) * 3)
     old.copyInto(positions, shift * 3)
     val velocities = oldVelocities?.let { DoubleArray((nodes + 1) * 3).also { v -> it.copyInto(v, shift * 3) } }
-    val tip = if (atStart) 0 else links
-    val inner = if (atStart) 1 else links - 1
+    val tip = if (atStart) 0 else nodes - 1
+    val inner = if (atStart) 1 else nodes - 2
     val added = BLOCKS_PER_ITEM
     val slot = if (atStart) 0 else nodes
     if (!extendPast(old, tip, inner, added, positions, slot)) return false

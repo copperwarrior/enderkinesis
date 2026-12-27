@@ -23,6 +23,7 @@ import org.valkyrienskies.core.api.chains.ServerChain
 import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.mod.common.shipObjectWorld
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 internal const val PICK_REACH = 5.0
@@ -45,7 +46,8 @@ private const val MAX_PUFFS = 64
 private const val PUFF_STEP = 2
 
 /**
- * Replaces [vine] with one vine for each unbroken run of links, with [cutLink] (or -1) counted as broken too.
+ * Replaces [vine] with one vine for each unbroken run of links, with [cutLink] (or -1) counted as broken too. [cutLink]
+ * and [moreCuts] are fine links (see [fineParts]), so a cut takes the same rope from a light vine.
  * The chain API has no call to cut a link, so this deletes the chain and makes new ones.
  * Each piece is laid along its deformed shape but at its rest length, so a stretched vine never makes a bigger one.
  * ChainCreateData takes one initial velocity, so a piece keeps the mean velocity of its nodes, not their spin.
@@ -59,27 +61,36 @@ internal fun ServerLevel.splitWoggakVine(
     val status = chain.status
     val nodes = status.nodeCount
     if (nodes < 2) return false
-    var broken = if (cutLink in 0 until nodes - 1) status.brokenLinks + cutLink else status.brokenLinks
-    moreCuts?.forEach { if (it in 0 until nodes - 1) broken = broken + it }
-    val runs = unbrokenRuns(nodes, broken)
-    if (runs.size == 1 && runs[0].first == 0 && runs[0].last == nodes - 1) return false
-    val positions = DoubleArray(nodes * 3)
-    if (chain.copyNodePositions(positions) != nodes) return false
-    val velocities = nodeVelocities(chain, nodes)
+    val parts = vine.parts
+    val links = (nodes - 1) * parts
+    var broken = fineBreaks(status.brokenLinks, parts)
+    if (cutLink in 0 until links) broken = broken + cutLink
+    moreCuts?.forEach { if (it in 0 until links) broken = broken + it }
+    val runs = unbrokenRuns(links + 1, broken)
+    if (runs.size == 1 && runs[0].first == 0 && runs[0].last == links) return false
+    val chainNodes = DoubleArray(nodes * 3)
+    if (chain.copyNodePositions(chainNodes) != nodes) return false
+    val nodeSpeeds = nodeVelocities(chain, nodes)
     // The paid length: a reel that has not pulled its node in yet was already paid out in items.
-    val restPerLink = (status.paidLength() / (nodes - 1)).takeIf { it.isFinite() && it > 0 } ?: vine.spacing
-    val blownUp = blownUpReason(vine, positions, velocities, maxRebuildSpeed(restPerLink * (nodes - 1)))
+    val restPerLink = (status.paidLength() / links).takeIf { it.isFinite() && it > 0 } ?: (vine.spacing / parts)
+    val blownUp = blownUpReason(vine, chainNodes, nodeSpeeds, maxRebuildSpeed(restPerLink * links))
     if (!shipObjectWorld.deleteChain(vine.chain)) return false
-    if (blownUp != null || velocities == null) {
+    if (blownUp != null || nodeSpeeds == null) {
         LOG.warn("Woggak Vine {} was not split, and is removed: {}", vine.chain.value, blownUp)
         return true
     }
+    val positions = fineNodes(vine, chainNodes, nodes)
+    val velocities = if (parts == 1) nodeSpeeds else nodeSpeeds.toFine(nodes, parts)
     val pieces = ArrayList<SplitPiece>(runs.size)
     for (run in runs) {
         val start = if (run.first == 0) vine.start else null
-        val end = if (run.last == nodes - 1) vine.end else null
-        addPiece(positions, velocities, run, restPerLink * (run.last - run.first), start, end, fromBreak, vine.dropsOnFade, vine.spacing, width = vine.width)
-            ?.let { pieces += SplitPiece(run, it) }
+        val end = if (run.last == links) vine.end else null
+        val rest = restPerLink * (run.last - run.first)
+        addPiece(positions, velocities, run, rest, start, end, fromBreak, vine.dropsOnFade, vine.spacing, width = vine.width)
+            ?.let {
+                it.thinning = woggakVines.thinningAt(vine, (run.first + parts - 1) / parts)
+                pieces += splitPiece(run, it, rest)
+            }
     }
     woggakVines.noteSplit(vine, pieces)
     if (vine.burns.isNotEmpty()) passBurns(vine, pieces, broken, positions)
@@ -87,8 +98,30 @@ internal fun ServerLevel.splitWoggakVine(
     return true
 }
 
-/** Nodes [run] of a split vine are now nodes 0 until the run size of [vine]. */
-internal class SplitPiece(val run: IntRange, val vine: WoggakVine)
+/** The thinner steps of [vine] at [node], so a piece that starts there keeps its drawn width. Read it before [repointSplit]. */
+internal fun WoggakVineData.thinningAt(vine: WoggakVine, node: Int): Int {
+    if (vine.thinning == NO_THINNING) return NO_THINNING
+    fun WoggakVineAnchor.isOnto(): Boolean = isJoined && point?.joint?.let { it.vine == vine.id && it.node < node } == true
+    return vine.thinning + vines.sumOf { (if (it.start.isOnto()) 1 else 0) + (if (it.end.isOnto()) 1 else 0) }
+}
+
+/** Fine nodes [run] of a split vine are now [vine], whose chain has [links] links; both have [parts] fine links in a link. */
+internal class SplitPiece(val run: IntRange, val vine: WoggakVine, val links: Int = run.last - run.first, private val parts: Int = 1) {
+    private val runLinks = run.last - run.first
+
+    /** True when this piece has the place of chain node [node] of the split vine. */
+    fun holds(node: Int): Boolean = node * parts in run
+
+    /** The chain node of [vine] nearest to chain node [node] of the split vine. */
+    fun nodeOf(node: Int): Int = ((node * parts - run.first) * links.toDouble() / runLinks).roundToInt()
+
+    /** The fine link of [vine] at the middle of fine link [link] of the split vine. */
+    fun linkOf(link: Int): Int = ((link - run.first + 0.5) * links * parts / runLinks).toInt()
+}
+
+/** VS lays a light piece out again at its spacing, so its links are not those of its [run]. */
+internal fun splitPiece(run: IntRange, vine: WoggakVine, rest: Double): SplitPiece =
+    if (vine.parts == 1) SplitPiece(run, vine) else SplitPiece(run, vine, respacedLinks(rest, vine.spacing), vine.parts)
 
 /**
  * After vine [oldId] is split into [pieces]: each joint on a node of it moves to the piece that holds that node. A joint on a node that no piece holds (a piece too short to keep) is lost,
@@ -103,7 +136,7 @@ internal fun WoggakVineData.repointSplit(oldId: Long, old: WoggakVine?, pieces: 
         if (anchor.released) return
         val joint = anchor.point?.joint ?: return
         if (joint.vine != oldId || !moved.add(joint)) return
-        val piece = pieces.firstOrNull { joint.node in it.run }
+        val piece = pieces.firstOrNull { it.holds(joint.node) }
         touch(owner)
         if (piece == null) {
             anchor.pair?.let(lost::add)
@@ -114,7 +147,7 @@ internal fun WoggakVineData.repointSplit(oldId: Long, old: WoggakVine?, pieces: 
         // The old pair holds node ids of the deleted chain; followJoint makes a new one.
         anchor.pair = null
         joint.vine = piece.vine.id
-        joint.node -= piece.run.first
+        joint.node = piece.nodeOf(joint.node)
         joint.home = piece.vine.home
     }
     for (vine in vines) {
@@ -167,14 +200,15 @@ private fun maxRebuildSpeed(restLength: Double): Double =
 
 /**
  * One new vine over [run], at [restLength]; a piece shorter than [MIN_PIECE_LENGTH] is dropped. Null [velocities]
- * start the piece at rest. [fallbackHome] is the home when the piece's own home chunk is not loaded.
+ * start the piece at rest. [fallbackHome] is the home when the piece's own home chunk is not loaded. [layAt] is the
+ * link length of this chain only; the vine keeps [spacing].
  */
 @Suppress("LongParameterList") // The run, its two ends, its flags and its id: one piece of a vine.
 @OptIn(GameTickOnly::class)
 internal fun ServerLevel.addPiece(
     positions: DoubleArray, velocities: DoubleArray?, run: IntRange, restLength: Double,
     start: WoggakVineAnchor?, end: WoggakVineAnchor?, fromBreak: Boolean, dropsOnFade: Boolean, spacing: Double,
-    id: Long = newVineId(), fallbackHome: Long? = null, width: Double = VINE_WIDTH,
+    id: Long = newVineId(), fallbackHome: Long? = null, width: Double = VINE_WIDTH, layAt: Double = spacing,
 ): WoggakVine? {
     // VS refuses a link under one particle diameter.
     if (restLength < max(MIN_PIECE_LENGTH, 2 * vineParticleRadius(width))) return null
@@ -198,7 +232,7 @@ internal fun ServerLevel.addPiece(
     val initial = velocities?.meanRelative(run, carrierVelocity(startAnchor.point, startHold), carrierVelocity(endAnchor.point, endHold))
         ?: Vector3d()
     val chain = makeVineChain(
-        path, startHold?.second ?: ChainEndpoint.Free, endHold?.second ?: ChainEndpoint.Free, initial, targetSpacing = spacing, width = width,
+        path, startHold?.second ?: ChainEndpoint.Free, endHold?.second ?: ChainEndpoint.Free, initial, targetSpacing = layAt, width = width,
     ) ?: return null
     val vine = WoggakVine(id, chain.id, startAnchor, endAnchor, fromBreak, spacing, width).also { it.dropsOnFade = dropsOnFade }
     addVine(vine, path, fallbackHome)
@@ -252,15 +286,16 @@ private fun DoubleArray.meanRelative(run: IntRange, start: Vector3dc, end: Vecto
 }
 
 @OptIn(GameTickOnly::class)
-internal fun ServerLevel.puffVine(chain: ServerChain) {
+internal fun ServerLevel.puffVine(chain: ServerChain, parts: Int) {
     val nodes = chain.status.nodeCount
     if (nodes < 1) return
-    val positions = DoubleArray(nodes * 3)
+    var positions = DoubleArray(nodes * 3)
     if (chain.copyNodePositions(positions) != nodes) return
+    if (parts > 1 && nodes >= 2) positions = positions.toFine(nodes, parts)
     val moss = BlockParticleOption(ParticleTypes.BLOCK, EKBlocks.WOHLON_MOSS.get().defaultBlockState())
     var puffs = 0
     var i = 0
-    while (i < nodes && puffs < MAX_PUFFS) {
+    while (i * 3 < positions.size && puffs < MAX_PUFFS) {
         val k = i * 3
         sendParticles(moss, positions[k], positions[k + 1], positions[k + 2], 2, 0.08, 0.08, 0.08, 0.02)
         puffs++
@@ -268,7 +303,11 @@ internal fun ServerLevel.puffVine(chain: ServerChain) {
     }
 }
 
-class VinePick(val vine: WoggakVine, val chain: ServerChain, val link: Int, val hit: Vector3d)
+/** [fineLink] is the fine link (see [fineParts]) of chain link [link] at the hit. */
+class VinePick internal constructor(val vine: WoggakVine, val chain: ServerChain, val link: Int, val hit: Vector3d, internal val fineLink: Int)
+
+/** The fine link at the share [along] of chain link [link]. */
+internal fun fineLinkAt(link: Int, along: Double, parts: Int): Int = link * parts + (along * parts).toInt().coerceIn(0, parts - 1)
 
 /** A client's pick on the drawn rope: [along] is the share of chain link [link] at the hit; no vine when not [hit]. */
 internal class VineAim {
@@ -319,7 +358,8 @@ internal fun ServerLevel.pickWoggakVine(player: Player): VinePick? {
             val t = data.scratch.rayHitsSegment(origin, dir, link * 3, bestT, vine.width * 0.5)
             if (t < 0) continue
             bestT = t
-            best = VinePick(vine, chain, link, Vector3d(dir).mul(t).add(origin))
+            val hit = Vector3d(dir).mul(t).add(origin)
+            best = VinePick(vine, chain, link, hit, fineLinkAt(link, data.scratch.shareAlong(link * 3, hit), vine.parts))
         }
     }
     return best
@@ -348,7 +388,7 @@ private fun ServerLevel.aimedPick(data: WoggakVineData, player: Player, aim: Vin
     val end = eye.add(look.scale(ahead))
     val block = clip(ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
     if (block.location.distanceTo(eye) + AIM_SLACK < ahead) return null
-    return VinePick(vine, chain, aim.link, hit)
+    return VinePick(vine, chain, aim.link, hit, fineLinkAt(aim.link, aim.along, vine.parts))
 }
 
 /** The node of [pick]'s link nearest to the hit point. */
@@ -380,7 +420,7 @@ internal fun cutWoggakVine(player: Player, hand: InteractionHand): CompoundEvent
     if (data.lastPlayerCut[player.uuid] == level.gameTime) return CompoundEventResult.pass()
     val pick = level.pickWoggakVine(player) ?: return CompoundEventResult.pass()
     val firstPiece = data.vines.size
-    if (!level.splitWoggakVine(pick.vine, pick.chain, false, pick.link)) return CompoundEventResult.pass()
+    if (!level.splitWoggakVine(pick.vine, pick.chain, false, pick.fineLink)) return CompoundEventResult.pass()
     data.lastPlayerCut[player.uuid] = level.gameTime
     val pieces = data.vines.subList(firstPiece, data.vines.size).toList()
     data.remove(pick.vine)
@@ -396,6 +436,14 @@ internal fun cutWoggakVine(player: Player, hand: InteractionHand): CompoundEvent
     stack.hurtAndBreak(1, player) { it.broadcastBreakEvent(hand) }
     (player as? ServerPlayer)?.swing(hand, true)
     return CompoundEventResult.interruptTrue(stack)
+}
+
+/** The share along the segment at [k] of the point nearest to [hit]. */
+private fun DoubleArray.shareAlong(k: Int, hit: Vector3dc): Double {
+    val ux = this[k + 3] - this[k]; val uy = this[k + 4] - this[k + 1]; val uz = this[k + 5] - this[k + 2]
+    val lengthSq = ux * ux + uy * uy + uz * uz
+    if (lengthSq <= 0.0) return 0.0
+    return (((hit.x() - this[k]) * ux + (hit.y() - this[k + 1]) * uy + (hit.z() - this[k + 2]) * uz) / lengthSq).coerceIn(0.0, 1.0)
 }
 
 /**

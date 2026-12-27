@@ -10,9 +10,6 @@
     "height": 512.0
   },
   "effect": {
-    "type": "enderkinesis:capturing",
-    "anchor_candles": [
-      "minecraft:lime_candle"
-    ]
+    "type": "enderkinesis:capturing"
   }
 }

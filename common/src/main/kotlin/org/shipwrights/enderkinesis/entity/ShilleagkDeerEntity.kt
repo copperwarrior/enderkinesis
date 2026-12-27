@@ -1030,18 +1030,19 @@ class ShilleagkDeerEntity(type: EntityType<out ShilleagkDeerEntity>, level: Leve
             lookControl.setLookAt(caughtX, caughtY, caughtZ)
             mouthPoint(mouth)
             val ease = minOf(1.0, stageTicks / PIN_EASE_TICKS)
-            // The eaten link lies across the mouth, along the head's horizontal side axis.
+            // The eaten rope lies across the mouth, along the head's horizontal side axis.
             val yaw = yHeadRot * Mth.DEG_TO_RAD.toDouble()
-            val half = tip.spacing * 0.5 * side
+            val half = tip.biteLength * 0.5 * side
             val acrossX = cos(yaw) * half
             val acrossZ = sin(yaw) * half
+            val nextHalf = tip.spacing * side - half
             pin(
                 level, caughtX + (mouth.x - acrossX - caughtX) * ease, caughtY + (mouth.y - caughtY) * ease,
                 caughtZ + (mouth.z - acrossZ - caughtZ) * ease,
             )
             val held = level.holdVineTipNext(
-                tip, nextFromX + (mouth.x + acrossX - nextFromX) * ease, nextFromY + (mouth.y - nextFromY) * ease,
-                nextFromZ + (mouth.z + acrossZ - nextFromZ) * ease,
+                tip, nextFromX + (mouth.x + cos(yaw) * nextHalf - nextFromX) * ease, nextFromY + (mouth.y - nextFromY) * ease,
+                nextFromZ + (mouth.z + sin(yaw) * nextHalf - nextFromZ) * ease,
             )
             if (!held) abortReason = "the next node hold failed"
             if (abortReason == null && stageTicks >= VINE_CHEW_TICKS) finish(level)
