@@ -1,0 +1,9 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "enderkinesis:item/drinking_horn"
+  },
+  "overrides": [
+    { "predicate": { "enderkinesis:filled": 1 }, "model": "enderkinesis:item/drinking_horn_filled" }
+  ]
+}

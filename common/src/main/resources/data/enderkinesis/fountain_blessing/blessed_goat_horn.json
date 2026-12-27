@@ -1,0 +1,6 @@
+{
+  "ingredient": { "item": "enderkinesis:blessed_goat_horn" },
+  "outcomes": [
+    { "type": "transform", "result": { "item": "enderkinesis:drinking_horn", "count": 1 } }
+  ]
+}
