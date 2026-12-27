@@ -1,8 +1,6 @@
 package org.shipwrights.enderkinesis.item
 
-import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
-import net.minecraft.network.chat.Component
 import net.minecraft.sounds.SoundSource
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResultHolder
@@ -10,7 +8,6 @@ import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
-import net.minecraft.world.item.TooltipFlag
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.state.BlockState
 import org.shipwrights.enderkinesis.registry.EKSounds
@@ -132,26 +129,6 @@ class WyllandTomeItem(properties: Properties) : TomeItem(properties) {
         state: BlockState, level: Level, pos: BlockPos, player: Player,
     ): Boolean = false
 
-    override fun appendHoverText(
-        stack: ItemStack,
-        level: Level?,
-        tooltip: MutableList<Component>,
-        flag: TooltipFlag,
-    ) {
-        tooltip.add(
-            Component.translatable("item.enderkinesis.wylland_tome.tooltip.grab")
-                .withStyle(ChatFormatting.GRAY)
-        )
-        tooltip.add(
-            Component.translatable("item.enderkinesis.wylland_tome.tooltip.rotate")
-                .withStyle(ChatFormatting.DARK_GRAY)
-        )
-        tooltip.add(
-            Component.translatable("item.enderkinesis.wylland_tome.tooltip.repair")
-                .withStyle(ChatFormatting.DARK_GRAY)
-        )
-    }
-
     companion object {
         @JvmStatic
         fun isHeld(player: Player): Boolean =
@@ -244,7 +221,7 @@ class WyllandTomeItem(properties: Properties) : TomeItem(properties) {
         /** Number of beam particles spawned per client tick. With the
          *  short-lived flicker each particle gives, this needs to be
          *  high enough to keep the beam visually continuous. */
-        const val BEAM_PARTICLES_PER_TICK = 8
+        const val BEAM_PARTICLES_PER_TICK = 12
 
         /** Bezier `t` advance per particle per tick. The particle dies
          *  when `t > 1` (reached the target end), so this determines
@@ -259,10 +236,7 @@ class WyllandTomeItem(properties: Properties) : TomeItem(properties) {
          *  laser. Layered on top of the cursor bow, not instead of it. */
         const val BEAM_SAG = 0.7
 
-        /** Radius of the beam at the player end (blocks). Linearly
-         *  tapers to zero at the target along the bezier so the beam
-         *  is a swept cone, not a single thread — fat where it leaves
-         *  the player, precise where it touches the ship. */
+        /** Base radius of the thread-and-halo beam (blocks). The core and the halo are fractions of it. */
         const val BEAM_RADIUS = 0.85
 
         /** Enchanted-book glyphs rained inside a targeted ship's local
@@ -271,5 +245,8 @@ class WyllandTomeItem(properties: Properties) : TomeItem(properties) {
          *  so a couple per tick reads as a steady shimmer without the
          *  per-particle cost of a dense field. */
         const val SHIP_GLYPHS_PER_TICK = 2
+
+        /** Ripple runes show on the held ship's faces within this distance of the grip point (blocks). */
+        const val GRIP_AREA_RADIUS = 5.0
     }
 }

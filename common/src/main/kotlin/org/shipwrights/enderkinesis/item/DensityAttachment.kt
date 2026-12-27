@@ -12,4 +12,13 @@ class DensityAttachment {
 
     /** Mass added at the centre of mass for the multiplier (negative below 1.0x). NaN = old save. */
     var appliedExtraMass: Double = Double.NaN
+
+    /** The state for a new ship made of blocks of this one. It has no extra mass yet. */
+    fun forPiece(): DensityAttachment {
+        val multiplier = currentMultiplier
+        return DensityAttachment().apply {
+            currentMultiplier = multiplier
+            appliedExtraMass = 0.0
+        }
+    }
 }

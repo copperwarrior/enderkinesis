@@ -7,6 +7,7 @@ import dev.architectury.registry.registries.RegistrySupplier
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.sounds.SoundEvent
@@ -16,13 +17,16 @@ import net.minecraft.world.entity.projectile.AbstractHurtingProjectile
 import net.minecraft.world.entity.projectile.Projectile
 import net.minecraft.world.phys.Vec3
 import org.shipwrights.enderkinesis.registry.EKSounds
+import org.shipwrights.enderkinesis.body.onBodyJointsChanged
 import org.joml.Quaterniond
 import org.joml.Vector3d
+import org.joml.Vector3dc
 import org.shipwrights.enderkinesis.physics.ShipGravityHold
 import org.shipwrights.enderkinesis.physics.WyllandTomeForceInducer
 import org.shipwrights.enderkinesis.registry.EKItems
 import org.shipwrights.enderkinesis.util.ShipBlockMove
 import org.shipwrights.enderkinesis.util.ShipMoveListener
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.mod.common.assembly.ShipAssembler
@@ -105,13 +109,20 @@ object WyllandTomeManager : ShipMoveListener {
         val lastSyncedAnchor: Vector3d = Vector3d(Double.NaN),
         val lastSyncedCursor: Vector3d = Vector3d(Double.NaN),
         var lastSyncedShipId: Long? = null,
+        /** Normal of the gripped hull face in shipyard axes, for the client grip sigil. NaN for entities. */
+        val gripNormal: Vector3d = Vector3d(Double.NaN),
+        val lastSyncedGrip: Vector3d = Vector3d(Double.NaN),
+        val lastSyncedNormal: Vector3d = Vector3d(Double.NaN),
+        /** Grab tick scratch; read it at once, it changes on the next use. */
+        val scratch: Vector3d = Vector3d(),
     )
 
     private val grabs = ConcurrentHashMap<UUID, Grab>()
     private const val SYNC_MIN_MOVE_SQR = 0.01 * 0.01
+    private val UNKNOWN_GRIP: Vector3dc = Vector3d(Double.NaN)
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(TickEvent.ServerLevelTick { level ->
+        onServerLevelPostTick(TickEvent.ServerLevelTick { level ->
             tickAll(level)
         })
         dev.architectury.event.events.common.LifecycleEvent.SERVER_STOPPED.register { _ ->
@@ -169,7 +180,7 @@ object WyllandTomeManager : ShipMoveListener {
                 // the voxelshape clip in ship-frame so partial blocks
                 // (slabs, stairs) land exactly on the visible surface,
                 // sidestepping VS2's mixed-frame BlockHitResult.
-                grabLoadedShip(player, ship, target.shipLocalX, target.shipLocalY, target.shipLocalZ)
+                grabLoadedShip(player, ship, target.shipLocalX, target.shipLocalY, target.shipLocalZ, target.face)
             }
             is GrabTarget.Entity -> {
                 val entity = (player.level() as ServerLevel).getEntity(target.entityUuid)
@@ -228,7 +239,7 @@ object WyllandTomeManager : ShipMoveListener {
         }
     }
 
-    private fun inGrabReach(player: ServerPlayer, world: org.joml.Vector3dc): Boolean {
+    private fun inGrabReach(player: ServerPlayer, world: Vector3dc): Boolean {
         val eye = player.eyePosition
         return world.distanceSquared(eye.x, eye.y, eye.z) <= GRAB_REACH_SQ
     }
@@ -249,6 +260,7 @@ object WyllandTomeManager : ShipMoveListener {
         player: ServerPlayer,
         ship: LoadedServerShip,
         shipLocalX: Double, shipLocalY: Double, shipLocalZ: Double,
+        face: Direction,
     ) {
         // Refuse to grab a ship that's currently dragging the player —
         // otherwise the player's "frame of reference" becomes the thing
@@ -289,7 +301,9 @@ object WyllandTomeManager : ShipMoveListener {
             lastPlayerRot = playerRotToQuat(player.xRot.toDouble(), player.yRot.toDouble()),
             lastYRot = player.yRot,
             lastXRot = player.xRot,
+            gripNormal = Vector3d(face.stepX.toDouble(), face.stepY.toDouble(), face.stepZ.toDouble()),
         )
+        player.serverLevel().onBodyJointsChanged(ship.id)
         playSound(player, EKSounds.WYLLAND_GRAB)
     }
 
@@ -323,6 +337,7 @@ object WyllandTomeManager : ShipMoveListener {
         player: ServerPlayer,
         pos: BlockPos,
         hitX: Double, hitY: Double, hitZ: Double,
+        face: Direction,
     ) {
         if (player.mainHandItem.item !== EKItems.WYLLAND_TOME.get()) return refuseGrab(player)
         if (WyllandTomeItem.isBroken(player.mainHandItem)) return refuseSpent(player)
@@ -361,6 +376,8 @@ object WyllandTomeManager : ShipMoveListener {
         // happens during VS2's next game-tick pass.
         val localHit = Vector3d(hitX, hitY, hitZ)
         ship.transform.worldToShip.transformPosition(localHit)
+        val localNormal = Vector3d(face.stepX.toDouble(), face.stepY.toDouble(), face.stepZ.toDouble())
+        ship.transform.worldToShip.transformDirection(localNormal).normalize()
 
         // Install the grab record IMMEDIATELY — deferring via a tick-task that polls
         // `loadedShips` leaves the player without a working grab for at least one tick (and
@@ -370,9 +387,7 @@ object WyllandTomeManager : ShipMoveListener {
         // visual lines up with a real grab record — applyGrab tolerates
         // a null `loadedShips.getById` lookup for [LOAD_GRACE_TICKS]
         // ticks so the wait for VS2 promotion happens transparently.
-        installFreshlyAssembledGrab(player, ship,
-            localHit.x, localHit.y, localHit.z,
-            hitX, hitY, hitZ)
+        installFreshlyAssembledGrab(player, ship, localHit, hitX, hitY, hitZ, localNormal)
     }
 
     /** Grace window (ticks) we allow a freshly-assembled ship to take
@@ -392,12 +407,13 @@ object WyllandTomeManager : ShipMoveListener {
     private fun installFreshlyAssembledGrab(
         player: ServerPlayer,
         ship: org.valkyrienskies.core.api.ships.ServerShip,
-        shipLocalX: Double, shipLocalY: Double, shipLocalZ: Double,
+        localHit: Vector3dc,
         worldHitX: Double, worldHitY: Double, worldHitZ: Double,
+        localNormal: Vector3d,
     ) {
         // Self-grab guard — same rule as [grabLoadedShip].
         if (draggingShipIdOf(player) == ship.id) return refuseGrab(player)
-        val grabPointLocal = Vector3d(shipLocalX, shipLocalY, shipLocalZ)
+        val grabPointLocal = Vector3d(localHit)
         val offset = Vector3d(grabPointLocal).sub(ship.transform.positionInShip)
         val eye = player.eyePosition
         val dx = worldHitX - eye.x
@@ -420,7 +436,9 @@ object WyllandTomeManager : ShipMoveListener {
             lastXRot = player.xRot,
             loadGraceTicks = LOAD_GRACE_TICKS,
             pendingAnchor = Vector3d(worldHitX, worldHitY, worldHitZ),
+            gripNormal = localNormal,
         )
+        player.serverLevel().onBodyJointsChanged(ship.id)
         playSound(player, EKSounds.WYLLAND_RIP, worldHitX, worldHitY, worldHitZ)
     }
 
@@ -532,6 +550,7 @@ object WyllandTomeManager : ShipMoveListener {
             from.getAttachment(WyllandTomeForceInducer::class.java)?.hold = null
             g.shipId = move.toShipId
             g.pendingShipyardPoint = move.mapPoint(point)
+            g.gripNormal.rotate(move.mapRotation(Quaterniond()))
             g.loadGraceTicks = LOAD_GRACE_TICKS
         }
     }
@@ -542,8 +561,16 @@ object WyllandTomeManager : ShipMoveListener {
     private fun deactivateShipInducer(player: ServerPlayer, g: Grab) =
         deactivateShipInducer(player.serverLevel(), g)
 
+    /** Server thread. True while a player's tome grips ship [shipId]. */
+    fun gripsShip(shipId: Long): Boolean {
+        if (grabs.isEmpty()) return false
+        for (g in grabs.values) if (g.shipId == shipId) return true
+        return false
+    }
+
     private fun deactivateShipInducer(level: ServerLevel, g: Grab) {
         val shipId = g.shipId ?: return
+        level.onBodyJointsChanged(shipId)
         val ship = level.shipObjectWorld.loadedShips.getById(shipId) ?: return
         ship.getAttachment(WyllandTomeForceInducer::class.java)?.hold = null
     }
@@ -720,6 +747,12 @@ object WyllandTomeManager : ShipMoveListener {
                 WyllandTomeNetwork.sendGrabEnd(player)
                 return@forEachGrab
             }
+            // The orb can be deleted under the grab, for example by the Ygann kill plane.
+            if (level.shipObjectWorld.allBodies.getById(bodyId) == null) {
+                org.shipwrights.enderkinesis.body.OrbGrabState.release(uuid)
+                WyllandTomeNetwork.sendGrabEnd(player)
+                return@forEachGrab
+            }
             // Default grab distance — same constant ships use as a
             // starting hold distance.
             val localOffset = org.shipwrights.enderkinesis.body.OrbGrabState
@@ -736,8 +769,8 @@ object WyllandTomeManager : ShipMoveListener {
      *  grab start to anchor the orb's relative offset from the cursor.
      *  Forward component is clamped to the Tome's grab-distance window. */
     private fun computeGrabLocalOffset(
-        player: ServerPlayer, bodyWorldPos: org.joml.Vector3dc,
-    ): org.joml.Vector3dc {
+        player: ServerPlayer, bodyWorldPos: Vector3dc,
+    ): Vector3dc {
         val eye = player.eyePosition
         val look = player.lookAngle
         val lookV = org.joml.Vector3d(look.x, look.y, look.z)
@@ -762,7 +795,7 @@ object WyllandTomeManager : ShipMoveListener {
     /** Reconstruct a world position from a player-local offset
      *  (right, up-perp, forward) and the player's CURRENT look basis. */
     private fun playerLocalToWorld(
-        player: ServerPlayer, localOffset: org.joml.Vector3dc,
+        player: ServerPlayer, localOffset: Vector3dc,
     ): org.joml.Vector3d {
         val eye = player.eyePosition
         val look = player.lookAngle
@@ -835,13 +868,8 @@ object WyllandTomeManager : ShipMoveListener {
                 // the visual reads as a continuous connection.
                 if (g.loadGraceTicks > 0) {
                     g.loadGraceTicks--
-                    syncGrabPoint(
-                        player,
-                        g,
-                        g.shipId,
-                        g.pendingAnchor.x, g.pendingAnchor.y, g.pendingAnchor.z,
-                        target.x, target.y, target.z,
-                    )
+                    val pending = Vec3(g.pendingAnchor.x, g.pendingAnchor.y, g.pendingAnchor.z)
+                    syncGrabPoint(player, g, g.shipId, pending, target, g.pendingShipyardPoint ?: UNKNOWN_GRIP)
                     return
                 }
                 grabs.remove(player.uuid)
@@ -885,13 +913,7 @@ object WyllandTomeManager : ShipMoveListener {
             // target) — the client uses it as a bezier control point so
             // the beam visually bows when the ship lags behind the cursor.
             val grabPoint = shipGrabPointWorld(ship, g)
-            syncGrabPoint(
-                player,
-                g,
-                ship.id,
-                grabPoint.x, grabPoint.y, grabPoint.z,
-                target.x, target.y, target.z,
-            )
+            syncGrabPoint(player, g, ship.id, grabPoint, target, g.scratch.set(g.localOffset).add(ship.transform.positionInShip))
         } else if (g.entityUuid != null) {
             val entity = level.getEntity(g.entityUuid!!)
             if (entity == null || !entity.isAlive) {
@@ -910,13 +932,7 @@ object WyllandTomeManager : ShipMoveListener {
                 return
             }
             applyToEntity(entity, target, entityYawDelta)
-            syncGrabPoint(
-                player,
-                g,
-                null,
-                anchor.x, anchor.y, anchor.z,
-                target.x, target.y, target.z,
-            )
+            syncGrabPoint(player, g, null, anchor, target, UNKNOWN_GRIP)
         }
     }
 
@@ -924,22 +940,33 @@ object WyllandTomeManager : ShipMoveListener {
         player: ServerPlayer,
         g: Grab,
         shipId: Long?,
-        anchorX: Double, anchorY: Double, anchorZ: Double,
-        cursorX: Double, cursorY: Double, cursorZ: Double,
+        anchor: Vec3,
+        cursor: Vec3,
+        grip: Vector3dc,
     ) {
-        val anchorStill = g.lastSyncedAnchor.distanceSquared(anchorX, anchorY, anchorZ) < SYNC_MIN_MOVE_SQR
-        val cursorStill = g.lastSyncedCursor.distanceSquared(cursorX, cursorY, cursorZ) < SYNC_MIN_MOVE_SQR
-        if (anchorStill && cursorStill && shipId == g.lastSyncedShipId) return
-        g.lastSyncedAnchor.set(anchorX, anchorY, anchorZ)
-        g.lastSyncedCursor.set(cursorX, cursorY, cursorZ)
+        val anchorStill = g.lastSyncedAnchor.distanceSquared(anchor.x, anchor.y, anchor.z) < SYNC_MIN_MOVE_SQR
+        val cursorStill = g.lastSyncedCursor.distanceSquared(cursor.x, cursor.y, cursor.z) < SYNC_MIN_MOVE_SQR
+        // NaN never compares, so an unknown grip that stays unknown must count as still.
+        val gripStill = if (grip.x().isNaN()) g.lastSyncedGrip.x.isNaN()
+            else g.lastSyncedGrip.distanceSquared(grip) < SYNC_MIN_MOVE_SQR
+        // A weld remap can turn the normal while the grip point stays still.
+        val normalStill = if (g.gripNormal.x.isNaN()) g.lastSyncedNormal.x.isNaN()
+            else g.lastSyncedNormal.distanceSquared(g.gripNormal) < SYNC_MIN_MOVE_SQR
+        if (anchorStill && cursorStill && gripStill && normalStill && shipId == g.lastSyncedShipId) return
+        g.lastSyncedAnchor.set(anchor.x, anchor.y, anchor.z)
+        g.lastSyncedCursor.set(cursor.x, cursor.y, cursor.z)
+        g.lastSyncedGrip.set(grip)
+        g.lastSyncedNormal.set(g.gripNormal)
         g.lastSyncedShipId = shipId
-        WyllandTomeNetwork.sendGrabPointSync(player, shipId, anchorX, anchorY, anchorZ, cursorX, cursorY, cursorZ)
+        WyllandTomeNetwork.sendGrabPointSync(
+            player, shipId, g.lastSyncedAnchor, g.lastSyncedCursor, g.lastSyncedGrip, g.lastSyncedNormal,
+        )
     }
 
     /** Recover the world-space position of the grab anchor on a ship
      *  using the captured ship-local offset. */
     private fun shipGrabPointWorld(ship: LoadedServerShip, g: Grab): Vec3 {
-        val localPlusOffset = Vector3d(g.localOffset).add(ship.transform.positionInShip)
+        val localPlusOffset = g.scratch.set(g.localOffset).add(ship.transform.positionInShip)
         ship.transform.shipToWorld.transformPosition(localPlusOffset)
         return Vec3(localPlusOffset.x, localPlusOffset.y, localPlusOffset.z)
     }
@@ -1027,7 +1054,9 @@ object WyllandTomeManager : ShipMoveListener {
          *  raycast identifies the block, so the value lands exactly on
          *  the visible block surface (including partial blocks). The
          *  server stores it as-is. */
-        data class Ship(val shipId: Long, val shipLocalX: Double, val shipLocalY: Double, val shipLocalZ: Double) : GrabTarget
+        data class Ship(
+            val shipId: Long, val shipLocalX: Double, val shipLocalY: Double, val shipLocalZ: Double, val face: Direction,
+        ) : GrabTarget
         data class Entity(val entityUuid: UUID) : GrabTarget
         data class Orb(val bodyId: Long) : GrabTarget
     }

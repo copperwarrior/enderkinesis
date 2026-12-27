@@ -49,6 +49,7 @@ class BeamPath(
     /** This path's part of a longer beam that it is one piece of. [profile] runs over the whole beam. */
     @Volatile var profileStart: Double = 0.0,
     @Volatile var profileEnd: Double = 1.0,
+    @Volatile var ink: BeamInk = BeamInk.WASH,
 ) {
     fun clear() {
         start = null
@@ -62,11 +63,15 @@ class BeamPath(
  *
  *  - [LINEAR_TAPER] — full [BeamPath.radius] at the start, linearly tapers to zero at the end.
  *    Reads as a sweeping cone, fat where it leaves the source, pinpoint where it touches the
- *    target. Wylland Tome uses this.
+ *    target.
  *  - [HOURGLASS] — full radius at both ends, pinching to zero in the middle. Reads as a
  *    two-way connection where both endpoints are equally significant. Cross-orb beams use this.
+ *  - [THREAD] — a thin core, and some slow halo glyphs that turn round it. Wylland Tome uses this.
  */
-enum class BeamProfile { LINEAR_TAPER, HOURGLASS }
+enum class BeamProfile { LINEAR_TAPER, HOURGLASS, THREAD }
+
+/** [GRADIENT] changes the glyph colour from violet to pale gold as the glyph moves along the beam. */
+enum class BeamInk { WASH, GRADIENT }
 
 /**
  * Process-wide registry of active beams. Keys are opaque [Long] ids handed out via [allocate]

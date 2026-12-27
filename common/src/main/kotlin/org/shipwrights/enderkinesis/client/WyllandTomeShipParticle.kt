@@ -32,12 +32,11 @@ class WyllandTomeShipParticle(
 ) : TextureSheetParticle(level, x, y, z) {
 
     init {
-        // Bright, faintly violet wash — enchanted-book ink, lit up.
         val j = random.nextFloat() * 0.2f + 0.8f
-        rCol = j * 0.85f
-        gCol = j * 0.8f
-        bCol = j
-        setAlpha(1.0f)
+        rCol = j * EnchantedBookBeamParticle.GOLD_R
+        gCol = j * EnchantedBookBeamParticle.GOLD_G
+        bCol = j * EnchantedBookBeamParticle.GOLD_B
+        setAlpha(0.95f)
         quadSize *= 0.9f + random.nextFloat() * 0.4f
         lifetime = 24 + random.nextInt(20)
         hasPhysics = false

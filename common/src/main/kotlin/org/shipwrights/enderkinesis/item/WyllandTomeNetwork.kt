@@ -3,9 +3,11 @@ package org.shipwrights.enderkinesis.item
 import dev.architectury.networking.NetworkManager
 import java.util.UUID
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.network.FriendlyByteBuf
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerPlayer
+import org.joml.Vector3dc
 import org.shipwrights.enderkinesis.EnderkinesisMod
 
 /**
@@ -46,12 +48,13 @@ object WyllandTomeNetwork {
             val hx = buf.readDouble()
             val hy = buf.readDouble()
             val hz = buf.readDouble()
+            val face = buf.readEnum(Direction::class.java)
             val player = ctx.player as? ServerPlayer ?: return@registerReceiver
             if (!finite(hx, hy, hz)) return@registerReceiver
             ctx.queue {
                 WyllandTomeManager.beginGrab(
                     player,
-                    WyllandTomeManager.GrabTarget.Ship(shipId, hx, hy, hz),
+                    WyllandTomeManager.GrabTarget.Ship(shipId, hx, hy, hz, face),
                 )
             }
         }
@@ -70,9 +73,10 @@ object WyllandTomeNetwork {
             val hx = buf.readDouble()
             val hy = buf.readDouble()
             val hz = buf.readDouble()
+            val face = buf.readEnum(Direction::class.java)
             val player = ctx.player as? ServerPlayer ?: return@registerReceiver
             if (!finite(hx, hy, hz)) return@registerReceiver
-            ctx.queue { WyllandTomeManager.beginGrabBlock(player, pos, hx, hy, hz) }
+            ctx.queue { WyllandTomeManager.beginGrabBlock(player, pos, hx, hy, hz, face) }
         }
         NetworkManager.registerReceiver(NetworkManager.Side.C2S, BEGIN_GRAB_ORB) { buf, ctx ->
             val bodyId = buf.readLong()
@@ -118,12 +122,13 @@ object WyllandTomeNetwork {
      *  [org.shipwrights.enderkinesis.client.WyllandTomeClient.tryBeginGrab]).
      *  Ship-frame eliminates the precision sag VS2's mixed-frame
      *  BlockHitResult produces on partial blocks. */
-    fun sendBeginGrabShip(shipId: Long, shipLocalX: Double, shipLocalY: Double, shipLocalZ: Double) {
+    fun sendBeginGrabShip(shipId: Long, shipLocalX: Double, shipLocalY: Double, shipLocalZ: Double, face: Direction) {
         val buf = FriendlyByteBuf(io.netty.buffer.Unpooled.buffer())
         buf.writeLong(shipId)
         buf.writeDouble(shipLocalX)
         buf.writeDouble(shipLocalY)
         buf.writeDouble(shipLocalZ)
+        buf.writeEnum(face)
         NetworkManager.sendToServer(BEGIN_GRAB_SHIP, buf)
     }
 
@@ -140,12 +145,13 @@ object WyllandTomeNetwork {
      *  immediately grabs it. World hit coords are the precise click point
      *  on the block's outline; the server transforms them into ship-local
      *  coords after assembly. */
-    fun sendBeginGrabBlock(pos: BlockPos, hitX: Double, hitY: Double, hitZ: Double) {
+    fun sendBeginGrabBlock(pos: BlockPos, hitX: Double, hitY: Double, hitZ: Double, face: Direction) {
         val buf = FriendlyByteBuf(io.netty.buffer.Unpooled.buffer())
         buf.writeBlockPos(pos)
         buf.writeDouble(hitX)
         buf.writeDouble(hitY)
         buf.writeDouble(hitZ)
+        buf.writeEnum(face)
         NetworkManager.sendToServer(BEGIN_GRAB_BLOCK, buf)
     }
 
@@ -198,12 +204,15 @@ object WyllandTomeNetwork {
      *  point on the ship/entity) and the **cursor** (the look-projected
      *  spring target) so the client beam can use one as its endpoint
      *  and the other as a bezier control point — visualises the spring
-     *  tension when the ship lags behind the cursor. */
+     *  tension when the ship lags behind the cursor. [grip] and [gripNormal] are the grip point
+     *  and the face normal in shipyard coordinates; NaN when unknown. */
     fun sendGrabPointSync(
         player: ServerPlayer,
         shipId: Long?,
-        anchorX: Double, anchorY: Double, anchorZ: Double,
-        cursorX: Double, cursorY: Double, cursorZ: Double,
+        anchor: Vector3dc,
+        cursor: Vector3dc,
+        grip: Vector3dc,
+        gripNormal: Vector3dc,
     ) {
         val buf = FriendlyByteBuf(io.netty.buffer.Unpooled.buffer())
         // Ship id of the held target (or absent for an entity grab) so
@@ -211,12 +220,18 @@ object WyllandTomeNetwork {
         // local AABB while it's targeted.
         buf.writeBoolean(shipId != null)
         buf.writeLong(shipId ?: 0L)
-        buf.writeDouble(anchorX)
-        buf.writeDouble(anchorY)
-        buf.writeDouble(anchorZ)
-        buf.writeDouble(cursorX)
-        buf.writeDouble(cursorY)
-        buf.writeDouble(cursorZ)
+        buf.writeDouble(anchor.x())
+        buf.writeDouble(anchor.y())
+        buf.writeDouble(anchor.z())
+        buf.writeDouble(cursor.x())
+        buf.writeDouble(cursor.y())
+        buf.writeDouble(cursor.z())
+        buf.writeDouble(grip.x())
+        buf.writeDouble(grip.y())
+        buf.writeDouble(grip.z())
+        buf.writeFloat(gripNormal.x().toFloat())
+        buf.writeFloat(gripNormal.y().toFloat())
+        buf.writeFloat(gripNormal.z().toFloat())
         NetworkManager.sendToPlayer(player, GRAB_POINT_SYNC, buf)
     }
 

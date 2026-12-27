@@ -28,15 +28,17 @@ class EnchantedBookBeamParticle(
     level: ClientLevel,
     x: Double, y: Double, z: Double,
     private var t: Double,
-    private val theta: Double,
+    private var theta: Double,
     private val pathId: Long,
 ) : TextureSheetParticle(level, x, y, z) {
+
+    private val j = random.nextFloat() * BRIGHTNESS_SPAN + BRIGHTNESS_MIN
+    private val halo = BeamRegistry.get(pathId)?.profile == BeamProfile.THREAD && random.nextDouble() < HALO_CHANCE
 
     init {
         // Vanilla ETP-style brightness wash, optionally re-tinted to the path's accent colour
         // (each particle independently rolls `accentChance` once; the choice sticks for the
         // particle's whole lifetime so glyphs don't flicker between colours).
-        val j = random.nextFloat() * BRIGHTNESS_SPAN + BRIGHTNESS_MIN
         val path = BeamRegistry.get(pathId)
         val accent = path?.accentColor
         if (accent != null && random.nextDouble() < path.accentChance) {
@@ -57,14 +59,15 @@ class EnchantedBookBeamParticle(
         setAlpha(path?.alpha ?: DEFAULT_ALPHA)
         // Halve the default TextureSheetParticle quadSize (0.1) so the SGA glyphs read as a
         // fine stream of runes rather than a thick beam-of-letters.
-        scale(GLYPH_SCALE)
+        scale(if (halo) GLYPH_SCALE * HALO_SIZE else GLYPH_SCALE)
         // Lifetime is a hard cap; the usual exit path is `t > 1.0` (reached the target end)
         // or the path being cleared mid-flight.
-        lifetime = (Math.random() * 6.0 + 8.0).toInt()
+        val life = Math.random() * 6.0 + 8.0
+        lifetime = (if (halo) life * HALO_LIFE else life).toInt()
         hasPhysics = false
         // Snap to current bezier position so xo/yo/zo start sensible — without this the first
         // frame interpolates from the constructor-supplied (x,y,z) to the bezier point.
-        updateBoundPosition()
+        if (path != null) updateBoundPosition(path)
         xo = this.x; yo = this.y; zo = this.z
     }
 
@@ -83,18 +86,18 @@ class EnchantedBookBeamParticle(
             remove()
             return
         }
-        t += path.flowRate
+        t += if (halo) path.flowRate * HALO_FLOW else path.flowRate
         if (t > 1.0) {
             remove()
             return
         }
-        updateBoundPosition()
+        if (halo) theta += HALO_TURN
+        updateBoundPosition(path)
     }
 
     /** Re-evaluate the bezier at the current `t` and place this particle at the cone-offset
      *  point on the path. Called from [tick] every game tick and once from [init]. */
-    private fun updateBoundPosition() {
-        val path = BeamRegistry.get(pathId) ?: return
+    private fun updateBoundPosition(path: BeamPath) {
         val start = path.start ?: return
         val control = path.control ?: return
         val end = path.end ?: return
@@ -131,12 +134,13 @@ class EnchantedBookBeamParticle(
         val vX = axY * uZ - axZ * uY
         val vY = axZ * uX - axX * uZ
         val vZ = axX * uY - axY * uX
-        // Radius profile along the beam — selected per-path so the Wylland Tome stays a
-        // sweeping cone while orb beams pinch in the middle (hourglass, equally significant
-        // at both ends).
         val beamT = path.profileStart + t * (path.profileEnd - path.profileStart)
+        if (path.ink == BeamInk.GRADIENT) inkGradient(beamT)
         val r = when (path.profile) {
             BeamProfile.LINEAR_TAPER -> path.radius * (1.0 - beamT)
+            BeamProfile.THREAD ->
+                if (halo) path.radius * HALO_RADIUS * (1.0 - HALO_TAPER * beamT)
+                else path.radius * CORE_RADIUS * (1.0 - beamT)
             // 4·(t−0.5)² is 1 at the endpoints and 0 at the midpoint — symmetric hourglass.
             BeamProfile.HOURGLASS -> {
                 val d = beamT - 0.5
@@ -148,6 +152,14 @@ class EnchantedBookBeamParticle(
         this.x = px + uX * cosT + vX * sinT
         this.y = py + uY * cosT + vY * sinT
         this.z = pz + uZ * cosT + vZ * sinT
+    }
+
+    private fun inkGradient(beamT: Double) {
+        val f = beamT.toFloat().coerceIn(0f, 1f)
+        val k = INK_BASE + INK_SPAN * j
+        rCol = (VIOLET_R + (GOLD_R - VIOLET_R) * f) * k
+        gCol = (VIOLET_G + (GOLD_G - VIOLET_G) * f) * k
+        bCol = (VIOLET_B + (GOLD_B - VIOLET_B) * f) * k
     }
 
     companion object {
@@ -164,6 +176,24 @@ class EnchantedBookBeamParticle(
          *  half the size of vanilla enchant-table particles, so the beam reads as a fine
          *  stream of runes rather than a thick text-on-text smear. */
         private const val GLYPH_SCALE = 0.5f
+
+        private const val HALO_CHANCE = 0.3
+        private const val HALO_FLOW = 0.35
+        private const val HALO_LIFE = 2.2
+        private const val HALO_SIZE = 1.3f
+        private const val HALO_TURN = 0.04
+        private const val HALO_RADIUS = 1.1
+        private const val HALO_TAPER = 0.6
+        private const val CORE_RADIUS = 0.1
+
+        private const val VIOLET_R = 0.66f
+        private const val VIOLET_G = 0.42f
+        private const val VIOLET_B = 1.0f
+        const val GOLD_R = 1.0f
+        const val GOLD_G = 0.86f
+        const val GOLD_B = 0.52f
+        private const val INK_BASE = 0.55f
+        private const val INK_SPAN = 0.45f
     }
 
     class Provider(private val sprites: SpriteSet) : ParticleProvider<SimpleParticleType> {

@@ -71,12 +71,13 @@ object WyllandTomeClient {
     @Volatile private var syncedShipId: Long? = null
 
     private const val ROTATE_FLUSH_MS = 25L
+    private const val BEAM_ALPHA = 0.55f
     private var pendingYawDeg = 0.0
     private var pendingPitchDeg = 0.0
     private var lastRotateSendMs = 0L
 
     fun init() {
-        ClientTickEvent.CLIENT_POST.register(ClientTickEvent.Client { mc ->
+        onClientPostTick(ClientTickEvent.Client { mc ->
             tickInput(mc)
             WyllandTomeSounds.tick()
         })
@@ -121,11 +122,20 @@ object WyllandTomeClient {
             val cx = buf.readDouble()
             val cy = buf.readDouble()
             val cz = buf.readDouble()
+            val gx = buf.readDouble()
+            val gy = buf.readDouble()
+            val gz = buf.readDouble()
+            val nx = buf.readFloat()
+            val ny = buf.readFloat()
+            val nz = buf.readFloat()
             // The receiver runs on the network thread; the state belongs to the client thread.
             ctx.queue {
+                // A sync sent before our release can arrive after it and would restart the grip visuals.
+                if (!grabbing) return@queue
                 syncedAnchor = Vec3(ax, ay, az)
                 syncedCursor = Vec3(cx, cy, cz)
                 syncedShipId = if (hasShip) shipId else null
+                if (hasShip) WyllandGripFx.update(shipId, gx, gy, gz, nx, ny, nz) else WyllandGripFx.clear()
             }
         }
         // S2C grab-end — server cut the connection (max distance, dragged
@@ -136,9 +146,7 @@ object WyllandTomeClient {
         ) { _, ctx ->
             ctx.queue {
                 grabbing = false
-                syncedAnchor = null
-                syncedCursor = null
-                syncedShipId = null
+                clearSynced()
                 BeamRegistry.remove(BeamRegistry.PLAYER_BEAM_ID)
             }
         }
@@ -192,9 +200,7 @@ object WyllandTomeClient {
             if (grabbing) {
                 WyllandTomeNetwork.sendRelease()
                 grabbing = false
-                syncedAnchor = null
-                syncedCursor = null
-                syncedShipId = null
+                clearSynced()
             }
             attackHeldLastTick = false
             pendingYawDeg = 0.0
@@ -208,9 +214,7 @@ object WyllandTomeClient {
         } else if (!attackHeld && attackHeldLastTick && grabbing) {
             WyllandTomeNetwork.sendRelease()
             grabbing = false
-            syncedAnchor = null
-            syncedCursor = null
-            syncedShipId = null
+            clearSynced()
             BeamRegistry.remove(BeamRegistry.PLAYER_BEAM_ID)
         }
 
@@ -218,12 +222,20 @@ object WyllandTomeClient {
             flushRotateInput()
             spawnBeamParticles(mc, player)
             spawnShipParticles(mc)
+            WyllandGripFx.tick(mc)
         } else {
             pendingYawDeg = 0.0
             pendingPitchDeg = 0.0
         }
 
         attackHeldLastTick = attackHeld
+    }
+
+    private fun clearSynced() {
+        syncedAnchor = null
+        syncedCursor = null
+        syncedShipId = null
+        WyllandGripFx.clear()
     }
 
     /** Raycast forward from the player's eye and try to grab whatever
@@ -315,7 +327,7 @@ object WyllandTomeClient {
                 bp,
             ) ?: return
             val shipLoc = shipHit.location
-            WyllandTomeNetwork.sendBeginGrabShip(ship.id, shipLoc.x, shipLoc.y, shipLoc.z)
+            WyllandTomeNetwork.sendBeginGrabShip(ship.id, shipLoc.x, shipLoc.y, shipLoc.z, shipHit.direction)
             grabbing = true
             return
         }
@@ -328,7 +340,7 @@ object WyllandTomeClient {
         val state = level.getBlockState(bp)
         if (state.getDestroySpeed(level, bp) < 0f) return
         val hit = blockHit.location
-        WyllandTomeNetwork.sendBeginGrabBlock(bp, hit.x, hit.y, hit.z)
+        WyllandTomeNetwork.sendBeginGrabBlock(bp, hit.x, hit.y, hit.z, blockHit.direction)
         grabbing = true
     }
 
@@ -440,7 +452,15 @@ object WyllandTomeClient {
         // calls (keyed by PLAYER_BEAM_ID), so updates are in-place — no
         // churn, and the volatile field writes are visible to particles.
         val path = BeamRegistry.get(BeamRegistry.PLAYER_BEAM_ID)
-            ?: BeamRegistry.put(BeamRegistry.PLAYER_BEAM_ID, BeamPath(flowRate = WyllandTomeItem.BEAM_FLOW_RATE))
+            ?: BeamRegistry.put(
+                BeamRegistry.PLAYER_BEAM_ID,
+                BeamPath(
+                    flowRate = WyllandTomeItem.BEAM_FLOW_RATE,
+                    alpha = BEAM_ALPHA,
+                    profile = BeamProfile.THREAD,
+                    ink = BeamInk.GRADIENT,
+                ),
+            )
         path.start = start
         path.control = control
         path.end = end
