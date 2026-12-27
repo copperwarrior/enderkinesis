@@ -94,17 +94,10 @@ class EnderAstrolabeBlock(properties: BlockBehaviour.Properties) : Block(propert
         // Not POWERED: other mods read that property as a redstone state.
         val CHARGING: BooleanProperty = BooleanProperty.create("charging")
 
-        /** Voxel approximation of the astrolabe silhouette: a flat pedestal, a thin shaft,
-         *  and a single block-spanning band that bounds *both* the yaw/pitch rings and the
-         *  sphere + spyglass-shafts above. Collapsed from a separate `ringBand` + `sphereCap`
-         *  pair into one `(3,6,3) → (13,14,13)` box — the two were adjacent and only differed
-         *  by a couple of pixels in X/Z and Y, so the union AABB reads the same against the
-         *  cursor without the extra shape-union work. */
-        private val SHAPE: VoxelShape = run {
-            val pedestal = Block.box(5.0, 0.0, 5.0, 11.0, 1.0, 11.0)
-            val shaft = Block.box(7.0, 1.0, 7.0, 9.0, 6.0, 9.0)
-            val ringsAndSphere = Block.box(3.0, 6.0, 3.0, 13.0, 14.0, 13.0)
-            Shapes.or(pedestal, shaft, ringsAndSphere)
-        }
+        // Column and sphere only: VS2 makes a block with more boxes a full cube.
+        internal val SHAPE: VoxelShape = Shapes.or(
+            Block.box(7.0, 0.0, 7.0, 9.0, 6.0, 9.0),
+            Block.box(3.0, 6.0, 3.0, 13.0, 14.0, 13.0),
+        )
     }
 }

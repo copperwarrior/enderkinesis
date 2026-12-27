@@ -26,15 +26,30 @@ import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
 import org.shipwrights.enderkinesis.block.EnderAstrolabeBlock
+import org.shipwrights.enderkinesis.broomstick.BroomstickSeat
+import org.shipwrights.enderkinesis.broomstick.BroomstickShips
 import org.shipwrights.enderkinesis.dimension.AlmanacData
+import org.shipwrights.enderkinesis.entity.ConstriliarMoveLog
 import kotlin.math.sqrt
 import org.shipwrights.enderkinesis.dimension.DimensionFilter
 import org.shipwrights.enderkinesis.dimension.DimensionNames
 import org.shipwrights.enderkinesis.registry.EKBlockEntities
 import org.shipwrights.enderkinesis.registry.EKParticles
+import org.shipwrights.enderkinesis.teleport.DimensionJumps
+import org.shipwrights.enderkinesis.teleport.WidenedJumpGroup
+import org.shipwrights.enderkinesis.teleport.carryShipyardEntities
+import org.shipwrights.enderkinesis.teleport.relightShip
+import org.shipwrights.enderkinesis.teleport.shipyardEntityIds
+import org.shipwrights.enderkinesis.teleport.widenedJumpGroup
 import org.shipwrights.enderkinesis.teleport.SafeTeleporter
+import org.shipwrights.enderkinesis.physics.CrepusculiteLatticeForceInducer
+import net.minecraft.server.level.ServerPlayer
 import org.shipwrights.enderkinesis.util.Sga
+import org.shipwrights.enderkinesis.util.modelY
+import org.shipwrights.enderkinesis.util.riddenShip
+import org.shipwrights.enderkinesis.util.shipyardShiftSince
 import org.valkyrienskies.core.api.ships.LoadedServerShip
+import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.core.api.world.ServerShipWorld
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
@@ -233,11 +248,7 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
         }
         setChanged()
         // Friendly dimension name (fancy translation, else bare path), galactic-alphabet font.
-        player.displayClientMessage(
-            Component.translatable("message.enderkinesis.astrolabe.destination")
-                .append(" ").append(Sga.obfuscate(DimensionNames.display(next))),
-            true
-        )
+        player.displayClientMessage(Sga.obfuscate(DimensionNames.display(next)), true)
     }
 
     /** Snap the current animation state to where it's displayed right now (the new "atStart"),
@@ -324,8 +335,19 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
     private fun triggerJump(level: ServerLevel, pos: BlockPos) {
         if (jumping || chargeStartTick != -1L || failOutStartTick != -1L) return
         val ship = level.getLoadedShipManagingPos(pos) as? LoadedServerShip
-        val radius = if (ship != null) computeShipRadius(ship) else 0.0
-        // 1 s per block of radius, with a floor so even tiny ships visibly charge.
+        val group = ship?.let { level.widenedJumpGroup(it.id) }
+        val target = destination?.let { level.server.getLevel(ResourceKey.create(Registries.DIMENSION, it)) }
+        val refusal = ship?.let { jumpRefusal(level, group, target) }
+        if (refusal != null) {
+            announce(level, refusal)
+            level.playSound(null, blockPos, EKSounds.ENDER_ASTROLABE_FAIL.get(), SoundSource.BLOCKS, 1.0f, 1.0f)
+            return
+        }
+        val radius = when {
+            ship == null -> 0.0
+            else -> group?.let { groupRadius(level, it.members) } ?: computeShipRadius(ship)
+        }
+        // 1 s per block of group radius, with a floor so even tiny ships visibly charge.
         val durationTicks = (radius * 20.0).toLong().coerceAtLeast(MIN_CHARGE_TICKS)
 
         chargeStartTick = level.gameTime
@@ -437,30 +459,17 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
         val target = level.server.getLevel(targetKey) ?: return
         if (target.dimension() == level.dimension()) return
         val ship = level.getLoadedShipManagingPos(pos) as? LoadedServerShip ?: return
-
-        val sb = ship.shipAABB ?: return
-        val s2w = ship.transform.shipToWorld
-        var minX = Double.MAX_VALUE; var minY = Double.MAX_VALUE; var minZ = Double.MAX_VALUE
-        var maxX = -Double.MAX_VALUE; var maxY = -Double.MAX_VALUE; var maxZ = -Double.MAX_VALUE
-        val corner = Vector3d()
-        for (cxI in intArrayOf(sb.minX(), sb.maxX())) {
-            for (cyI in intArrayOf(sb.minY(), sb.maxY())) {
-                for (czI in intArrayOf(sb.minZ(), sb.maxZ())) {
-                    corner.set(cxI.toDouble(), cyI.toDouble(), czI.toDouble())
-                    s2w.transformPosition(corner)
-                    if (corner.x < minX) minX = corner.x; if (corner.x > maxX) maxX = corner.x
-                    if (corner.y < minY) minY = corner.y; if (corner.y > maxY) maxY = corner.y
-                    if (corner.z < minZ) minZ = corner.z; if (corner.z > maxZ) maxZ = corner.z
-                }
-            }
-        }
+        val group = level.widenedJumpGroup(ship.id) ?: return
+        val box = worldBox(allShipsOf(level, group.members)) ?: return
+        val minX = box.minX; val minY = box.minY; val minZ = box.minZ
+        val maxX = box.maxX; val maxY = box.maxY; val maxZ = box.maxZ
         val scale = level.dimensionType().coordinateScale() / target.dimensionType().coordinateScale()
         val approxX = Math.floor((minX + maxX) * 0.5 * scale).toInt()
         val approxZ = Math.floor((minZ + maxZ) * 0.5 * scale).toInt()
         val sizeX = maxX - minX
         val sizeY = maxY - minY
         val sizeZ = maxZ - minZ
-        val landing = SafeTeleporter.findShipLanding(target, approxX, approxZ, sizeX, sizeY, sizeZ)
+        val landing = SafeTeleporter.findShipLanding(target, approxX, approxZ, sizeX, sizeY, sizeZ, minY)
         if (landing != null) acceptedLandingPos = landing
     }
 
@@ -530,12 +539,109 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
      *  the world AABB of the rotated OBB, which made the charge time wobble with the
      *  ship's yaw — a 10×3×10 ship rotated 45° around Y grows its world AABB to about
      *  14×3×14 and would have charged ~40 % longer just because of orientation.) */
-    private fun computeShipRadius(ship: LoadedServerShip): Double {
+    private fun computeShipRadius(ship: ServerShip): Double {
         val sb = ship.shipAABB ?: return 0.0
         val dx = (sb.maxX() - sb.minX()).toDouble()
         val dy = (sb.maxY() - sb.minY()).toDouble()
         val dz = (sb.maxZ() - sb.minZ()).toDouble()
         return sqrt(dx * dx + dy * dy + dz * dz) / 2.0
+    }
+
+    /** Yaw-invariant radius of [members]: far reach of each member's bounding sphere from the mean centre. */
+    private fun groupRadius(level: ServerLevel, members: LongArray): Double? {
+        val ships = allShipsOf(level, members).filter { it.shipAABB != null }
+        if (ships.isEmpty()) return null
+        val centres = ships.map { shipWorldCentre(it) }
+        val mean = Vector3d()
+        for (c in centres) mean.add(c)
+        mean.div(centres.size.toDouble())
+        var radius = 0.0
+        for (i in ships.indices) radius = maxOf(radius, centres[i].distance(mean) + computeShipRadius(ships[i]))
+        return radius
+    }
+
+    private fun shipWorldCentre(ship: ServerShip): Vector3d {
+        val sb = checkNotNull(ship.shipAABB)
+        return ship.transform.shipToWorld.transformPosition(
+            Vector3d(
+                (sb.minX() + sb.maxX()) / 2.0,
+                (sb.minY() + sb.maxY()) / 2.0,
+                (sb.minZ() + sb.maxZ()) / 2.0,
+            ),
+        )
+    }
+
+    /** The message that refuses a jump of [group] to [target], or null when it may jump. A null group is over the cap. */
+    private fun jumpRefusal(level: ServerLevel, group: WidenedJumpGroup?, target: ServerLevel?): Component? {
+        if (group == null || DimensionJumps.worldHeld(level, group.members)) return Component.translatable("message.enderkinesis.astrolabe.held")
+        if (target != null && !DimensionJumps.fits(target, group.members)) return Component.translatable("message.enderkinesis.astrolabe.too_tall")
+        return null
+    }
+
+    private fun loadedShipsOf(level: ServerLevel, group: LongArray): List<LoadedServerShip> {
+        val ships = level.shipObjectWorld.loadedShips
+        val out = ArrayList<LoadedServerShip>(group.size)
+        for (id in group) ships.getById(id)?.let(out::add)
+        return out
+    }
+
+    private fun allShipsOf(level: ServerLevel, group: LongArray): List<ServerShip> {
+        val ships = level.shipObjectWorld.allShips
+        val out = ArrayList<ServerShip>(group.size)
+        for (id in group) ships.getById(id)?.let(out::add)
+        return out
+    }
+
+    /** The world box over the oriented ship boxes of [ships]; null when no ship has a box. */
+    private fun worldBox(ships: List<ServerShip>): AABB? {
+        var minX = Double.MAX_VALUE; var minY = Double.MAX_VALUE; var minZ = Double.MAX_VALUE
+        var maxX = -Double.MAX_VALUE; var maxY = -Double.MAX_VALUE; var maxZ = -Double.MAX_VALUE
+        val corner = Vector3d()
+        var any = false
+        for (member in ships) {
+            val sb = member.shipAABB ?: continue
+            any = true
+            val s2w = member.transform.shipToWorld
+            for (cxI in intArrayOf(sb.minX(), sb.maxX())) {
+                for (cyI in intArrayOf(sb.minY(), sb.maxY())) {
+                    for (czI in intArrayOf(sb.minZ(), sb.maxZ())) {
+                        corner.set(cxI.toDouble(), cyI.toDouble(), czI.toDouble())
+                        s2w.transformPosition(corner)
+                        if (corner.x < minX) minX = corner.x; if (corner.x > maxX) maxX = corner.x
+                        if (corner.y < minY) minY = corner.y; if (corner.y > maxY) maxY = corner.y
+                        if (corner.z < minZ) minZ = corner.z; if (corner.z > maxZ) maxZ = corner.z
+                    }
+                }
+            }
+        }
+        return if (any) AABB(minX, minY, minZ, maxX, maxY, maxZ) else null
+    }
+
+    /**
+     * Adds the riders of [ship] that [into] does not hold yet: entities VS2 drags with it, entities on its seats, and
+     * entities inside its box. On a scaled-down ship a seated rider can be several ship blocks out of the box.
+     */
+    private fun collectRiders(level: ServerLevel, ship: LoadedServerShip, into: MutableMap<Entity, LoadedServerShip>) {
+        val sb = ship.shipAABB ?: return
+        val box = worldBox(listOf(ship)) ?: return
+        val region = box.inflate(RIDER_QUERY_INFLATE_BLOCKS)
+        val shipId = ship.id
+        val worldToShip = ship.transform.worldToShip
+        val local = Vector3d()
+        for (e in level.getEntitiesOfClass(Entity::class.java, region) { c ->
+            if (c.riddenShip()?.id == shipId) return@getEntitiesOfClass true
+            // A broomstick's riders go only with the broomstick, and its seat is made again at the other side.
+            if (c.rootVehicle is BroomstickSeat) return@getEntitiesOfClass false
+            val info = (c as? IEntityDraggingInformationProvider)?.draggingInformation
+            val dragged = info != null && info.lastShipStoodOn == shipId && info.isEntityBeingDraggedByAShip()
+            dragged || run {
+                val p = c.position()
+                worldToShip.transformPosition(local.set(p.x, p.y, p.z))
+                local.x in sb.minX().toDouble()..sb.maxX().toDouble() &&
+                    local.y in sb.minY().toDouble()..sb.maxY().toDouble() &&
+                    local.z in sb.minZ().toDouble()..sb.maxZ().toDouble()
+            }
+        }) into.putIfAbsent(e, ship)
     }
 
     private fun doJump(level: ServerLevel, pos: BlockPos) {
@@ -580,26 +686,19 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
             return
         }
 
-        // Ship's current *world* AABB (8 transformed corners of its ship-local AABB). NOTE: a
-        // ship-mounted astrolabe's `pos` is a shipyard coordinate, not a world one — scaling that
-        // would aim the jump into the shipyard coordinate band (→ VS2 ship-lookup recursion). We
-        // scale the ship's real world position instead.
+        // A ship-mounted astrolabe's `pos` is a shipyard coordinate; scaling it would aim the jump into the
+        // shipyard band (VS2 ship-lookup recursion). The jump scales the group's real world box instead.
         val sb = ship.shipAABB ?: return
-        val s2w = ship.transform.shipToWorld
-        var minX = Double.MAX_VALUE; var minY = Double.MAX_VALUE; var minZ = Double.MAX_VALUE
-        var maxX = -Double.MAX_VALUE; var maxY = -Double.MAX_VALUE; var maxZ = -Double.MAX_VALUE
-        val corner = Vector3d()
-        for (cxI in intArrayOf(sb.minX(), sb.maxX())) {
-            for (cyI in intArrayOf(sb.minY(), sb.maxY())) {
-                for (czI in intArrayOf(sb.minZ(), sb.maxZ())) {
-                    corner.set(cxI.toDouble(), cyI.toDouble(), czI.toDouble())
-                    s2w.transformPosition(corner)
-                    if (corner.x < minX) minX = corner.x; if (corner.x > maxX) maxX = corner.x
-                    if (corner.y < minY) minY = corner.y; if (corner.y > maxY) maxY = corner.y
-                    if (corner.z < minZ) minZ = corner.z; if (corner.z > maxZ) maxZ = corner.z
-                }
-            }
+        val widened = level.widenedJumpGroup(ship.id)
+        jumpRefusal(level, widened, target)?.let {
+            announce(level, it)
+            return
         }
+        val group = widened ?: return
+        val groupShips = loadedShipsOf(level, group.members)
+        val box = worldBox(allShipsOf(level, group.members)) ?: return
+        val minX = box.minX; val minY = box.minY; val minZ = box.minZ
+        val maxX = box.maxX; val maxY = box.maxY; val maxZ = box.maxZ
 
         // World-bound safety. Vanilla MC chokes on chunk generation past ±MAX_WORLD_COORD;
         // `WorldGenRegion.getChunk` throws `RuntimeException("We are asking a region for a
@@ -618,46 +717,11 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
             return
         }
 
-        // Snapshot every entity VS2 currently considers dragged by this ship, **before** any
-        // teleport-prep that could move them. We combine TWO passes:
-        //
-        //   1. Dragged-by-ship (VS2's canonical check). [EntityDraggingInformation.
-        //      isEntityBeingDraggedByAShip] is `lastShipStoodOn != null AND
-        //      ticksSinceStoodOnShip < TICKS_TO_DRAG_ENTITIES AND !mountedToEntity`; we also
-        //      require `lastShipStoodOn == shipId` so we only catch entities tied to *this*
-        //      ship. Catches free-standing entities on the deck etc.
-        //
-        //   2. Geometrically inside the ship's OBB. The dragged pass deliberately excludes
-        //      `mountedToEntity` entities (VS2 treats them as dragged-through-their-vehicle
-        //      instead) — which means players riding Create-style seats, hostile mobs
-        //      mounted on horses parked in cabins, etc., all fall through the dragged
-        //      filter. This second pass takes any entity whose world position, transformed
-        //      back into the ship's local frame, falls inside `shipAABB`.
-        //
-        //  Search region: the ship's world AABB inflated by [RIDER_QUERY_INFLATE_BLOCKS] —
-        //  generous enough to catch the 25-tick dragging tail even for a fast-moving entity
-        //  that's drifted away from the hull.
         val shipId = ship.id
-        val riderRegion = AABB(minX, minY, minZ, maxX, maxY, maxZ).inflate(RIDER_QUERY_INFLATE_BLOCKS)
-        val draggedRiders = level.getEntitiesOfClass(Entity::class.java, riderRegion) { e ->
-            val info = (e as? IEntityDraggingInformationProvider)?.draggingInformation
-            info != null && info.lastShipStoodOn == shipId && info.isEntityBeingDraggedByAShip()
-        }
-        val worldToShip = ship.transform.worldToShip
-        val sbMinX = sb.minX().toDouble(); val sbMaxX = sb.maxX().toDouble()
-        val sbMinY = sb.minY().toDouble(); val sbMaxY = sb.maxY().toDouble()
-        val sbMinZ = sb.minZ().toDouble(); val sbMaxZ = sb.maxZ().toDouble()
-        val draggedSet = draggedRiders.toSet()
-        val obbRiders = level.getEntitiesOfClass(Entity::class.java, riderRegion) { e ->
-            if (e in draggedSet) return@getEntitiesOfClass false
-            val pos = e.position()
-            val localPos = Vector3d(pos.x, pos.y, pos.z)
-            worldToShip.transformPosition(localPos)
-            localPos.x in sbMinX..sbMaxX &&
-                localPos.y in sbMinY..sbMaxY &&
-                localPos.z in sbMinZ..sbMaxZ
-        }
-        val riders = (draggedRiders + obbRiders).map { it to it.position() }
+        // Each jumping ship carries its own riders; an entity goes with the first ship that holds it.
+        val riderShips = LinkedHashMap<Entity, LoadedServerShip>()
+        for (member in groupShips) collectRiders(level, member, riderShips)
+        val riders = riderShips.keys.map { it to it.position() }
 
         // Riding-tree snapshot — for every captured rider that's currently a passenger of
         // another entity, record the (passenger-UUID, vehicle-UUID) link. UUIDs survive
@@ -667,7 +731,7 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
         // re-establish the ride. Without this, cross-dim teleport drops every riding
         // relationship — vanilla's [Entity.changeDimension] unmounts on the way out.
         val ridingLinks: List<Pair<java.util.UUID, java.util.UUID>> =
-            (draggedRiders + obbRiders).mapNotNull { e ->
+            riderShips.keys.mapNotNull { e ->
                 e.vehicle?.let { v -> e.uuid to v.uuid }
             }
 
@@ -686,6 +750,7 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
         // restores when it hits 0.
         for ((entity, _) in riders) {
             recordOriginalAndIncrement(entity)
+            frozenEntities[entity.uuid] = entity
             entity.isNoGravity = true
             entity.deltaMovement = Vec3.ZERO
         }
@@ -699,9 +764,10 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
         // executeJumpAfterCharge ran without one (defensive — the chargingTick guard
         // shouldn't let that happen for ship-mounted astrolabes).
         val landing = acceptedLandingPos ?: SafeTeleporter.findShipLanding(
-            target, approxX, approxZ, maxX - minX, maxY - minY, maxZ - minZ
+            target, approxX, approxZ, maxX - minX, maxY - minY, maxZ - minZ, minY,
         )
         if (landing == null) {
+            for ((entity, _) in riders) releaseFreeze(entity.uuid, entity)
             announce(level, Component.translatable("message.enderkinesis.astrolabe.no_safe_landing"))
             return
         }
@@ -712,6 +778,11 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
         // constant, so translating positionInWorld by this delta lands the AABB centre on target.
         val curCenter = Vec3((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5)
         val delta = landing.subtract(curCenter)
+        // ASTRO-DEBUG: strip
+        if (ConstriliarMoveLog.ENABLED) {
+            LOG.info("[ASTRO-DEBUG] capture shipPos={} aabbCentre={} landing={} delta={}",
+                ship.transform.positionInWorld, curCenter, landing, delta)
+        }
 
 
         // Per-tick wait-and-unfreeze loop. We can't use `vsCore.afterShipTeleportEvent` +
@@ -736,7 +807,24 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
         //  frozenStates, delta, shipId, dimension keys, createdAtTick); no BE-side state
         //  is required. The unregister-self trick uses an [AtomicReference] holder so the
         //  lambda can refer to itself at unregister-time.
-        val capturedRiders = riders.map { (e, p) -> e.uuid to p }
+        val capturedRiders = riders.map { (e, p) ->
+            val carrier = riderShips.getValue(e)
+            val worldToShip = carrier.transform.worldToShip
+            RiderCapture(
+                e.uuid, p, carrier.id,
+                worldToShip.transformPosition(Vector3d(p.x, p.y, p.z)),
+                worldToShip.transformDirection(yawFacing(e.yRot)),
+                e.yRot,
+            )
+        }
+        val groupShipIds = groupShips.map { it.id }
+        // Each ship's shipyard place and lattice water line before the jump; see [CrepusculiteLatticeForceInducer.carryAcrossJump].
+        val inShipBefore = groupShips.associate { it.id to Vector3d(it.transform.positionInShip) }
+        val modelYBefore = groupShips.associate { it.id to it.modelY }
+        val waterLineBefore = groupShips.mapNotNull { s ->
+            s.getAttachment(CrepusculiteLatticeForceInducer::class.java)?.let { s.id to it.waterLineY }
+        }.toMap()
+        val inducersCarried = java.util.concurrent.atomic.AtomicBoolean(false)
         val sourceDimKey = level.dimension()
         val targetDimKey = target.dimension()
         val createdAtTick = level.gameTime
@@ -748,17 +836,14 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
         // otherwise double-decrement and prematurely restore an entity that another jump
         // still has frozen). Looks up entities in both dims because a rider can be in
         // either (mid-teleport, partially-completed teleport, etc.).
+        val heldSeats = LinkedHashMap<Long, BroomstickSeat>()
         val unfrozenOnce = java.util.concurrent.atomic.AtomicBoolean(false)
         val unfreezeAll: (ServerLevel?, ServerLevel?) -> Unit = { src, dst ->
             if (unfrozenOnce.compareAndSet(false, true)) {
                 for ((uuid, _) in capturedRiders) {
-                    val entity = dst?.getEntity(uuid) ?: src?.getEntity(uuid)
-                    val restored = decrementAndMaybeRestore(uuid)
-                    if (entity != null) {
-                        entity.deltaMovement = Vec3.ZERO
-                        if (restored != null) entity.isNoGravity = restored
-                    }
+                    releaseFreeze(uuid, dst?.getEntity(uuid) ?: src?.getEntity(uuid))
                 }
+                for (seat in heldSeats.values) seat.endJumpHold()
             }
         }
         // Defer the unregister to a server task so it runs *outside* the SERVER_POST
@@ -784,6 +869,11 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
         }
 
         val listener = dev.architectury.event.events.common.TickEvent.Server { srv ->
+            // The deferred unregister lets one more tick run; skip it or the re-freeze sticks.
+            if (unfrozenOnce.get()) {
+                unregisterSelf(srv)
+                return@Server
+            }
             val sourceLvl = srv.getLevel(sourceDimKey)
             val targetLvl = srv.getLevel(targetDimKey)
             if (sourceLvl == null || targetLvl == null) {
@@ -800,7 +890,8 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
             // Re-apply the freeze each tick. The captured rider might be in either dim
             // depending on whether the ship has finished teleporting yet — look in both.
             for ((uuid, _) in capturedRiders) {
-                val entity = sourceLvl.getEntity(uuid) ?: targetLvl.getEntity(uuid) ?: continue
+                val entity = frozenEntities[uuid]?.takeIf { !it.isRemoved }
+                    ?: sourceLvl.getEntity(uuid) ?: targetLvl.getEntity(uuid) ?: continue
                 entity.deltaMovement = Vec3.ZERO
                 if (!entity.isNoGravity) entity.isNoGravity = true
             }
@@ -814,24 +905,68 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
             // genuinely needed to time out would have spun forever. Read both endpoints
             // from `gameTime` so they're on the same clock.
             val elapsed = (sourceLvl.gameTime - createdAtTick).toInt()
-            val targetShip = targetLvl.shipObjectWorld.loadedShips.getById(shipId)
-            if (targetShip == null && elapsed < POST_TELEPORT_TIMEOUT_TICKS) {
+            val targetShips = targetLvl.shipObjectWorld.loadedShips
+            val targetShip = targetShips.getById(shipId)
+            if (groupShipIds.any { targetShips.getById(it) == null } && elapsed < POST_TELEPORT_TIMEOUT_TICKS) {
                 // Ship hasn't finished loading in destination yet — keep waiting.
                 return@Server
             }
 
             // Locate the (now-loaded) ship for logging + the particle burst.
             val landedShipForFx = targetShip as? LoadedServerShip
-            landedShipForFx?.let { l ->
+
+            if (inducersCarried.compareAndSet(false, true)) {
+                for (id in groupShipIds) {
+                    val landed = targetShips.getById(id) as? LoadedServerShip ?: continue
+                    val inducer = landed.getAttachment(CrepusculiteLatticeForceInducer::class.java) ?: continue
+                    // A lattice that already ticked in the target rebuilt its own inducer: leave it.
+                    if (inducer.waterLineY != waterLineBefore[id]) continue
+                    val before = inShipBefore[id] ?: continue
+                    val now = landed.transform.positionInShip
+                    inducer.carryAcrossJump(
+                        delta.y,
+                        Math.round(now.x() - before.x).toInt(), Math.round(now.y() - before.y).toInt(), Math.round(now.z() - before.z).toInt(),
+                    )
+                }
             }
 
-            // Step 1: teleport each rider to (oldPos + delta) in the target dim.
-            for ((uuid, oldPos) in capturedRiders) {
-                val entity = sourceLvl.getEntity(uuid) ?: targetLvl.getEntity(uuid) ?: continue
-                val newX = oldPos.x + delta.x
-                val newY = oldPos.y + delta.y
-                val newZ = oldPos.z + delta.z
-                SafeTeleporter.teleportTo(entity, targetLvl, newX, newY, newZ)
+            // Read before the teleport, which takes each rider off its seat.
+            val seated = heldSeats.mapValues { (_, seat) -> seat.passengers.map { it.uuid } }
+
+            // The ship keeps moving while the target loads it, so place riders from ship space, not oldPos + delta.
+            for (rider in capturedRiders) {
+                val entity = frozenEntities[rider.uuid]?.takeIf { !it.isRemoved }
+                    ?: sourceLvl.getEntity(rider.uuid) ?: targetLvl.getEntity(rider.uuid) ?: continue
+                val carrier = targetShips.getById(rider.shipId)
+                if (carrier == null) {
+                    val old = rider.worldPos
+                    SafeTeleporter.teleportToEntity(entity, targetLvl, old.x + delta.x, old.y + delta.y, old.z + delta.z)
+                        ?.let { frozenEntities.replace(rider.uuid, it) }
+                    continue
+                }
+                val toWorld = carrier.transform.shipToWorld
+                val shiftY = carrier.shipyardShiftSince(modelYBefore.getValue(rider.shipId))
+                val at = toWorld.transformPosition(Vector3d(rider.shipPos).add(0.0, shiftY.toDouble(), 0.0))
+                val facing = toWorld.transformDirection(Vector3d(rider.shipFacing))
+                // A player keeps the look it has now (its client turned on while it waited), turned with the ship.
+                val shipTurn = facingYaw(facing)?.let { net.minecraft.util.Mth.wrapDegrees(it - rider.worldYaw) } ?: 0f
+                // A broomstick turns to its pilot's look, so the look must not turn with it.
+                val keepsLook = seated.values.any { rider.uuid in it }
+                val yaw = if (keepsLook) entity.yRot else if (entity is ServerPlayer) entity.yRot + shipTurn else facingYaw(facing) ?: entity.yRot
+                SafeTeleporter.teleportToEntity(entity, targetLvl, at.x, at.y, at.z, yaw)
+                    ?.let { frozenEntities.replace(rider.uuid, it) }
+                // ASTRO-DEBUG: strip
+                if (ConstriliarMoveLog.ENABLED) {
+                    val oldStyle = rider.worldPos.add(delta)
+                    LOG.info("[ASTRO-DEBUG] place rider={} tick+{} shipPos={} oldStyle={} shipSpace={} dist={}",
+                        entity.name.string, elapsed, targetShip?.transform?.positionInWorld, oldStyle, at,
+                        oldStyle.distanceTo(Vec3(at.x, at.y, at.z)))
+                }
+            }
+
+            // The ship's sections carry the old level's sky light (none from the End or the Nether): light them again.
+            if (sourceLvl.dimensionType().hasSkyLight() != targetLvl.dimensionType().hasSkyLight()) {
+                for (id in groupShipIds) (targetShips.getById(id) as? LoadedServerShip)?.let { relightShip(targetLvl, it) }
             }
 
             // Step 2: re-establish riding via UUID lookup. UUIDs are preserved across
@@ -843,15 +978,20 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
                 if (passenger.startRiding(vehicle, true)) remountedCount++
             }
 
+            for ((id, uuids) in seated) {
+                val landed = targetShips.getById(id) as? LoadedServerShip ?: continue
+                val seatRiders = uuids.mapNotNull { uuid ->
+                    frozenEntities[uuid]?.takeIf { !it.isRemoved && it.level() === targetLvl } ?: targetLvl.getEntity(uuid)
+                }
+                BroomstickShips.seatAfterJump(targetLvl, landed, seatRiders)
+            }
+
             // Step 3: unfreeze — restore each entity's original `noGravity` state. Look in
             // BOTH dims (not just target), because Step 1's teleportTo can silently fail or
             // partially complete and leave the entity in source — if we only checked target
             // those entities would stay floating forever, which is exactly the
             // "I can't go down" bug.
             unfreezeAll(sourceLvl, targetLvl)
-            for ((uuid, _) in capturedRiders) {
-                val entity = targetLvl.getEntity(uuid) ?: sourceLvl.getEntity(uuid) ?: continue
-            }
 
             // Step 4: destination-side particle burst (now that the ship is in the dest
             // dim's loadedShips and we have a current OBB to sample from).
@@ -886,7 +1026,48 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
             newRot = ship.transform.shipToWorldRotation,
             newDimension = target.dimensionId,
         )
-        vsCore.teleportShip(level.shipObjectWorld as ServerShipWorld, ship, data)
+        val riderSet = riderShips.keys
+        val yardEntities = groupShips.flatMap { member ->
+            member.shipAABB?.let { shipyardEntityIds(level, it, riderSet) }.orEmpty().map { it to member.id }
+        }
+        // VS moves only the joint group of the ship it teleports; each chain-linked joint group gets the same shift.
+        val extraJumps = group.roots.drop(1).mapNotNull { id ->
+            val root = level.shipObjectWorld.loadedShips.getById(id) ?: return@mapNotNull null
+            val rootPos = Vector3d(root.transform.positionInWorld).add(delta.x, delta.y, delta.z)
+            root to vsCore.newShipTeleportData(newPos = rootPos, newRot = root.transform.shipToWorldRotation, newDimension = target.dimensionId)
+        }
+        val shipWorld = level.shipObjectWorld as ServerShipWorld
+        DimensionJumps.jumpTogether(group.members) {
+            vsCore.teleportShip(shipWorld, ship, data)
+            for ((root, rootData) in extraJumps) vsCore.teleportShip(shipWorld, root, rootData)
+        }
+        val allShips = level.shipObjectWorld.allShips
+        if (allShips.getById(shipId)?.chunkClaimDimension != target.dimensionId) {
+            // VS2 only logs a move that it could not make. Nothing moved, so the riders stay too.
+            LOG.warn("[EK astrolabe] VS2 did not move ship {} to {}", shipId, target.dimensionId)
+            unfreezeAll(level, target)
+            unregisterSelf(level.server)
+            return
+        }
+        // The riders wait on their seat, or it would drop them at its next tick, as its ship is gone from this level.
+        for (id in groupShipIds) {
+            val seat = BroomstickShips.riddenSeat(id) ?: continue
+            seat.holdForJump()
+            heldSeats[id] = seat
+        }
+        val yardMoved = carryShipyardEntities(level, target, yardEntities, modelYBefore)
+        // ASTRO-DEBUG: strip
+        if (ConstriliarMoveLog.ENABLED) {
+            LOG.info("[ASTRO-DEBUG] shipyard entities moved={} of {}", yardMoved, yardEntities.size)
+        }
+        // ASTRO-DEBUG: strip
+        if (ConstriliarMoveLog.ENABLED) {
+            val c = ship.transform.shipToWorld.transformPosition(
+                Vector3d((sb.minX() + sb.maxX()) * 0.5, (sb.minY() + sb.maxY()) * 0.5, (sb.minZ() + sb.maxZ()) * 0.5),
+            )
+            LOG.info("[ASTRO-DEBUG] teleported shipPos={} newPos={} aabbCentre={} landing={} centreErr={}",
+                ship.transform.positionInWorld, newPos, c, landing, landing.distanceTo(Vec3(c.x, c.y, c.z)))
+        }
     }
 
     /** Sprinkle portal particles across the ship's oriented bounding box and play the
@@ -933,6 +1114,18 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
 
     internal companion object {
         private val LOG = LogUtils.getLogger()
+
+        /** MC yaw is CW from +Z: forward = (-sin, 0, cos). A vector, not an angle, so the ship rotation needs no sign care. */
+        private fun yawFacing(yaw: Float): Vector3d {
+            val r = Math.toRadians(yaw.toDouble())
+            return Vector3d(-Math.sin(r), 0.0, Math.cos(r))
+        }
+
+        private fun facingYaw(facing: Vector3d): Float? =
+            if (facing.x * facing.x + facing.z * facing.z < FACING_MIN_SQ) null
+            else Math.toDegrees(Math.atan2(-facing.x, facing.z)).toFloat()
+
+        private const val FACING_MIN_SQ = 1.0e-6
 
         /** Ticks to keep the post-teleport listener before giving up on it. */
         const val LISTENER_TIMEOUT = 100
@@ -1048,11 +1241,27 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
         /** A server stop inside the jump window saved the riders with no gravity. */
         fun restoreFrozenRiders(server: net.minecraft.server.MinecraftServer) {
             for ((uuid, record) in pendingFreezeOriginals) {
+                frozenEntities[uuid]?.isNoGravity = record.original
                 for (level in server.allLevels) {
                     level.getEntity(uuid)?.isNoGravity = record.original
                 }
             }
             pendingFreezeOriginals.clear()
+            frozenEntities.clear()
+        }
+
+        /** Latest object per frozen uuid. A cross-dimension move of a mob makes a copy that level lookups may not find. */
+        private val frozenEntities: java.util.concurrent.ConcurrentHashMap<java.util.UUID, net.minecraft.world.entity.Entity> =
+            java.util.concurrent.ConcurrentHashMap()
+
+        private fun releaseFreeze(uuid: java.util.UUID, fallback: net.minecraft.world.entity.Entity?) {
+            val entity = frozenEntities[uuid]?.takeIf { !it.isRemoved } ?: fallback
+            val restored = decrementAndMaybeRestore(uuid)
+            if (restored != null) frozenEntities.remove(uuid)
+            if (entity != null) {
+                entity.deltaMovement = Vec3.ZERO
+                if (restored != null) entity.isNoGravity = restored
+            }
         }
 
         private fun recordOriginalAndIncrement(entity: net.minecraft.world.entity.Entity): Boolean {
@@ -1200,3 +1409,13 @@ class EnderAstrolabeBlockEntity(pos: BlockPos, state: BlockState) :
         return tag
     }
 }
+
+private data class RiderCapture(
+    val uuid: java.util.UUID,
+    val worldPos: Vec3,
+    val shipId: Long,
+    val shipPos: Vector3d,
+    val shipFacing: Vector3d,
+    /** World yaw at the capture; the facing turned by the ship since then gives the ship's own turn. */
+    val worldYaw: Float,
+)
