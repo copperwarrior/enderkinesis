@@ -1,6 +1,7 @@
 package org.shipwrights.enderkinesis.physics
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import net.minecraft.world.level.Level
 import org.shipwrights.enderkinesis.blockentity.CrepusculiteLatticeBlockEntity
 
@@ -74,9 +75,25 @@ object LatticeRegistry {
         return null
     }
 
+    /** Ticking lattices with a shell id. [zones] cannot serve: it holds one active lattice for each ship. */
+    private val shellBound: ConcurrentHashMap<Level, CopyOnWriteArrayList<CrepusculiteLatticeBlockEntity>> =
+        ConcurrentHashMap()
+
+    fun trackShellBound(level: Level, be: CrepusculiteLatticeBlockEntity) {
+        shellBound.computeIfAbsent(level) { CopyOnWriteArrayList() }.addIfAbsent(be)
+    }
+
+    fun untrackShellBound(level: Level, be: CrepusculiteLatticeBlockEntity) {
+        shellBound[level]?.remove(be)
+    }
+
+    /** Live list. Only the game thread of [level] changes it, so read it there. */
+    fun shellBound(level: Level): List<CrepusculiteLatticeBlockEntity> = shellBound[level] ?: emptyList()
+
     /** The map key is the level. Without this, an old level and its chunks stay in memory. */
     fun dropLevels(clientSide: Boolean) {
         byLevel.keys.removeIf { it.isClientSide == clientSide }
+        shellBound.keys.removeIf { it.isClientSide == clientSide }
     }
 }
 

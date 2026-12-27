@@ -10,12 +10,12 @@ import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
-import net.minecraft.world.item.TooltipFlag
 import net.minecraft.world.item.UseAnim
 import net.minecraft.world.item.context.UseOnContext
 import net.minecraft.world.level.Level
 import org.shipwrights.enderkinesis.client.ShellOfTidesEffects
 import org.shipwrights.enderkinesis.block.CrepusculiteLatticeBlock
+import org.shipwrights.enderkinesis.blockentity.CrepusculiteLatticeBlockEntity
 import org.shipwrights.enderkinesis.registry.EKSounds
 
 class ShellOfTidesItem(properties: Properties) : Item(properties) {
@@ -24,9 +24,9 @@ class ShellOfTidesItem(properties: Properties) : Item(properties) {
         val level = context.level
         if (level.getBlockState(context.clickedPos).block !is CrepusculiteLatticeBlock) return InteractionResult.PASS
         if (!level.isClientSide) {
-            ShellOfTidesBinding.bind(context.itemInHand, level, context.clickedPos)
+            val lattice = level.getBlockEntity(context.clickedPos) as? CrepusculiteLatticeBlockEntity ?: return InteractionResult.PASS
+            ShellOfTidesBinding.bind(context.itemInHand, lattice)
             level.playSound(null, context.clickedPos, EKSounds.SHELL_OF_TIDES_BIND.get(), SoundSource.PLAYERS, 1f, 1f)
-            context.player?.displayClientMessage(Component.translatable("message.enderkinesis.shell_of_tides.bound"), true)
         }
         return InteractionResult.sidedSuccess(level.isClientSide)
     }
@@ -62,9 +62,8 @@ class ShellOfTidesItem(properties: Properties) : Item(properties) {
         if (level !is ServerLevel) return
         if (lattice == null) {
             if (entity.ticksUsingItem == 0) {
-                val key = if (ShellOfTidesBinding.isBound(stack)) "out_of_reach" else "unbound"
                 (entity as? Player)?.displayClientMessage(
-                    Component.translatable("message.enderkinesis.shell_of_tides.$key"), true,
+                    Component.translatable("message.enderkinesis.shell_of_tides.unanswered"), true,
                 )
             }
             return
@@ -72,19 +71,7 @@ class ShellOfTidesItem(properties: Properties) : Item(properties) {
         // MC pitch is negative when the entity looks up.
         val delta = -entity.xRot / MAX_PITCH * MAX_BLOCKS_PER_TICK
         if (delta == 0.0) return
-        val newLevel = ShellOfTidesBinding.oceanOwner(level, lattice).nudgeSeaLevel(delta) ?: return
-        (entity as? Player)?.displayClientMessage(
-            Component.translatable("message.enderkinesis.shell_of_tides.sea_level", "%.1f".format(newLevel)),
-            true,
-        )
-    }
-
-    override fun appendHoverText(
-        stack: ItemStack, level: Level?, tooltip: MutableList<Component>, flag: TooltipFlag,
-    ) {
-        tooltip.add(Component.translatable("item.enderkinesis.shell_of_tides.tooltip"))
-        val key = if (ShellOfTidesBinding.isBound(stack)) "bound" else "unbound"
-        tooltip.add(Component.translatable("item.enderkinesis.shell_of_tides.tooltip.$key"))
+        ShellOfTidesBinding.oceanOwner(level, lattice).nudgeSeaLevel(delta)
     }
 
     companion object {

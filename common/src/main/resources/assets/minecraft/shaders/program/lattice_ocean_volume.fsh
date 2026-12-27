@@ -1,5 +1,8 @@
 #version 150
 
+#moj_import <volume_march.glsl>
+#moj_import <lattice_reveal.glsl>
+
 uniform sampler2D DepthSampler;
 // Top-down height of the wave mesh over the zone ellipse bounds. R = height over HeightRange, G = 1 where the mesh is.
 uniform sampler2D HeightMap;
@@ -144,7 +147,7 @@ void main() {
     // into and out of the water any number of times.
     int steps = int(clamp(ceil((t1 - t0) / STEP_BLOCKS), MIN_STEPS, float(MARCH_STEPS)));
     float stepLen = (t1 - t0) / float(steps);
-    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float jitter = vmIgn(gl_FragCoord.xy);
     float depthScale = 1.0 / ZoneRadii.y;
     vec3 colour = vec3(0.0);
     float through = 1.0;
@@ -161,8 +164,9 @@ void main() {
         vec3 p = dir * (tStep + jitter * stepLen);
         float depth = max((WaterY - p.y) * depthScale, 0.0);
         if (depth >= 1.0) continue;
-        float shore = texture(ShoreMap, toZone(p - ZoneCenter).xz * 0.5 + 0.5).r;
-        float density = Density * shore * (1.0 - smoothstep(BOTTOM_FADE_START, 1.0, depth));
+        vec2 zoneXZ = toZone(p - ZoneCenter).xz;
+        float shore = texture(ShoreMap, zoneXZ * 0.5 + 0.5).r;
+        float density = Density * shore * latticeReveal(zoneXZ * ZoneRadii.xz).x * (1.0 - smoothstep(BOTTOM_FADE_START, 1.0, depth));
         float stepAlpha = 1.0 - exp(-density * stepLen * wet);
         colour += through * stepAlpha * mix(TopColor, DeepColor, depth);
         through *= 1.0 - stepAlpha;

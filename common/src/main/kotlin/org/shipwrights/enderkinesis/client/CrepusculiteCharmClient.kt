@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.client
 
-import dev.architectury.event.events.client.ClientTickEvent
 import net.minecraft.client.Minecraft
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.world.entity.player.Player
@@ -50,7 +49,7 @@ object CrepusculiteCharmClient {
     private const val PARTICLE_DRIFT: Double = 0.04
 
     fun init() {
-        ClientTickEvent.CLIENT_POST.register(::tickClient)
+        onClientPostTick(::tickClient)
     }
 
     private fun tickClient(client: Minecraft) {

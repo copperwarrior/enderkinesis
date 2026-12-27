@@ -13,6 +13,7 @@ import net.minecraft.client.renderer.ShaderInstance
 import org.joml.Matrix4f
 import org.joml.Vector3d
 import org.shipwrights.enderkinesis.blockentity.CrepusculiteLatticeBlockEntity
+import org.shipwrights.enderkinesis.client.profile.GpuZone
 import org.shipwrights.enderkinesis.physics.GerstnerOcean
 import org.shipwrights.enderkinesis.physics.LatticeCatchZone
 import org.shipwrights.enderkinesis.physics.LatticeRegistry
@@ -49,6 +50,7 @@ import org.valkyrienskies.core.api.util.GameTickOnly
  */
 @OptIn(GameTickOnly::class)
 object CrepusculiteLatticeMeshRenderer {
+    private val oceanZone = GpuZone("lattice ocean volume")
     private val LOG = com.mojang.logging.LogUtils.getLogger()
 
     /** Master toggle. False ⇒ no mesh; the existing particle path is unaffected either way. */
@@ -115,6 +117,8 @@ object CrepusculiteLatticeMeshRenderer {
         var worldToShip: org.joml.Matrix4dc? = null
         var shoreSafe = 0f
         var lobe0 = 0f; var lobe1 = 0f; var lobe2 = 0f
+        var reveal = LatticeAssemblyReveal.NONE
+        var revealSeedX = 0f; var revealSeedZ = 0f
 
         // worker-side vertex grid scratch
         var vw = 0
@@ -149,6 +153,7 @@ object CrepusculiteLatticeMeshRenderer {
         val wakeSources: List<WakeSource>,
         val tideRings: List<TideRing>,
         val cloakFade: Float,
+        val reveal: Float, val revealSeedX: Float, val revealSeedZ: Float,
         val phantom: Boolean, val lodFadeIn: Boolean,
         val meshStep: Double, val outerRadius: Double, val innerCullRadius: Double,
     )
@@ -265,6 +270,7 @@ object CrepusculiteLatticeMeshRenderer {
         var anyData = false
 
         CrepusculiteLatticeOceanVolume.begin(poseStack, cameraX, cameraY, cameraZ)
+        LatticeAssemblyReveal.sweep(level, time)
 
         // Owner rule: one ocean for each ship, from its highest lattice.
         authorityByShip.clear()
@@ -293,6 +299,15 @@ object CrepusculiteLatticeMeshRenderer {
                 CrepusculiteLatticeHullMask.maskFor(level, ship, frameCounter, time)
             } else null
             val worldToShip = if (hullMask != null) ship?.renderTransform?.worldToShip else null
+            val shoreMap = if (cloakFade > 0f) {
+                CrepusculiteLatticeShoreMap.mapFor(be.blockPos.asLong(), zone, time, frameCounter)
+            } else null
+            val reveal = if (ship == null || cloakFade <= 0f) LatticeAssemblyReveal.NONE else {
+                LatticeAssemblyReveal.frameSeconds(ship, zone, time, ready = hullMask != null && shoreMap != null)
+            }
+            if (reveal == LatticeAssemblyReveal.HIDDEN) continue
+            val revealSeedX = if (ship != null && reveal >= 0f) LatticeAssemblyReveal.seedX(ship.id) else 0f
+            val revealSeedZ = if (ship != null && reveal >= 0f) LatticeAssemblyReveal.seedZ(ship.id) else 0f
 
             val shore = org.shipwrights.enderkinesis.physics.LatticeShore
             val circumference = Math.PI * (zone.ax + zone.az)
@@ -315,6 +330,7 @@ object CrepusculiteLatticeMeshRenderer {
                 pb.worldToShip = worldToShip
                 pb.shoreSafe = shoreSafe
                 pb.lobe0 = lobe0; pb.lobe1 = lobe1; pb.lobe2 = lobe2
+                pb.reveal = reveal; pb.revealSeedX = revealSeedX; pb.revealSeedZ = revealSeedZ
 
                 if (cloakFade > 0f && !pb.building && pb.pending.get() == null &&
                     now - pb.lastBuildNanos >= REBUILD_NANOS
@@ -323,6 +339,7 @@ object CrepusculiteLatticeMeshRenderer {
                     pb.lastBuildNanos = now
                     val job = BuildJob(
                         zone, time, cameraX, cameraZ, wakeSources, tideRings, cloakFade,
+                        reveal, revealSeedX, revealSeedZ,
                         phantom = phantom,
                         lodFadeIn = coarse,
                         meshStep = when {
@@ -359,14 +376,15 @@ object CrepusculiteLatticeMeshRenderer {
                 if (pb.hasData && cloakFade > 0f) anyData = true
             }
 
-            val shoreMap = if (cloakFade > 0f) {
-                CrepusculiteLatticeShoreMap.mapFor(be.blockPos.asLong(), zone, time, frameCounter)
-            } else null
             if (shoreMap != null && CrepusculiteLatticeOceanVolume.beginHeightMap(zone, wakeSources.isNotEmpty() || tideRings.isNotEmpty())) {
                 // The top layer and the phantom layer: the higher of the two is the surface.
                 for (pb in surfacePasses) drawSurface(zone, pb)
                 VertexBuffer.unbind()
-                CrepusculiteLatticeOceanVolume.draw(zone, cloakFade, dyeDimOf(zone), shoreMap, hullMask, worldToShip)
+                oceanZone.begin()
+                CrepusculiteLatticeOceanVolume.draw(
+                    zone, cloakFade, dyeDimOf(zone), shoreMap, hullMask, worldToShip, reveal, revealSeedX, revealSeedZ,
+                )
+                oceanZone.end()
             }
         }
         CrepusculiteLatticeOceanVolume.end()
@@ -438,6 +456,7 @@ object CrepusculiteLatticeMeshRenderer {
         val tintColor = shader.safeGetUniform("TintColor")
         val foamColor = shader.safeGetUniform("FoamColor")
         val viewFalloff = shader.safeGetUniform("ViewFalloff")
+        val reveal = shader.safeGetUniform("Reveal")
     }
 
     // A shader reload makes a new ShaderInstance, so the identity test refreshes the handles.
@@ -483,6 +502,7 @@ object CrepusculiteLatticeMeshRenderer {
         u.tintColor.set(zone.tintR, zone.tintG, zone.tintB)
         u.foamColor.set(zone.tintFoamR, zone.tintFoamG, zone.tintFoamB)
         u.viewFalloff.set(if (pb.phantom) PHANTOM_VIEW_FALLOFF_POWER else TOP_VIEW_FALLOFF_POWER)
+        u.reveal.set(pb.reveal, pb.revealSeedX, pb.revealSeedZ)
     }
 
     private fun wrapPhase(phase: Double): Float = Math.IEEEremainder(phase, 2.0 * Math.PI).toFloat()
@@ -661,9 +681,12 @@ object CrepusculiteLatticeMeshRenderer {
                         if (lodFadeIn) bandS else 1f - bandS
                     }
                 }
+                val revealAmp = if (job.reveal < 0f) 1.0 else revealAmplitude(
+                    (rxN * zone.ax).toFloat(), (rzN * zone.az).toFloat(), job.reveal, job.revealSeedX, job.revealSeedZ,
+                ).toDouble()
                 if (lodFade <= 0f) {
                     val approxH = GerstnerOcean.swellHeightAt(x + xOff, z + zOff, layerTime, intensity)
-                    py[idx] = flatY + approxH * taper
+                    py[idx] = flatY + approxH * taper * revealAmp
                     pb.clearVertex(idx)
                     continue
                 }
@@ -675,7 +698,7 @@ object CrepusculiteLatticeMeshRenderer {
                 )
                 val wakeH = Wake.heightAt(x + xOff, z + zOff, layerTime, wakeSources)
                 val ringH = TideRings.heightAt(x, z, time, tideRings)
-                val worldY = flatY + (h + wakeH + ringH) * taper
+                val worldY = flatY + (h + wakeH + ringH) * taper * revealAmp
                 py[idx] = worldY
                 // The shader shades from the swell channel and the normal, so a ring must change both to show.
                 if (ringH != 0.0) {

@@ -1,9 +1,11 @@
 package org.shipwrights.enderkinesis.blockentity
 
+import org.shipwrights.enderkinesis.util.staticDebug // STATIC-DEBUG: strip
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
+import kotlin.random.Random
 import net.minecraft.core.BlockPos
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.protocol.Packet
@@ -42,6 +44,7 @@ import org.shipwrights.enderkinesis.registry.EKEffects
 import org.shipwrights.enderkinesis.registry.EKParticles
 import org.shipwrights.enderkinesis.registry.EKSounds
 import org.valkyrienskies.mod.api.isBlockInShipyard
+import org.valkyrienskies.core.api.ships.Ship
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.getShipManagingPos
 import org.valkyrienskies.core.api.util.GameTickOnly
@@ -98,9 +101,21 @@ class CrepusculiteLatticeBlockEntity(pos: BlockPos, state: BlockState) :
      */
     private var seaLevelDim: String? = null
 
+    /**
+     * How far the sea stands above the lattice while the ship floats ([seaLevel] − the lattice's world Y), smoothed
+     * over [DRAFT_SMOOTH_TICKS] so a bobbing ship carries its rest value. Persisted: a cross-dimension teleport rebuilds
+     * the sea at the new lattice Y plus this draft, so the ship lands at the depth it already floated at. Only the
+     * relative draft carries over, so a Shell of Tides nudge stays transient.
+     */
+    private var draft: Double? = null
+
     /** Packed RGB tint applied to the wave mesh and ocean particles. Null means use
      *  the default ender-purple; non-null comes from a dyed lattice. */
     private var tintRgb: Int? = null
+
+    /** The id that Shells of Tides keep, or [NO_SHELL_ID]. Block entity data goes with each move; the position does not. */
+    var shellId: Long = NO_SHELL_ID
+        private set
 
     private val intensityPos = Vector3d()
     private val zoneCentre = Vector3d()
@@ -117,14 +132,21 @@ class CrepusculiteLatticeBlockEntity(pos: BlockPos, state: BlockState) :
     /**
      * Nudge this lattice's sea level by [delta] blocks (the Shell of Tides). The edit is
      * intentionally transient: deactivation or a cross-dimension teleport re-captures [seaLevel].
-     * Returns the new sea level, or null if the lattice is inactive.
+     * An inactive lattice has no sea level to move.
      */
-    fun nudgeSeaLevel(delta: Double): Double? {
-        val previous = seaLevel ?: return null
-        val next = previous + delta
-        seaLevel = next
+    fun nudgeSeaLevel(delta: Double) {
+        val previous = seaLevel ?: return
+        seaLevel = previous + delta
         markChangedAndSync()
-        return next
+    }
+
+    /** [shellId], made now if there is none. Server side. */
+    fun getOrCreateShellId(): Long {
+        if (shellId == NO_SHELL_ID) {
+            shellId = Random.nextLong(1L, Long.MAX_VALUE)
+            markChangedAndSync()
+        }
+        return shellId
     }
 
     /** Set the wave/particle tint to the given packed RGB. Persisted in NBT and synced to
@@ -149,7 +171,10 @@ class CrepusculiteLatticeBlockEntity(pos: BlockPos, state: BlockState) :
     }
 
     override fun setRemoved() {
-        this.level?.let { LatticeRegistry.unregister(it, this) }
+        this.level?.let {
+            LatticeRegistry.unregister(it, this)
+            LatticeRegistry.untrackShellBound(it, this)
+        }
         super.setRemoved()
     }
 
@@ -162,6 +187,7 @@ class CrepusculiteLatticeBlockEntity(pos: BlockPos, state: BlockState) :
      * publish runs — that's enough to give the client mixin the same-tick "in water" answer.
      */
     fun commonTick(level: Level, pos: BlockPos, state: BlockState) {
+        if (shellId != NO_SHELL_ID) LatticeRegistry.trackShellBound(level, this)
         publishZone(level, pos)
         if (level is ServerLevel) serverTick(level, pos, state)
     }
@@ -183,8 +209,7 @@ class CrepusculiteLatticeBlockEntity(pos: BlockPos, state: BlockState) :
         if (ship == null) return withdrawZone(level)
         val sb = ship.shipAABB
         if (sb == null) return withdrawZone(level)
-        val waterLineY = seaLevel
-        if (waterLineY == null) return withdrawZone(level)
+        val waterLineY = waterLine(level, pos, ship) ?: return withdrawZone(level)
 
         // SHIP-LOCAL AABB drives the ellipse: extents come from the hull's own box, so
         // the ocean's size/shape is constant — a world AABB balloons up to √2 on yawed
@@ -349,6 +374,30 @@ class CrepusculiteLatticeBlockEntity(pos: BlockPos, state: BlockState) :
         markChangedAndSync()
     }
 
+    /** The lattice's world Y now, from [ship]'s transform. */
+    private fun latticeWorldY(ship: Ship, pos: BlockPos): Double {
+        val world = zoneAxis.set(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5)
+        return ship.transform.shipToWorld.transformPosition(world).y()
+    }
+
+    /**
+     * The sea level to use now. A level captured in another dimension (the ship just jumped) is stale; until the
+     * server re-captures it, both sides use the new lattice Y plus the carried [draft], so the sea never jumps at the cut.
+     */
+    private fun waterLine(level: Level, pos: BlockPos, ship: Ship): Double? {
+        val captured = seaLevel ?: return null
+        val dim = seaLevelDim ?: return captured
+        if (dim == level.dimension().location().toString()) return captured
+        return latticeWorldY(ship, pos) + (draft ?: 0.0)
+    }
+
+    /** Smooths the draft toward this tick's sea level − lattice Y; see [draft]. */
+    private fun trackDraft(ship: Ship, pos: BlockPos, waterLine: Double) {
+        val now = waterLine - latticeWorldY(ship, pos)
+        val previous = draft
+        draft = if (previous == null) now else previous + (now - previous) / DRAFT_SMOOTH_TICKS
+    }
+
     fun serverTick(level: Level, pos: BlockPos, state: BlockState) {
         if (level !is ServerLevel) return
         // VS2 assembly can leave duplicate BEs ticking at this pos; one that outlives the real lattice re-adds the inducer.
@@ -366,10 +415,19 @@ class CrepusculiteLatticeBlockEntity(pos: BlockPos, state: BlockState) :
                 seaLevelDim = curDimId
                 markChangedAndSync()
             } else if (seaLevelDim != curDimId) {
-                seaLevel = null
-                seaLevelDim = null
+                val carried = ship?.getAttachment(CrepusculiteLatticeForceInducer::class.java)?.takeIf { it.carriedJump }
+                if (carried != null) {
+                    // The jump moved the sea with the ship (exact, unlike the smoothed draft): keep it.
+                    carried.carriedJump = false
+                    seaLevel = carried.waterLineY
+                    seaLevelDim = curDimId
+                } else {
+                    // [draft] stays: the sea is rebuilt below at the new lattice Y plus it.
+                    seaLevel = null
+                    seaLevelDim = null
+                    ship?.removeAttachment(CrepusculiteLatticeForceInducer::class.java)
+                }
                 markChangedAndSync()
-                ship?.removeAttachment(CrepusculiteLatticeForceInducer::class.java)
             }
         }
         // Worldgen-parked release — MUST use the all-ships lookup, not the loaded-
@@ -382,6 +440,7 @@ class CrepusculiteLatticeBlockEntity(pos: BlockPos, state: BlockState) :
             if (anyShip != null) {
                 parkedForWorldgen = false
                 markChangedAndSync()
+                staticDebug("CrepusculiteLattice.unpark", anyShip.id, false, level, anyShip.chunkClaimDimension) // STATIC-DEBUG: strip
                 anyShip.isStatic = false
             }
         }
@@ -394,9 +453,10 @@ class CrepusculiteLatticeBlockEntity(pos: BlockPos, state: BlockState) :
             // Genuine free world block: its world Y *is* the sea level. Record so it carries
             // through assembly intact.
             val here = pos.y + 0.5
-            if (seaLevel != here || seaLevelDim != curDimId) {
+            if (seaLevel != here || seaLevelDim != curDimId || draft != null) {
                 seaLevel = here
                 seaLevelDim = curDimId
+                draft = null
                 markChangedAndSync()
             }
             return
@@ -408,9 +468,10 @@ class CrepusculiteLatticeBlockEntity(pos: BlockPos, state: BlockState) :
         if (density <= 0.0) {
             // Deactivating clears the water line so the *next* activation re-captures it at the
             // lattice's current world position ("the water line is where the lattice activates").
-            if (seaLevel != null) {
+            if (seaLevel != null || draft != null) {
                 seaLevel = null
                 seaLevelDim = null
+                draft = null
                 markChangedAndSync()
             }
             ship.removeAttachment(CrepusculiteLatticeForceInducer::class.java)
@@ -425,13 +486,16 @@ class CrepusculiteLatticeBlockEntity(pos: BlockPos, state: BlockState) :
             ship.transform.shipToWorld.transformPosition(world)
             if (world.y() < level.minBuildHeight) return
             // Lock in (and persist) the re-derived level, tagged with this dimension, so it's
-            // stable and a later cross-dimension teleport is detected as stale again.
-            val y = world.y()
+            // stable and a later cross-dimension teleport is detected as stale again. After a
+            // teleport the carried draft puts the sea where the ship already floats.
+            val y = world.y() + (draft ?: 0.0)
             seaLevel = y
             seaLevelDim = curDimId
             markChangedAndSync()
             y
         }
+
+        trackDraft(ship, pos, waterLine)
 
         val inducer = ship.getOrPutAttachment(CrepusculiteLatticeForceInducer::class.java) {
             CrepusculiteLatticeForceInducer(waterLineY = waterLine)
@@ -1101,16 +1165,20 @@ class CrepusculiteLatticeBlockEntity(pos: BlockPos, state: BlockState) :
         super.saveAdditional(tag)
         seaLevel?.let { tag.putDouble(NBT_SEA_LEVEL, it) }
         seaLevelDim?.let { tag.putString(NBT_SEA_LEVEL_DIM, it) }
+        draft?.let { tag.putDouble(NBT_DRAFT, it) }
         if (parkedForWorldgen) tag.putBoolean(NBT_PARKED, true)
         tintRgb?.let { tag.putInt(NBT_TINT, it) }
+        if (shellId != NO_SHELL_ID) tag.putLong(NBT_SHELL_ID, shellId)
     }
 
     override fun load(tag: CompoundTag) {
         super.load(tag)
         seaLevel = if (tag.contains(NBT_SEA_LEVEL)) tag.getDouble(NBT_SEA_LEVEL) else null
         seaLevelDim = if (tag.contains(NBT_SEA_LEVEL_DIM)) tag.getString(NBT_SEA_LEVEL_DIM) else null
+        draft = if (tag.contains(NBT_DRAFT)) tag.getDouble(NBT_DRAFT) else null
         parkedForWorldgen = tag.getBoolean(NBT_PARKED)
         tintRgb = if (tag.contains(NBT_TINT)) tag.getInt(NBT_TINT) else null
+        shellId = tag.getLong(NBT_SHELL_ID)
     }
 
     /** Sync [seaLevel] (and its capture-dimension tag) to the client so [publishZone]'s
@@ -1140,8 +1208,13 @@ class CrepusculiteLatticeBlockEntity(pos: BlockPos, state: BlockState) :
 
         private const val NBT_SEA_LEVEL = "EkSeaLevel"
         private const val NBT_SEA_LEVEL_DIM = "EkSeaLevelDim"
+        private const val NBT_DRAFT = "EkDraft"
+        private const val DRAFT_SMOOTH_TICKS = 40.0
         private const val NBT_PARKED = "EkParkedForWorldgen"
         private const val NBT_TINT = "EkTint"
+        private const val NBT_SHELL_ID = "EkShellId"
+        /** Also what an absent tag reads as. */
+        const val NO_SHELL_ID = 0L
         private const val NBT_SYNC = "EkSync"
 
         private const val RESCAN_INTERVAL_TICKS = 40

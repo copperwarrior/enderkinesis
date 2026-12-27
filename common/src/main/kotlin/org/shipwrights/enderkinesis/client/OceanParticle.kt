@@ -68,6 +68,9 @@ class OceanParticle(
     /** Lattice power fade of the host ocean, locked at spawn. */
     private val strength: Float
 
+    /** The ship of the host ocean, so the particle follows its assembly reveal. -1 when none. */
+    private val revealShip: Long
+
     /**
      * Precomputed per-wave phase offset / amplitude (see [GerstnerOcean.precomputeSample]) for
      * surface/deep particles. Computed once here so the per-tick wave loop is just a sin/cos sum
@@ -86,8 +89,10 @@ class OceanParticle(
         if (zone != null) {
             tintR = zone.tintR; tintG = zone.tintG; tintB = zone.tintB
             strength = zone.strength
+            revealShip = zone.shipId
         } else {
             strength = 1f
+            revealShip = -1L
             tintR = org.shipwrights.enderkinesis.physics.LatticeCatchZone.DEFAULT_TINT_R
             tintG = org.shipwrights.enderkinesis.physics.LatticeCatchZone.DEFAULT_TINT_G
             tintB = org.shipwrights.enderkinesis.physics.LatticeCatchZone.DEFAULT_TINT_B
@@ -150,6 +155,10 @@ class OceanParticle(
                 else GerstnerOcean.intensityFor(baseY, terrainYForColumn(level, baseX, baseZ, baseY))
             GerstnerOcean.precomputeSample(baseX, baseZ, intensity, basePhase, amp)
         }
+        if (revealShip != -1L) {
+            val coverage = LatticeAssemblyReveal.coverageAt(revealShip, x, z)
+            if (coverage <= MIN_REVEAL_COVERAGE) remove() else alpha *= coverage
+        }
     }
 
     override fun getRenderType(): ParticleRenderType = ParticleRenderType.PARTICLE_SHEET_TRANSLUCENT
@@ -169,6 +178,7 @@ class OceanParticle(
             Mode.TIDE_MOTE -> tickTideMote()
             else -> tickWave()
         }
+        if (revealShip != -1L) alpha *= LatticeAssemblyReveal.coverageAt(revealShip, x, z)
     }
 
     private fun tickTideMote() {
@@ -306,6 +316,7 @@ class OceanParticle(
 
     companion object {
         private const val FADE_IN_TICKS = 8.0
+        private const val MIN_REVEAL_COVERAGE = 0.02f
         private const val FOAM_BONUS = 16
 
         /** Subsurface motes only sway a fraction of the surface wave amplitude. */

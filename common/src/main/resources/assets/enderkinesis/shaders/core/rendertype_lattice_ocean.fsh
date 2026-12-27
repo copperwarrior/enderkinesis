@@ -1,5 +1,7 @@
 #version 150
 
+#moj_import <lattice_reveal.glsl>
+
 uniform vec4 ColorModulator;
 uniform float Time;
 uniform sampler2D HullMask;
@@ -44,6 +46,10 @@ const float SOFT_EDGE_BLOCKS = 1.0;
 const float FRESNEL_WHITE_SHIFT = 0.30;
 // Floor of the view-angle factor, so that an edge-on surface does not go fully clear.
 const float MIN_VIEW_FACTOR = 0.05;
+// The foam line on a young reveal patch: brighter than the crest foam, and a little more opaque.
+const float REVEAL_FOAM_LIGHT = 1.2;
+const float REVEAL_FOAM_LIFT = 0.15;
+const float REVEAL_FOAM_ALPHA = 0.6;
 
 // View distance of a depth buffer value, for the perspective projection of the level.
 float viewDistance(float depth) {
@@ -98,13 +104,16 @@ void main() {
     // abs: the surface has no back face, so it looks the same from above and below.
     float cosTheta = clamp(abs(dot(normal, normalize(-vCameraRel))), 0.0, 1.0);
     vec3 rgb = mix(body, vec3(1.0), (1.0 - cosTheta) * FRESNEL_WHITE_SHIFT);
+    vec2 zoneRel = vSurfacePos + ShoreOffset;
+    vec2 reveal = latticeReveal(vec2(ZoneYaw.x * zoneRel.x - ZoneYaw.y * zoneRel.y, ZoneYaw.y * zoneRel.x + ZoneYaw.x * zoneRel.y));
+    rgb = mix(rgb, FoamColor * REVEAL_FOAM_LIGHT + REVEAL_FOAM_LIFT, clamp(reveal.y, 0.0, 1.0));
     float alpha = vColor.a * max(MIN_VIEW_FACTOR, pow(cosTheta, ViewFalloff));
     vec4 color = vec4(rgb, alpha) * ColorModulator;
     float wet = wetAt(HullMask, MaskSize, vMaskPos);
     if (MaskBlend < 1.0) {
         wet = mix(wetAt(PrevHullMask, PrevMaskSize, vPrevMaskPos), wet, MaskBlend);
     }
-    color.a *= wet * shoreEdge(vSurfacePos + ShoreOffset);
+    color.a *= wet * shoreEdge(zoneRel) * reveal.x * (1.0 + REVEAL_FOAM_ALPHA * reveal.y);
     if (SoftEdge > 0.5) {
         vec2 screenUv = gl_FragCoord.xy / vec2(textureSize(SceneDepth, 0));
         float gap = viewDistance(texture(SceneDepth, screenUv).r) - viewDistance(gl_FragCoord.z);

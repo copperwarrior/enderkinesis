@@ -74,6 +74,9 @@ object CrepusculiteLatticeOceanVolume {
     private var depthRadius = 0f
     private var heightRange = 1f
     private var mask: CrepusculiteLatticeHullMask.Mask? = null
+    private var reveal = LatticeAssemblyReveal.NONE
+    private var revealSeedX = 0f
+    private var revealSeedZ = 0f
 
     private class Uniforms(val effect: EffectInstance) {
         val zoneCenter = effect.safeGetUniform("ZoneCenter")
@@ -88,6 +91,7 @@ object CrepusculiteLatticeOceanVolume {
         val zoneFade = effect.safeGetUniform("ZoneFade")
         val maskSize = effect.safeGetUniform("MaskSize")
         val maskMat = effect.safeGetUniform("MaskMat")
+        val reveal = effect.safeGetUniform("Reveal")
     }
 
     private var uniforms: Uniforms? = null
@@ -113,6 +117,7 @@ object CrepusculiteLatticeOceanVolume {
         u.density.set(DENSITY)
         u.opacity.set(MAX_OPACITY)
         u.zoneFade.set(zoneFade)
+        u.reveal.set(reveal, revealSeedX, revealSeedZ)
         val m = mask
         if (m == null) {
             u.maskSize.set(0, 0, 0)
@@ -212,9 +217,13 @@ object CrepusculiteLatticeOceanVolume {
         zone: LatticeCatchZone, cloakFade: Float, dyeDim: Float,
         shoreMap: CrepusculiteLatticeShoreMap.ShoreMap,
         mask: CrepusculiteLatticeHullMask.Mask?, worldToShip: Matrix4dc?,
+        reveal: Float, revealSeedX: Float, revealSeedZ: Float,
     ) {
         val eff = effect.get() ?: return
         this.zone = zone
+        this.reveal = reveal
+        this.revealSeedX = revealSeedX
+        this.revealSeedZ = revealSeedZ
         this.zoneFade = cloakFade * dyeDim
         this.shoreMap = shoreMap
         this.mask = if (worldToShip == null) null else mask

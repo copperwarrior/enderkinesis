@@ -1,0 +1,19 @@
+{
+	"variants": {
+		"facing=north": {
+			"model": "enderkinesis:block/ancrite_apex"
+		},
+		"facing=east": {
+			"model": "enderkinesis:block/ancrite_apex",
+			"y": 90
+		},
+		"facing=south": {
+			"model": "enderkinesis:block/ancrite_apex",
+			"y": 180
+		},
+		"facing=west": {
+			"model": "enderkinesis:block/ancrite_apex",
+			"y": 270
+		}
+	}
+}

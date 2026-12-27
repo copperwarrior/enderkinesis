@@ -1,8 +1,8 @@
 package org.shipwrights.enderkinesis.physics
 
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.server.level.ServerLevel
 import org.shipwrights.enderkinesis.blockentity.CrepusculiteLatticeBlockEntity
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.shipObjectWorld
@@ -15,7 +15,7 @@ object LatticeInducerSweep {
     private const val SWEEP_INTERVAL_TICKS = 20L
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(::sweep)
+        onServerLevelPostTick(::sweep)
     }
 
     private fun sweep(level: ServerLevel) {

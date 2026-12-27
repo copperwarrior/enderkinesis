@@ -31,6 +31,7 @@ import org.shipwrights.enderkinesis.physics.CrepusculiteLatticeForceInducer
 import org.shipwrights.enderkinesis.registry.EKBlockEntities
 import org.shipwrights.enderkinesis.registry.EKItems
 import org.shipwrights.enderkinesis.registry.EKSounds
+import org.shipwrights.enderkinesis.worldgen.ShipCrew
 import org.valkyrienskies.mod.api.isBlockInShipyard
 import org.valkyrienskies.mod.common.assembly.ShipAssembler
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
@@ -113,7 +114,7 @@ class CrepusculiteLatticeBlock(properties: BlockBehaviour.Properties) : Block(pr
             if (level is ServerLevel) {
                 val outcome = assembleWithSound(level, pos)
                 if (outcome == AssembleOutcome.OK && !player.isCreative) held.shrink(1)
-                player.displayClientMessage(Component.translatable(outcome.messageKey), true)
+                outcome.thought?.let { player.displayClientMessage(it, true) }
             }
             return InteractionResult.sidedSuccess(level.isClientSide)
         }
@@ -129,10 +130,12 @@ class CrepusculiteLatticeBlock(properties: BlockBehaviour.Properties) : Block(pr
         return InteractionResult.PASS
     }
 
-    enum class AssembleOutcome(val messageKey: String) {
-        OK("message.enderkinesis.lattice.assembled"),
-        ALREADY_SHIP("message.enderkinesis.lattice.already_ship"),
-        TOO_LARGE("message.enderkinesis.lattice.too_large"),
+    enum class AssembleOutcome(private val thoughtKey: String? = null) {
+        OK,
+        ALREADY_SHIP,
+        TOO_LARGE("message.enderkinesis.lattice.too_large");
+
+        val thought: Component? get() = thoughtKey?.let { Component.translatable(it) }
     }
 
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION") // Forced by vanilla 1.20.1.
@@ -230,7 +233,9 @@ class CrepusculiteLatticeBlock(properties: BlockBehaviour.Properties) : Block(pr
                 }
             }
             val withAttached = expandWithAttachments(level, blocks)
-            ShipAssembler.assembleToShip(level, withAttached, 1.0)
+            val assembled = ShipAssembler.assembleToShipFull(level, withAttached, 1.0)
+            val usedLattice = origin.offset(ShipCrew.assemblyOffset(withAttached, assembled.toCenter))
+            LatticeAssemblyNetwork.broadcast(level, origin, assembled.ship.id, usedLattice)
             return AssembleOutcome.OK
         }
 

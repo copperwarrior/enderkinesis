@@ -1,0 +1,9 @@
+{
+  "parent": "minecraft:block/orientable_with_bottom",
+  "textures": {
+    "front": "enderkinesis:block/eillumine_front",
+    "side": "enderkinesis:block/eillumine_side",
+    "top": "enderkinesis:block/eillumine_top",
+    "bottom": "enderkinesis:block/eillumine_bottom"
+  }
+}

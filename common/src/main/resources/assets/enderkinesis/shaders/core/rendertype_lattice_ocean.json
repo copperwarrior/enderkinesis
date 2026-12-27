@@ -33,6 +33,7 @@
     { "name": "DeepColor",      "type": "float",     "count": 3,  "values": [ 0.0, 0.0, 0.0 ] },
     { "name": "TintColor",      "type": "float",     "count": 3,  "values": [ 1.0, 1.0, 1.0 ] },
     { "name": "FoamColor",      "type": "float",     "count": 3,  "values": [ 1.0, 1.0, 1.0 ] },
-    { "name": "ViewFalloff",    "type": "float",     "count": 1,  "values": [ 1.0 ] }
+    { "name": "ViewFalloff",    "type": "float",     "count": 1,  "values": [ 1.0 ] },
+    { "name": "Reveal",         "type": "float",     "count": 3,  "values": [ -1.0, 0.0, 0.0 ] }
   ]
 }

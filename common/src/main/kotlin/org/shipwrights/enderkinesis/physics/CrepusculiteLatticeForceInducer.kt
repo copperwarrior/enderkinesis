@@ -90,6 +90,25 @@ class CrepusculiteLatticeForceInducer(
         blocks = packed
     }
 
+    /**
+     * Set by [carryAcrossJump]: the water line is already right for the new level (the sea moved exactly with the
+     * ship). The lattice adopts it as its new sea level instead of deriving one. Transient, server thread.
+     */
+    @Transient var carriedJump = false
+
+    /**
+     * A cross-dimension jump moves the ship by [dy] in world height and its blocks to a new shipyard claim, shifted by
+     * ([dx], [dyBlocks], [dz]). Until the lattice ticks in the new level, the old water line and block list would put
+     * the sea at the old height and the buoyancy points hundreds of blocks off: carry both. Server thread.
+     */
+    fun carryAcrossJump(dy: Double, dx: Int, dyBlocks: Int, dz: Int) {
+        carriedJump = true
+        waterLineY += dy
+        if (dx == 0 && dyBlocks == 0 && dz == 0) return
+        val old = blocks
+        blocks = IntArray(old.size) { i -> old[i] + when (i % 3) { 0 -> dx; 1 -> dyBlocks; else -> dz } }
+    }
+
     // Physics thread only: ship-local box of [blocks], kept for the block array it was found from.
     private var boundsOf: IntArray? = null
     private val bounds = IntArray(6)

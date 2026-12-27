@@ -1,0 +1,8 @@
+{
+  "variants": {
+    "facing=north": { "model": "enderkinesis:block/eillumine_melon" },
+    "facing=east": { "model": "enderkinesis:block/eillumine_melon", "y": 90 },
+    "facing=south": { "model": "enderkinesis:block/eillumine_melon", "y": 180 },
+    "facing=west": { "model": "enderkinesis:block/eillumine_melon", "y": 270 }
+  }
+}

@@ -1,5 +1,6 @@
 package org.shipwrights.enderkinesis.worldgen
 
+import org.shipwrights.enderkinesis.util.staticDebug // STATIC-DEBUG: strip
 import com.mojang.serialization.Codec
 import net.minecraft.core.BlockPos
 import net.minecraft.server.TickTask
@@ -107,6 +108,7 @@ class CrepusculiteGeodeFeature(codec: Codec<NoneFeatureConfiguration>) : Feature
                     // Far shipyard chunks do not tick, so a dynamic geode falls into the
                     // void. Only a parked lattice releases the ship on its first real tick.
                     if (lattice != null) {
+                        staticDebug("CrepusculiteGeode.assemble", ship.id, true, null, ship.chunkClaimDimension) // STATIC-DEBUG: strip
                         ship.isStatic = true
                     }
                     org.shipwrights.enderkinesis.dimension.YgannDiscoveries.mark(

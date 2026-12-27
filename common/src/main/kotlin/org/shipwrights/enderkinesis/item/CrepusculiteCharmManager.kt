@@ -1,7 +1,7 @@
 package org.shipwrights.enderkinesis.item
 
+import org.shipwrights.enderkinesis.util.onPlayerPostTick
 import org.valkyrienskies.mod.common.dimensionId
-import dev.architectury.event.events.common.TickEvent
 import java.util.UUID
 import net.minecraft.core.BlockPos
 import net.minecraft.server.level.ServerPlayer
@@ -71,7 +71,7 @@ object CrepusculiteCharmManager {
     private val drainAccumulator: HashMap<UUID, Int> = HashMap()
 
     fun init() {
-        TickEvent.PLAYER_POST.register(::tickPlayer)
+        onPlayerPostTick(::tickPlayer)
     }
 
     private fun tickPlayer(player: Player) {

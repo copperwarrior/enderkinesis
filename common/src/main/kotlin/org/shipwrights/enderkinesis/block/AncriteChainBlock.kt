@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.block
 
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
-import net.minecraft.core.particles.DustParticleOptions
 import net.minecraft.util.RandomSource
 import net.minecraft.world.item.context.BlockPlaceContext
 import net.minecraft.world.level.BlockGetter
@@ -13,7 +12,8 @@ import net.minecraft.world.level.block.state.BlockBehaviour
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.StateDefinition
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
-import org.joml.Vector3f
+import org.shipwrights.enderkinesis.util.ancriteDust
+import org.shipwrights.enderkinesis.util.signalInto
 
 /**
  * Ancrite Chain — vanilla [ChainBlock] augmented with redstone transmission along its axis.
@@ -95,9 +95,7 @@ class AncriteChainBlock(properties: BlockBehaviour.Properties) : ChainBlock(prop
             val input = if (nState.`is`(this) && nState.getValue(BlockStateProperties.AXIS) == axis) {
                 (nState.getValue(POWER) - 1).coerceAtLeast(0)
             } else {
-                // One level less, as dust does. With no loss, a chain and the dust that it powers
-                // hold each other on after the source goes off.
-                (level.getSignal(nPos, dir) - 1).coerceAtLeast(0)
+                level.signalInto(pos, dir)
             }
             if (input > best) best = input
         }
@@ -120,15 +118,14 @@ class AncriteChainBlock(properties: BlockBehaviour.Properties) : ChainBlock(prop
         val x = pos.x + xMin + random.nextDouble() * (xMax - xMin)
         val y = pos.y + yMin + random.nextDouble() * (yMax - yMin)
         val z = pos.z + zMin + random.nextDouble() * (zMax - zMin)
-        val intensity = 0.25f + (power / 15f) * 0.75f
-        level.addParticle(
-            DustParticleOptions(Vector3f(0.20f * intensity, 0.95f * intensity, 0.45f * intensity), 1.0f),
-            x, y, z, 0.0, 0.0, 0.0,
-        )
+        level.addParticle(ancriteDust(power), x, y, z, 0.0, 0.0, 0.0)
     }
 
     companion object {
         val POWER = BlockStateProperties.POWER
+
+        /** Block-light emission at every POWER; a powered Great Chain link uses it as its block-light floor. */
+        const val LIGHT_EMISSION = 4
 
         /** Vanilla chain voxel shape: 3-wide pillar from 6.5/16 to 9.5/16 on the two
          *  perpendicular axes. Used to constrain particle spawns to the chain's actual volume. */
