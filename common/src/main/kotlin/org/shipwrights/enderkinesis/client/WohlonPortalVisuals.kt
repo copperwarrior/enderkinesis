@@ -5,7 +5,6 @@ import com.mojang.blaze3d.shaders.AbstractUniform
 import com.mojang.blaze3d.shaders.Uniform
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.blaze3d.vertex.PoseStack
-import dev.architectury.event.events.client.ClientTickEvent
 import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap
 import net.minecraft.client.Camera
 import net.minecraft.client.Minecraft
@@ -126,7 +125,7 @@ object WohlonPortalVisuals {
     }
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(::tick)
+        onClientLevelPostTick(::tick)
     }
 
     private fun tick(level: ClientLevel) {

@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.client
 
 import com.mojang.blaze3d.vertex.PoseStack
-import dev.architectury.event.events.client.ClientTickEvent
 import net.minecraft.Util
 import net.minecraft.client.Camera
 import net.minecraft.client.Minecraft
@@ -89,7 +88,7 @@ object HeartOfTheWildTendrils {
         TendrilStyle(RADIUS * modelScale, WohlonRitualTendrils.HEART_COLOUR, WohlonRitualTendrils.ROOT_COLOUR)
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(::tick)
+        onClientLevelPostTick(::tick)
     }
 
     fun onDisconnect() = hearts.clear()

@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.block
 
 import com.mojang.logging.LogUtils
 import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
 import it.unimi.dsi.fastutil.longs.LongArrayList
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
@@ -12,6 +11,7 @@ import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.Tag
 import net.minecraft.resources.ResourceKey
 import net.minecraft.resources.ResourceLocation
+import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.tags.TagKey
 import net.minecraft.world.level.ChunkPos
@@ -23,14 +23,16 @@ import net.minecraft.world.level.saveddata.SavedData
 import org.shipwrights.enderkinesis.dimension.Wohlonnogondonia
 import org.shipwrights.enderkinesis.registry.EKBlocks
 import org.shipwrights.enderkinesis.util.ShipBlockMove
-import org.shipwrights.enderkinesis.util.ShipMoveListener
+import org.shipwrights.enderkinesis.util.ShipDeleteListener
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
+import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.getShipManagingPos
 import org.valkyrienskies.mod.common.isBlockInShipyard
 import org.valkyrienskies.core.api.util.GameTickOnly
 
 @OptIn(GameTickOnly::class)
-object HeartOfTheWildManager : ShipMoveListener {
+object HeartOfTheWildManager : ShipDeleteListener {
 
     private val LOG = LogUtils.getLogger()
 
@@ -106,7 +108,7 @@ object HeartOfTheWildManager : ShipMoveListener {
     }
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(::tickServerLevel)
+        onServerLevelPostTick(::tickServerLevel)
         LifecycleEvent.SERVER_STOPPED.register { _ ->
             shipHearts.clear()
             nextWorldGrowTick.clear()
@@ -367,12 +369,26 @@ object HeartOfTheWildManager : ShipMoveListener {
         return true
     }
 
-    /** Regrowth stays with its own part; a ship deleted by a weld only drops its entries. */
-    override fun onShipBlocksMoved(level: ServerLevel, move: ShipBlockMove) {
-        if (!move.fromShipDeleted) return
-        val data = regrowth(level)
-        if (data.ships.remove(move.fromShipId) != null) data.setDirty()
-        shipHearts.remove(move.fromShipId)
+    /** Each level can hold a pool of the ship; see [onShipyardShift]. */
+    override fun onShipDeleted(server: MinecraftServer, ship: ServerShip) {
+        shipHearts.remove(ship.id)
+        for (level in server.allLevels) {
+            val data = level.dataStorage.get({ tag -> RegrowthData.load(tag) }, DATA_NAME) ?: continue
+            if (data.ships.remove(ship.id) != null) data.setDirty()
+        }
+    }
+
+    /** Each level keeps its own pool of the ship, for a return to it, so all of them follow a [ShipBlockMove.isShift]. */
+    fun onShipyardShift(server: MinecraftServer, move: ShipBlockMove) {
+        for (level in server.allLevels) {
+            val data = level.dataStorage.get({ tag -> RegrowthData.load(tag) }, DATA_NAME) ?: continue
+            val scope = data.ships[move.toShipId] ?: continue
+            // A shift in y keeps each position in its chunk pool.
+            scope.replaceAll { _, pool ->
+                PositionPool().also { moved -> for (pos in pool.toLongArray()) moved.add(move.mapBlock(BlockPos.of(pos))) }
+            }
+            data.setDirty()
+        }
     }
 
     /** Runs for a chunk unload too, so the saved pool of the ship stays. */

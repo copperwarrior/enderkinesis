@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.block
 
-import dev.architectury.event.events.common.TickEvent
 import it.unimi.dsi.fastutil.HashCommon
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import net.minecraft.core.BlockPos
@@ -22,6 +21,7 @@ import org.shipwrights.enderkinesis.dimension.WohlonnogondoniaSurfaceRoots.Tunne
 import org.shipwrights.enderkinesis.registry.EKBlocks
 import java.util.BitSet
 import java.util.UUID
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 
 /**
  * Rite of the Reaching Root: a root of any length from a ritual tree to the rite. It is walked one leg at a
@@ -64,7 +64,7 @@ object WohlonReachingRoot {
     }
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(::tick)
+        onServerLevelPostTick(::tick)
     }
 
     fun start(level: ServerLevel, tree: BlockPos, target: BlockPos) {

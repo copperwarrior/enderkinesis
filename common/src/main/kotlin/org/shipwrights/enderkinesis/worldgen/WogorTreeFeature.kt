@@ -34,14 +34,16 @@ class WogorTreeConfiguration(val shape: WogorTreeShape) : FeatureConfiguration {
 class WogorTreeFeature(codec: Codec<WogorTreeConfiguration>) : Feature<WogorTreeConfiguration>(codec) {
     override fun place(context: FeaturePlaceContext<WogorTreeConfiguration>): Boolean {
         val tree = WogorTreeBuilder(context.level(), context.random(), context.origin())
-        val grown = when (context.config().shape) {
-            WogorTreeShape.BALD_CYPRESS -> WogorTreeShapes.cypress(tree, flare = 2.2, knees = false)
-            WogorTreeShape.KNEE_CYPRESS -> WogorTreeShapes.cypress(tree, flare = 2.8, knees = true)
-            WogorTreeShape.LEANER -> WogorTreeShapes.leaner(tree)
-            WogorTreeShape.TIERED_WEEPER -> WogorTreeShapes.tieredWeeper(tree)
-            WogorTreeShape.BANK_WEEPER -> WogorTreeShapes.bankWeeper(tree)
-            WogorTreeShape.KNOB_WILLOW -> WogorTreeShapes.knobWillow(tree)
-        }
-        return grown && tree.commit()
+        return context.config().shape.plan(tree) && tree.commit()
     }
+}
+
+/** Plans this shape into [tree]; [heading] sets the lean of a leaner. False when the shape does not fit. */
+fun WogorTreeShape.plan(tree: WogorTreeBuilder, heading: Double? = null): Boolean = when (this) {
+    WogorTreeShape.BALD_CYPRESS -> WogorTreeShapes.cypress(tree, flare = 2.2, knees = false)
+    WogorTreeShape.KNEE_CYPRESS -> WogorTreeShapes.cypress(tree, flare = 2.8, knees = true)
+    WogorTreeShape.LEANER -> WogorTreeShapes.leaner(tree, heading)
+    WogorTreeShape.TIERED_WEEPER -> WogorTreeShapes.tieredWeeper(tree)
+    WogorTreeShape.BANK_WEEPER -> WogorTreeShapes.bankWeeper(tree)
+    WogorTreeShape.KNOB_WILLOW -> WogorTreeShapes.knobWillow(tree)
 }

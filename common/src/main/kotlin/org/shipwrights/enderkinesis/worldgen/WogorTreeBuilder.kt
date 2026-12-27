@@ -1,6 +1,10 @@
 package org.shipwrights.enderkinesis.worldgen
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap
+import it.unimi.dsi.fastutil.longs.Long2ObjectMaps
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
+import it.unimi.dsi.fastutil.longs.LongSet
+import it.unimi.dsi.fastutil.longs.LongSets
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.tags.BlockTags
@@ -37,9 +41,18 @@ fun bez(p0: Pt, p1: Pt, p2: Pt, n: Int = 14): List<Pt> = (0..n).map { i ->
 /**
  * Plans a tree in coordinates relative to [origin], then writes it in one [commit]. Reads see planned
  * blocks first, so curtains and vines hang from leaves the same tree just planned.
+ * [clear] cells read as open: the Wohlon spread plans a Wogor tree over the old tree it replaces.
  */
-class WogorTreeBuilder(private val level: WorldGenLevel, val random: RandomSource, private val origin: BlockPos) {
+class WogorTreeBuilder(
+    private val level: WorldGenLevel,
+    val random: RandomSource,
+    private val origin: BlockPos,
+    private val clear: LongSet = LongSets.EMPTY_SET,
+) {
     private val planned = Long2ObjectOpenHashMap<BlockState>()
+
+    /** World-position keys; the Wohlon spread grows these through buds instead of [commit]. */
+    val plannedBlocks: Long2ObjectMap<BlockState> get() = Long2ObjectMaps.unmodifiable(planned)
     private val pos = BlockPos.MutableBlockPos()
     private val log = EKBlocks.WOGOR_LOG.get().defaultBlockState()
     private val bark = EKBlocks.WOGOR_WOOD.get().defaultBlockState()
@@ -55,6 +68,7 @@ class WogorTreeBuilder(private val level: WorldGenLevel, val random: RandomSourc
 
     fun isOpen(x: Int, y: Int, z: Int): Boolean {
         if (planned.containsKey(key(x, y, z))) return false
+        if (clear.contains(key(x, y, z))) return true
         val s = worldState(x, y, z)
         return s.isAir || (s.canBeReplaced() && s.fluidState.isEmpty)
     }
@@ -69,6 +83,7 @@ class WogorTreeBuilder(private val level: WorldGenLevel, val random: RandomSourc
     private fun canWood(x: Int, y: Int, z: Int): Boolean {
         val p = planned.get(key(x, y, z))
         if (p != null) return p.`is`(leafBlock) || p.`is`(EKBlocks.WEJE_VINE.get())
+        if (clear.contains(key(x, y, z))) return true
         val s = worldState(x, y, z)
         return s.isAir || s.canBeReplaced() || s.`is`(BlockTags.LEAVES)
     }

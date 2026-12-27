@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.block
 
 import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.resources.ResourceKey
@@ -14,6 +13,7 @@ import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.material.Fluids
 import org.shipwrights.enderkinesis.mixin.FlowingFluidCanHoldAccessor
 import java.util.PriorityQueue
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 
 /** Fills the basin around a Rolling Waters rite with water, one layer at a time from the bottom. */
 object WohlonRollingWaters {
@@ -29,7 +29,7 @@ object WohlonRollingWaters {
     private val fills = HashMap<ResourceKey<Level>, MutableList<Fill>>()
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(::tick)
+        onServerLevelPostTick(::tick)
         LifecycleEvent.SERVER_STOPPED.register { fills.clear() }
     }
 

@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.block
 
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
-import dev.architectury.event.events.common.TickEvent
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongArrayList
@@ -41,6 +40,7 @@ import org.shipwrights.enderkinesis.dimension.Wohlonnogondonia
 import org.shipwrights.enderkinesis.mixin.ChunkMapGetChunksAccessor
 import org.shipwrights.enderkinesis.registry.EKBlocks
 import org.shipwrights.enderkinesis.registry.EKGameRules
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.shipwrights.enderkinesis.util.warmUpClasses
 import org.shipwrights.enderkinesis.worldgen.WohlonWetlandZones
 import org.joml.Vector3d
@@ -60,12 +60,14 @@ import org.valkyrienskies.core.api.util.GameTickOnly
  *     random face-or-vertex neighbour (14-neighbourhood: 6 faces + 8 vertices, skipping
  *     the 12 edge midpoints of the 26-neighbourhood).
  *  2. Force-load: per-dim [TaintedChunkData] tracks every chunk that has ever held Wohlon
- *     biome; every in-game hour (1000 ticks) one unloaded tainted chunk and its neighbours
- *     get a ticket for [FORCE_LOAD_HOLD_TICKS], so spread + block conversion continue
- *     without a nearby player.
- *  3. Conversion tags `converts_to_wogor_wood` / `_mud` / `_wogor_leaves` drive replacement.
+ *     biome; every in-game hour (1000 ticks) the 3x3 around one unloaded tainted chunk
+ *     runs block and scheduled ticks for [FORCE_LOAD_HOLD_TICKS], so spread, conversion,
+ *     buds and tree starts continue without a nearby player. A paused tree job gets a slot too.
+ *  3. Conversion tags `converts_to_wogor_log` / `_wood` / `_mud` / `_wogor_leaves` /
+ *     `_wohlon_undergrowth` / `_wohlon_tall_fern` drive replacement.
  *  4. Random-tick: each tick, `randomTickSpeed` positions per section — if biome cell is
- *     Wohlon and the block matches a converts-to tag, it's replaced.
+ *     Wohlon and the block matches a converts-to tag, it's replaced. A natural tree's log
+ *     can also start a whole-tree conversion (WohlonTreeConversion.kt).
  *
  * Tainted set grows only — once Wohlon touches a chunk it stays in the economy forever.
  */
@@ -78,7 +80,7 @@ object WohlonnogondoniaSpreader {
     /** One load-and-drop tick gives the sampler no time to cross into the chunk. */
     private const val FORCE_LOAD_HOLD_TICKS: Long = 600L
 
-    /** Radius 1 also loads the neighbours, or the taint cannot leave the tainted chunk. */
+    /** The 3x3 ticks, so the taint leaves the picked chunk; its 5x5 load covers [PLAN_LOADED_RADIUS] for a centre tree. */
     private const val FORCE_LOAD_RADIUS: Int = 1
 
     /** A high `wohlonSpreadSpeed` shortens the interval; this bounds the chunks held at one time. */
@@ -87,12 +89,18 @@ object WohlonnogondoniaSpreader {
     /** Random draws from the tainted set for each force-load pick, so the cost does not grow with the taint. */
     private const val FORCE_LOAD_PICK_TRIES: Int = 32
 
+    /** Candidates of one pick whose hold footprint is checked; each check reads up to 729 chunk statuses. */
+    private const val FORCE_LOAD_GATE_CHECKS: Int = 2
+
     private val FORCE_LOAD_TICKET: TicketType<ChunkPos> = TicketType.create(
         "enderkinesis_wohlon_spread", Comparator.comparingLong(ChunkPos::toLong),
     )
 
     /** Per-dim chunk → game time of ticket release. Server thread only. */
     private val heldForceLoads: MutableMap<ResourceKey<Level>, Long2LongOpenHashMap> = HashMap()
+
+    /** Per-dim gate that keeps holds from generating chunks. Server thread only. */
+    private val holdGenGates: MutableMap<ResourceKey<Level>, HoldGenGate> = HashMap()
 
     private const val TAINTED_DISCOVERY_INTERVAL_TICKS: Long = 20L
 
@@ -132,26 +140,9 @@ object WohlonnogondoniaSpreader {
     private val WOHLON_CONVERSION_BLOCKLIST: TagKey<Block> =
         TagKey.create(Registries.BLOCK, ResourceLocation("enderkinesis", "wohlon_conversion_blocklist"))
 
-    /** Tag → conversion supplier. The supplier takes the source
-     *  block state so it can copy across compatible properties
-     *  (axis on logs/wood, persistent/distance/waterlogged on
-     *  leaves, etc.) — see [inheritedState]. Order matters: the
-     *  first matching tag in this list wins, so put more specific
-     *  tags first if conflicts ever arise.
-     *
-     *  Log and wood are kept as **disjoint tags** — a vanilla
-     *  log converts to `wogor_log` (keeping its end-cap), a
-     *  vanilla wood converts to `wogor_wood` (keeping its
-     *  all-bark look). Critically, neither tag references
-     *  `#minecraft:logs`: that vanilla tag includes both log and
-     *  wood variants *and* has `enderkinesis:wogor_wood` added
-     *  to it (in `data/minecraft/tags/blocks/logs.json`) for
-     *  leaf-decay purposes. If `converts_to_wogor_log` pulled in
-     *  `#minecraft:logs`, every wogor_wood block in a Wohlon
-     *  biome would mutate into wogor_log on its next random
-     *  tick. Explicit per-block lists in
-     *  `converts_to_wogor_log.json` / `converts_to_wogor_wood.json`
-     *  avoid that collision. */
+    /** Tag → conversion supplier; the first matching tag wins. The supplier gets the source state so
+     *  [inheritedState] can copy shared properties across.
+     *  The log and wood tags list blocks one by one: `#minecraft:logs` holds wogor_wood, which would then turn into wogor_log. */
     private val CONVERSIONS: List<Pair<TagKey<Block>, (BlockState) -> BlockState>> = listOf(
         CONVERTS_TO_WOGOR_LOG to { src -> inheritedState(src, EKBlocks.WOGOR_LOG.get().defaultBlockState()) },
         CONVERTS_TO_WOGOR_WOOD to { src -> inheritedState(src, EKBlocks.WOGOR_WOOD.get().defaultBlockState()) },
@@ -570,8 +561,11 @@ object WohlonnogondoniaSpreader {
      *  independently. */
     private val verticalDrainBudget: MutableMap<ResourceKey<Level>, Double> = HashMap()
 
+    /** Start of this tick's [FAR_RANDOM_TICK_CHUNKS] window over the chunk states; it turns so no chunk starves. */
+    private val farRandomTickCursor: MutableMap<ResourceKey<Level>, Int> = HashMap()
+
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(::tickLevel)
+        onServerLevelPostTick(::tickLevel)
         // Clear all per-dimension static state on server stop. The
         // integrated server stops when the player quits to title;
         // loading a *different* world afterwards otherwise inherits
@@ -585,10 +579,12 @@ object WohlonnogondoniaSpreader {
             seedJobs.clear()
             pendingResyncs.clear()
             heldForceLoads.clear()
+            holdGenGates.clear()
             spreadQueue.clear()
             verticalSpreadQueue.clear()
             spreadDrainBudget.clear()
             verticalDrainBudget.clear()
+            farRandomTickCursor.clear()
         }
     }
 
@@ -621,6 +617,8 @@ object WohlonnogondoniaSpreader {
         if (tainted.positions.isEmpty() && !hasActiveSeeds && !hasPendingSpread && !hasPendingVertical) return
 
         val speed = spreadSpeed(level)
+        val gate = holdGenGates.getOrPut(level.dimension()) { HoldGenGate(level) }
+        gate.tick()
         tickSeedJobs(level)
         val forceLoadInterval = max(1L, FORCE_LOAD_INTERVAL_TICKS / speed)
 
@@ -651,7 +649,7 @@ object WohlonnogondoniaSpreader {
         if (toDrainVert > 0) drainQueue(level, toDrainVert, verticalSpreadQueue)
 
         releaseExpiredForceLoads(level, gameTime)
-        if (gameTime % forceLoadInterval == 0L) tryForceLoadTaintedChunk(level, gameTime)
+        if (gameTime % forceLoadInterval == 0L) tryForceLoadTaintedChunk(level, gameTime, gate)
         if (gameTime % SHIP_TRANSFER_INTERVAL_TICKS == 0L) tickShipTransfer(level)
         // Phase 2: spread sampling now reads from the frontier
         // bitmask instead of from random ticks across every
@@ -660,6 +658,8 @@ object WohlonnogondoniaSpreader {
         tickFrontierSpread(level)
         if (gameTime % TAINTED_DISCOVERY_INTERVAL_TICKS == 0L) discoverLoadedTainted(level)
         tickConversionsTainted(level)
+        val spreadHolds = heldForceLoads[level.dimension()]?.size ?: 0
+        level.tickWohlonTreeConversions(speed, mayHold = spreadHolds < FORCE_LOAD_MAX_HELD, gate)
         if (gameTime % BROADCAST_FLUSH_INTERVAL_TICKS == 0L) flushPendingResyncs(level)
         if (gameTime % STATE_EVICTION_INTERVAL_TICKS == 0L) evictUnloadedChunkStates(level)
     }
@@ -880,19 +880,20 @@ object WohlonnogondoniaSpreader {
         if (list.isEmpty()) seedJobs.remove(level.dimension())
     }
 
-/** Give one unloaded tainted chunk and its neighbours a ticket for [FORCE_LOAD_HOLD_TICKS],
+/** Hold the 3x3 around one unloaded tainted chunk for [FORCE_LOAD_HOLD_TICKS],
      *  so spread and conversion get a turn with no player nearby. The ticket loads off the
      *  server thread; a synchronous `getChunk` generated terrain on it.
      *
      *  A chunk at the edge of the tainted set is preferred: the taint advances there. Shipyard
-     *  chunks are never picked — a ship loads with its ship. */
-    private fun tryForceLoadTaintedChunk(level: ServerLevel, gameTime: Long) {
+     *  chunks are never picked — a ship loads with its ship. A hold that would generate a chunk
+     *  is never placed ([HoldGenGate]). */
+    private fun tryForceLoadTaintedChunk(level: ServerLevel, gameTime: Long, gate: HoldGenGate) {
         val data = getTaintedData(level)
         val positions = data.positions
         val order = data.order
         if (order.isEmpty()) return
         val held = heldForceLoads.getOrPut(level.dimension()) { Long2LongOpenHashMap() }
-        if (held.size >= FORCE_LOAD_MAX_HELD) return
+        if (held.size + level.treeJobHoldSlots() >= FORCE_LOAD_MAX_HELD) return
         val chunkSource = level.chunkSource
         val random = level.random
 
@@ -900,27 +901,31 @@ object WohlonnogondoniaSpreader {
         var anyFound = false
         var edgePick = 0L
         var edgeFound = false
+        var gateChecks = 0
         repeat(FORCE_LOAD_PICK_TRIES) {
-            if (edgeFound) return@repeat
+            if (edgeFound || gateChecks >= FORCE_LOAD_GATE_CHECKS) return@repeat
             val packed = order.getLong(random.nextInt(order.size))
             if (held.containsKey(packed)) return@repeat
             val cx = ChunkPos.getX(packed)
             val cz = ChunkPos.getZ(packed)
             if (chunkSource.getChunkNow(cx, cz) != null) return@repeat
             if (level.isChunkInShipyard(cx, cz)) return@repeat
-            if (!anyFound) {
+            val edge = isTaintEdge(positions, cx, cz)
+            if (anyFound && !edge) return@repeat
+            gateChecks++
+            if (gate.check(ChunkRect.around(cx, cz, FORCE_LOAD_RADIUS)) != HoldGenVerdict.PASS) return@repeat
+            if (edge) {
+                edgePick = packed
+                edgeFound = true
+            } else {
                 anyPick = packed
                 anyFound = true
             }
-            if (isTaintEdge(positions, cx, cz)) {
-                edgePick = packed
-                edgeFound = true
-            }
         }
-        if (!anyFound) return
+        if (!anyFound && !edgeFound) return
         val pick = if (edgeFound) edgePick else anyPick
         val pos = ChunkPos(pick)
-        chunkSource.addRegionTicket(FORCE_LOAD_TICKET, pos, FORCE_LOAD_RADIUS, pos)
+        level.holdChunks(FORCE_LOAD_TICKET, ChunkRect.around(pos.x, pos.z, FORCE_LOAD_RADIUS), pos, hold = true)
         held.put(pick, gameTime + FORCE_LOAD_HOLD_TICKS)
     }
 
@@ -938,7 +943,7 @@ object WohlonnogondoniaSpreader {
             val entry = iter.next()
             if (gameTime < entry.longValue) continue
             val pos = ChunkPos(entry.longKey)
-            level.chunkSource.removeRegionTicket(FORCE_LOAD_TICKET, pos, FORCE_LOAD_RADIUS, pos)
+            level.holdChunks(FORCE_LOAD_TICKET, ChunkRect.around(pos.x, pos.z, FORCE_LOAD_RADIUS), pos, hold = false)
             iter.remove()
         }
     }
@@ -1021,13 +1026,21 @@ object WohlonnogondoniaSpreader {
         val chunkSource = level.chunkSource
         val states = statesFor(level.dimension())
         val gameTime = level.gameTime
+        val farWindow = states.size
+        val farStart = farRandomTickCursor[level.dimension()] ?: 0
+        var farOrdinal = 0
 
         // The states hold loaded chunks only, so the cost follows the loaded part of the taint.
-        for (entry in states.entries) {
-            val state = entry.value
+        // CHM.forEach(BiConsumer) walks the nodes; the entry iterator makes an entry object per chunk.
+        states.forEach { key, state ->
             val mask = state.sectionMask
-            if (mask == 0L) continue
-            val packed: Long = entry.key
+            if (mask == 0L) return@forEach
+            val packed: Long = key
+
+            // Before the tier gate: vanilla random ticks come every tick, also in quiet chunks.
+            if (Math.floorMod(farOrdinal++ - farStart, farWindow) < FAR_RANDOM_TICK_CHUNKS) {
+                farRandomTickChunk(level, packed, mask, randomTickSpeed, random)
+            }
 
             // Phase 3: per-chunk tier gate, before the chunk lookup. Chunks bucket into
             // hot / warm / cold by time since last activity; warm and cold tick on a
@@ -1042,9 +1055,9 @@ object WohlonnogondoniaSpreader {
             if (interval > 1L) {
                 // floorMod: the packed key is negative for a chunk with negative Z.
                 val phase = Math.floorMod(packed xor (packed ushr 32), interval)
-                if (((gameTime % interval) + interval) % interval != phase) continue
+                if (((gameTime % interval) + interval) % interval != phase) return@forEach
             }
-            val chunk = chunkSource.getChunkNow(ChunkPos.getX(packed), ChunkPos.getZ(packed)) ?: continue
+            val chunk = chunkSource.getChunkNow(ChunkPos.getX(packed), ChunkPos.getZ(packed)) ?: return@forEach
             if (!state.frontierPopulated) populateFrontier(level, chunk, state)
 
             val converted = tickChunkConversions(level, chunk, mask, effectiveTickRate, speed, random, mutPos)
@@ -1054,6 +1067,54 @@ object WohlonnogondoniaSpreader {
                 // Ground waiting for its next stage keeps the chunk warm; a cold chunk froze its stage
                 // and left a straight chunk edge against its neighbours.
                 state.lastActivityGameTime = gameTime - HOT_THRESHOLD_TICKS - 1
+            }
+        }
+        farRandomTickCursor[level.dimension()] = if (farWindow == 0) 0 else (farStart + FAR_RANDOM_TICK_CHUNKS) % farWindow
+    }
+
+    /** The test of ServerChunkCache.tickChunks before it calls ServerLevel.tickChunk. */
+    private fun vanillaRandomTicks(level: ServerLevel, pos: ChunkPos, packed: Long): Boolean =
+        level.isNaturalSpawningAllowed(pos) &&
+            ((level.chunkSource.chunkMap as ChunkMapGetChunksAccessor).`enderkinesis$anyPlayerCloseEnoughForSpawning`(pos) ||
+                ChunkTickPlatform.forcedTicks(level, packed)) &&
+            level.shouldTickBlocksAt(packed)
+
+    /** Vanilla random ticks, at the vanilla rate, in the tainted sections of a chunk that vanilla does not random-tick. */
+    private fun farRandomTickChunk(
+        level: ServerLevel,
+        packed: Long,
+        sectionMask: Long,
+        randomTickSpeed: Int,
+        random: net.minecraft.util.RandomSource,
+    ) {
+        val cx = ChunkPos.getX(packed)
+        val cz = ChunkPos.getZ(packed)
+        val chunkSource = level.chunkSource
+        val chunk = chunkSource.getChunkNow(cx, cz) ?: return
+        if (vanillaRandomTicks(level, chunk.pos, packed)) return
+        // A random tick reads and updates its neighbours; an unloaded neighbour chunk would load at once.
+        for (dx in -1..1) for (dz in -1..1) {
+            if ((dx != 0 || dz != 0) && chunkSource.getChunkNow(cx + dx, cz + dz) == null) return
+        }
+        val sections = chunk.sections
+        val baseX = cx shl 4
+        val baseZ = cz shl 4
+        for (idx in sections.indices) {
+            if ((sectionMask ushr idx) and 1L == 0L) continue
+            val section = sections[idx]
+            if (!section.isRandomlyTicking) continue
+            val baseY = chunk.getSectionYFromSectionIndex(idx) shl 4
+            repeat(randomTickSpeed) {
+                val lx = random.nextInt(16)
+                val ly = random.nextInt(16)
+                val lz = random.nextInt(16)
+                val state = section.getBlockState(lx, ly, lz)
+                val fluid = state.fluidState
+                if (!state.isRandomlyTicking && !fluid.isRandomlyTicking) return@repeat
+                // A fresh pos for each tick, like vanilla: scheduleTick and other callees keep the pos they get.
+                val pos = BlockPos(baseX + lx, baseY + ly, baseZ + lz)
+                if (state.isRandomlyTicking) state.randomTick(level, pos, random)
+                if (fluid.isRandomlyTicking) fluid.randomTick(level, pos, random)
             }
         }
     }
@@ -1108,8 +1169,9 @@ object WohlonnogondoniaSpreader {
      *
      *   1. **Source-block conversion** — if the source block is
      *      non-air and in a `converts_to_*` tag (dirt → mud,
-     *      oak_log → wogor_log, etc.), it converts. Independent
-     *      of the spread step. Air sources skip this branch.
+     *      oak_log → wogor_log, etc.), it converts. A natural log
+     *      behind the front first offers its tree to
+     *      [offerWohlonTree]. Air sources skip this branch.
      *
      *   2. **trySpread** — pick one of the 6 cardinal block
      *      neighbours, enqueue its biome cell for the drain if
@@ -1245,11 +1307,16 @@ object WohlonnogondoniaSpreader {
                 if (state.`is`(sourceTarget.block)) return@repeat
                 // The stage follows each block's own depth into the swamp, not its 4-block biome cell.
                 val front = frontDepth(level, bx, by, bz) < INTERIOR_DEPTH
+                if (!front && state.isNaturalTreeLog() && level.offerWohlonTree(BlockPos.asLong(bx, by, bz))) {
+                    converted++
+                    return@repeat
+                }
                 val staged = if (front) frontStage(state, sourceTarget) else sourceTarget
                 if (staged == null) {
                     stagedWaiting++
                     return@repeat
                 }
+                if (isTreePart(staged) && level.inWohlonTreeJob(bx, bz)) return@repeat
                 mutPos.set(bx, by, bz)
                 converted++
                 // Flag 2 | 16: see the boundary-fringe setBlock above.
@@ -1270,9 +1337,11 @@ object WohlonnogondoniaSpreader {
     private fun frontStage(source: BlockState, target: BlockState): BlockState? = when {
         // Wohlon mud is shovel ground too, so it matches its own conversion; it is already final.
         source.`is`(target.block) -> null
-        target.`is`(BlockTags.LOGS) || target.`is`(BlockTags.LEAVES) -> null
+        isTreePart(target) -> null
         else -> target
     }
+
+    private fun isTreePart(target: BlockState): Boolean = target.`is`(BlockTags.LOGS) || target.`is`(BlockTags.LEAVES)
 
     private fun isStillWater(state: BlockState): Boolean = state.`is`(Blocks.WATER) && state.fluidState.isSource
 
@@ -1782,6 +1851,9 @@ object WohlonnogondoniaSpreader {
      *  the cold cadence. */
     private const val WARM_THRESHOLD_TICKS: Long = 12_000L
 
+    /** Chunks that [farRandomTickChunk] visits in one tick. A larger taint gets a turning window, so a lower rate. */
+    private const val FAR_RANDOM_TICK_CHUNKS: Int = 64
+
     /** Per-tier tick intervals. Cold ticks every 1200 ticks = 1
      *  minute — rare enough that the cost reduction is real,
      *  frequent enough that a player who places a new convertible
@@ -1988,13 +2060,7 @@ object WohlonnogondoniaSpreader {
         return null
     }
 
-    /** Place [target] at [pos] with a shape-preserving detour: if [target] is
-     *  [EKBlocks.WOGOR_WOOD], route through [WogorVariantPicker] so a destroyed
-     *  vanilla stair / slab / fence / wall / pane / button / pillar regrows into
-     *  the matching wogor shape variant instead of a full cube. The picker's
-     *  fallback is plain wogor_wood, so non-shape sources behave identically to
-     *  the pre-picker code path. Other conversions (wogor_log / mud / wogor_leaves)
-     *  pass through unchanged. */
+    /** A destroyed vanilla stair, slab, fence or other shape regrows as the matching wogor shape, not a full cube. */
     private fun setShapeAware(
         level: ServerLevel, pos: BlockPos, source: BlockState, target: BlockState, flags: Int,
     ) {

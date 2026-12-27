@@ -52,8 +52,9 @@ object WogorTreeShapes {
         }
     }
 
-    fun leaner(t: WogorTreeBuilder): Boolean {
-        val a = t.rf(0.0, TAU)
+    /** [heading] keeps the lean of a tree the Wohlon spread replaces; null picks one at random. */
+    fun leaner(t: WogorTreeBuilder, heading: Double? = null): Boolean {
+        val a = heading ?: t.rf(0.0, TAU)
         val h = t.ri(8, 11).toDouble()
         val bend = t.rf(3.0, 5.0)
         val c = cos(a)

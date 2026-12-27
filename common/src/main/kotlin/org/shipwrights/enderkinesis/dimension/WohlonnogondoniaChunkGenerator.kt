@@ -14,6 +14,7 @@ import net.minecraft.world.level.StructureManager
 import net.minecraft.world.level.biome.BiomeManager
 import net.minecraft.world.level.biome.BiomeSource
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.HorizontalDirectionalBlock
 import net.minecraft.world.level.block.RotatedPillarBlock
 import net.minecraft.world.level.block.VineBlock
 import net.minecraft.world.level.block.state.BlockState
@@ -2566,8 +2567,9 @@ class WohlonnogondoniaChunkGenerator(
         val col = target[lx][lz]
         val existing = col[ly]
         if (existing != null && !(existing === AIR && isRiverCell(existing, wx, wy, wz))) return
-        // 0.1 % chance of a sea lantern lighting up the canopy.
-        col[ly] = if ((wohlonHash32(wx, wy, wz) and 0x3FF) == 0) SEA_LANTERN
+        // 0.1 % chance of an Eillumine Melon lighting up the canopy; facing comes from the hash bits above the chance mask.
+        val hash = wohlonHash32(wx, wy, wz)
+        col[ly] = if ((hash and 0x3FF) == 0) EILLUMINE_MELON[(hash ushr 10) and 3]
         else WOGOR_LEAVES
     }
 
@@ -4772,9 +4774,12 @@ class WohlonnogondoniaChunkGenerator(
             EKBlocks.WOGOR_LEAVES.get().defaultBlockState()
                 .setValue(BlockStateProperties.PERSISTENT, true)
         }
-        /** Sea lantern — vanilla emissive block. Sprinkled at ~0.1 % of
-         *  canopy leaves so the tree glows at night. */
-        private val SEA_LANTERN: BlockState = Blocks.SEA_LANTERN.defaultBlockState()
+        private val EILLUMINE_MELON: Array<BlockState> by lazy {
+            val block = EKBlocks.EILLUMINE_MELON.get()
+            arrayOf(Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST).map {
+                block.defaultBlockState().setValue(HorizontalDirectionalBlock.FACING, it)
+            }.toTypedArray()
+        }
 
 
         // Lazy because EKBlocks registration runs at mod-init; these references must

@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.block
 
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.registries.Registries
@@ -23,6 +22,7 @@ import org.shipwrights.enderkinesis.registry.EKBlocks
 import java.util.BitSet
 import java.util.concurrent.ConcurrentHashMap
 import org.shipwrights.enderkinesis.dimension.wohlonHash32
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 
 /**
  * Overworld-side root grower.
@@ -105,7 +105,7 @@ object WohlonnogondoniaWorldRootGrower {
     private var suppressTrigger: Boolean = false
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(::tickLevel)
+        onServerLevelPostTick(::tickLevel)
         // Clear pending trigger state on server stop so loading a
         // different world after quitting to title doesn't drain the
         // previous world's queued region triggers into the new one.

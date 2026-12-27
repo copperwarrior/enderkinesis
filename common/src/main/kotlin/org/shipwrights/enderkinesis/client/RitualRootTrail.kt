@@ -44,7 +44,7 @@ object RitualRootTrail {
             val id = buf.readVarInt()
             Minecraft.getInstance().execute { trails.add(Trail(id)) }
         }
-        ClientTickEvent.CLIENT_LEVEL_POST.register(ClientTickEvent.ClientLevel { level -> tick(level) })
+        onClientLevelPostTick(ClientTickEvent.ClientLevel { level -> tick(level) })
     }
 
     private fun tick(level: ClientLevel) {

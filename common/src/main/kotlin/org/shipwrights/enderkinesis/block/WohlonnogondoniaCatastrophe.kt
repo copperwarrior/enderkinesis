@@ -3,7 +3,6 @@ package org.shipwrights.enderkinesis.block
 import com.mojang.logging.LogUtils
 import dev.architectury.event.events.common.LifecycleEvent
 import dev.architectury.event.events.common.PlayerEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.registries.Registries
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
@@ -32,6 +31,7 @@ import org.shipwrights.enderkinesis.mixin.RegionFileStorageAccessor
 import org.shipwrights.enderkinesis.mixin.SectionStorageAccessor
 import org.shipwrights.enderkinesis.mixin.ServerLevelEntityManagerAccessor
 import org.shipwrights.enderkinesis.util.ServerTicks
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.mod.common.assembly.ShipAssembler
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.shipObjectWorld
@@ -320,7 +320,7 @@ object WohlonnogondoniaCatastrophe {
             }
         }
         // Registered one time: Architectury has no deregister, and a listener for each trigger leaks.
-        TickEvent.SERVER_LEVEL_POST.register(::tickDrain)
+        onServerLevelPostTick(::tickDrain)
         PlayerEvent.PLAYER_QUIT.register(::onPlayerQuit)
         PlayerEvent.PLAYER_JOIN.register(::onPlayerJoin)
         LifecycleEvent.SERVER_STOPPED.register { _ ->

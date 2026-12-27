@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.client
 
-import dev.architectury.event.events.client.ClientTickEvent
 import dev.architectury.networking.NetworkManager
 import dev.architectury.registry.registries.RegistrySupplier
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
@@ -65,7 +64,7 @@ object WohlonPortalSounds {
                 WohlonTreeGhost.onProgress(trunkPos, progress)
             }
         }
-        ClientTickEvent.CLIENT_LEVEL_POST.register(::tick)
+        onClientLevelPostTick(::tick)
     }
 
     fun onDisconnect() {

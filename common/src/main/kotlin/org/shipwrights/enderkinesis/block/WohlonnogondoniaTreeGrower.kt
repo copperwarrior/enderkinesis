@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.block
 
 import com.mojang.logging.LogUtils
 import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap
 import it.unimi.dsi.fastutil.ints.IntArrayList
@@ -29,6 +28,7 @@ import org.shipwrights.enderkinesis.blockentity.HeartOfTheWildBlockEntity
 import org.shipwrights.enderkinesis.duck.TreeJobsHolder
 import org.shipwrights.enderkinesis.dimension.TreeSegment
 import org.shipwrights.enderkinesis.dimension.TreeTip
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.shipwrights.enderkinesis.util.warmUpClasses
 import org.shipwrights.enderkinesis.dimension.WogorTreeSkeleton
 import org.shipwrights.enderkinesis.dimension.WohlonnogondoniaChunkGenerator
@@ -172,7 +172,7 @@ object WohlonnogondoniaTreeGrower {
     private const val RECHECK_SWEEP_TICKS = 200L
 
     /** dx, dy, dz of each cell within Manhattan distance 2: a voxel's check reads its neighbours and, through
-     *  [orphansNeighbourBud], their neighbours. */
+     *  [WogorBudBlock.orphansNeighbourBud], their neighbours. */
     private val RECHECK_OFFSETS: IntArray = run {
         val out = IntArrayList()
         for (dx in -2..2) for (dy in -2..2) for (dz in -2..2) {
@@ -259,7 +259,7 @@ object WohlonnogondoniaTreeGrower {
     private val NO_DATA = Any()
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(::tickLevel)
+        onServerLevelPostTick(::tickLevel)
         LifecycleEvent.SERVER_STOPPED.register { _ ->
             buildsInFlight.clear()
             igniteTicks.clear()
@@ -1256,7 +1256,7 @@ object WohlonnogondoniaTreeGrower {
                         val soft = existing.isAir || existing.canBeReplaced()
                         // A bud is not sturdy: in a solid cell it takes that face from its neighbours, so wait
                         // while a neighbouring bud still hangs on this cell alone. Once that bud matures, retry.
-                        if (!soft && orphansNeighbourBud(level, pos, bud)) {
+                        if (!soft && WogorBudBlock.orphansNeighbourBud(level, pos, bud)) {
                             job.recheck.clear(i)
                             i = job.recheck.nextSetBit(i + 1)
                             continue
@@ -1388,18 +1388,6 @@ object WohlonnogondoniaTreeGrower {
         val block = state.block
         if (block is WogorBudBlock && block.leaf) return state.getValue(WogorBudBlock.AGE) >= WogorBudBlock.leafSpreadAge(pos)
         return WogorBudBlock.isLeafSupport(state)
-    }
-
-    /** True when a bud next to [pos] has [pos] as its only sturdy support. */
-    private fun orphansNeighbourBud(level: ServerLevel, pos: BlockPos, bud: Block): Boolean {
-        val n = BlockPos.MutableBlockPos()
-        val scratch = BlockPos.MutableBlockPos()
-        for (dir in SIX_DIRECTIONS) {
-            n.setWithOffset(pos, dir)
-            if (!level.getBlockState(n).`is`(bud)) continue
-            if (WogorBudBlock.supportMask(level, n, scratch) == 1 shl dir.opposite.ordinal) return true
-        }
-        return false
     }
 
     /** Push the soil at `pos` into a cardinal-adjacent air cell as

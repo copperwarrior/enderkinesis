@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.client
 
 import com.mojang.blaze3d.vertex.PoseStack
-import dev.architectury.event.events.client.ClientTickEvent
 import dev.architectury.networking.NetworkManager
 import net.minecraft.client.Camera
 import net.minecraft.client.Minecraft
@@ -85,7 +84,7 @@ object WohlonRitualTendrils {
             val tips = LongArray(count) { buf.readLong() }
             Minecraft.getInstance().execute { onRoots(portal, tips) }
         }
-        ClientTickEvent.CLIENT_LEVEL_POST.register(::tick)
+        onClientLevelPostTick(::tick)
     }
 
     fun onDisconnect() = rituals.clear()

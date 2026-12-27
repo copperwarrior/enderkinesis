@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.entity
 
 import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.core.particles.ParticleTypes
@@ -18,6 +17,7 @@ import org.shipwrights.enderkinesis.block.WohlonnogondoniaSpreader
 import org.shipwrights.enderkinesis.dimension.Wohlonnogondonia
 import org.shipwrights.enderkinesis.mixin.LivingEntityDropEquipmentInvoker
 import org.shipwrights.enderkinesis.registry.EKEntities
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 
 /**
  * Passive-mob → Blessed Goat conversion driver. Any vanilla / modded
@@ -66,7 +66,7 @@ object WohlonAnimalConversion {
 
     fun init() {
         if (!ENABLED) return
-        TickEvent.SERVER_LEVEL_POST.register(::tickLevel)
+        onServerLevelPostTick(::tickLevel)
         LifecycleEvent.SERVER_STOPPED.register { _ -> converting.clear() }
     }
 

@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.block
 
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.registries.Registries
@@ -23,7 +22,9 @@ import net.minecraft.world.level.Level
 import net.minecraft.world.level.saveddata.SavedData
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
+import org.shipwrights.enderkinesis.broomstick.BroomstickSeat
 import org.shipwrights.enderkinesis.dimension.Wohlonnogondonia
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.shipwrights.enderkinesis.util.warmUpClasses
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -110,7 +111,7 @@ object WohlonnogondoniaPortalManager {
     const val MOTHER_VISUAL_SCALE: Double = MOTHER_TELEPORT_RADIUS / TELEPORT_RADIUS
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(::tickLevel)
+        onServerLevelPostTick(::tickLevel)
         // Per-session caches — wiped on integrated-server stop so the
         // next world loaded into the same JVM doesn't inherit them.
         dev.architectury.event.events.common.LifecycleEvent.SERVER_STOPPED.register { _ ->
@@ -594,7 +595,9 @@ object WohlonnogondoniaPortalManager {
     }
 
     private fun isPortalTraveller(entity: Entity): Boolean =
-        entity.isAlive && !entity.isSpectator && (entity is Player || entity is Mob || entity is ItemEntity)
+        entity.isAlive && !entity.isSpectator && (entity is Player || entity is Mob || entity is ItemEntity) &&
+            // The pilot takes the broomstick and its other rider along.
+            (entity.vehicle as? BroomstickSeat)?.isPilot(entity) != false
 
     private fun portalAabb(pos: BlockPos, radius: Double = TELEPORT_RADIUS): AABB = AABB(
         pos.x - radius, pos.y - radius, pos.z - radius,

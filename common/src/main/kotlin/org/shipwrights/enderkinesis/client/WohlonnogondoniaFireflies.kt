@@ -45,7 +45,7 @@ object WohlonnogondoniaFireflies {
     private var aliveLevel: ClientLevel? = null
 
     fun init() {
-        ClientTickEvent.CLIENT_LEVEL_POST.register(ClientTickEvent.ClientLevel { level -> tick(level) })
+        onClientLevelPostTick(ClientTickEvent.ClientLevel { level -> tick(level) })
     }
 
     private fun tick(level: ClientLevel) {

@@ -230,6 +230,18 @@ class WogorBudBlock(
             return block is LeavesBlock || block is WogorBudBlock && block.leaf
         }
 
+        /** True when a [bud] next to [pos] has [pos] as its only sturdy support. */
+        fun orphansNeighbourBud(level: BlockGetter, pos: BlockPos, bud: Block): Boolean {
+            val n = BlockPos.MutableBlockPos()
+            val scratch = BlockPos.MutableBlockPos()
+            for (dir in DIRECTIONS) {
+                n.setWithOffset(pos, dir)
+                if (!level.getBlockState(n).`is`(bud)) continue
+                if (supportMask(level, n, scratch) == 1 shl dir.opposite.ordinal) return true
+            }
+            return false
+        }
+
         /** The block state for a new bud at [pos], waterlogged if a water source is there. */
         fun newBud(level: BlockGetter, pos: BlockPos, bud: Block = EKBlocks.WOGOR_BUD.get()): BlockState {
             val fluid = level.getFluidState(pos)
