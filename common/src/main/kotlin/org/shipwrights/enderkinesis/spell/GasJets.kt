@@ -1,12 +1,12 @@
 package org.shipwrights.enderkinesis.spell
 
-import dev.architectury.event.events.common.TickEvent
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import net.minecraft.core.BlockPos
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.ChunkPos
 import org.joml.Vector3d
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.mod.common.shipObjectWorld
 import java.util.WeakHashMap
 import kotlin.math.floor
@@ -21,7 +21,7 @@ object GasJets {
     private const val TURN_RESEND = 0.97
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register { level -> tick(level) }
+        onServerLevelPostTick { level -> tick(level) }
         GasFreeParcels.init()
     }
 
@@ -83,6 +83,9 @@ object GasJets {
     fun hasBudget(level: ServerLevel, id: Long, kind: GasKind): Boolean =
         (vent(level, id, kind)?.budget ?: 0f) > 0f
 
+    /** The unsent budget of vent jet [id], in cell units. */
+    internal fun budget(level: ServerLevel, id: Long, kind: GasKind): Float = vent(level, id, kind)?.budget ?: 0f
+
     private fun vent(level: ServerLevel, id: Long, kind: GasKind): GasJetEmitter? =
         levels.get(level)?.get(jetChannel(kind, false))?.get(id)
 
@@ -102,7 +105,9 @@ object GasJets {
                 val x = if (inFrame) ps.x[i] else ps.wx[i]
                 val y = if (inFrame) ps.y[i] else ps.wy[i]
                 val z = if (inFrame) ps.z[i] else ps.wz[i]
-                ps.held[i] = GasField.forceDeposit(level, shedPos.set(x, y, z), ps.held[i], e.kind)
+                // Out of its frame, the gas goes to the world in world cell units.
+                val toWorld = if (inFrame) 1f else ps.cube[i].toFloat()
+                ps.held[i] = GasField.forceDeposit(level, shedPos.set(x, y, z), ps.held[i] * toWorld, e.kind) / toWorld
             }
         }
         levels.clear()

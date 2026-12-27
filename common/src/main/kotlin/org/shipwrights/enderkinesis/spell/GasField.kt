@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.spell
 
 import dev.architectury.event.events.common.ChunkEvent
 import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
 import it.unimi.dsi.fastutil.ints.Int2ByteOpenHashMap
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
@@ -27,6 +26,7 @@ import net.minecraft.util.Mth
 import net.minecraft.world.effect.MobEffectInstance
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.level.ChunkPos
+import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.levelgen.Heightmap
 import net.minecraft.world.phys.AABB
@@ -39,6 +39,7 @@ import org.joml.Vector3dc
 import org.joml.primitives.AABBd
 import org.joml.primitives.AABBic
 import org.shipwrights.enderkinesis.util.containsWorldPoint
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.shipwrights.enderkinesis.util.standaloneBodies
 import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.bodies.ServerBaseVsBody
@@ -140,6 +141,8 @@ object GasField {
     private const val DISPLACE_PER_CHUNK = 256
     // (1 mm/s)² and (1 mrad/s)²: VS2 gives a resting body a speed near zero, not exactly zero.
     private const val BODY_REST_SPEED_SQ = 1.0e-6
+    /** Cells a hull-to-release walk may cross: about 1000 blocks, larger than any ship. */
+    private const val REACH_CELLS = 3072
 
     private class ShipFall {
         val lastVelocity = Vector3d()
@@ -326,7 +329,7 @@ object GasField {
     }
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register { level ->
+        onServerLevelPostTick { level ->
             requestThaws()
             for (kind in KINDS) gasIn(level, kind)?.let { tick(level, it) }
         }
@@ -473,14 +476,17 @@ object GasField {
 
     /**
      * Like [cellFor], but a shipyard cell outside the block bounds of its ship is the world air there. A vent on the
-     * outside of a hull then blows into the world, and the gas does not ride along beside the ship.
+     * outside of a hull then blows into the world, and the gas does not ride along beside the ship. The world air must be
+     * on the hull's side of any world wall ([reachableAir]); else the shipyard cell itself holds the gas.
      */
     private fun airCellFor(level: ServerLevel, gas: LevelGas, pos: BlockPos, out: BlockPos.MutableBlockPos): BlockPos.MutableBlockPos {
         val ship = if (level.isBlockInShipyard(pos)) level.getShipManagingPos(pos) else null
         val box = ship?.shipAABB ?: return cellFor(level, gas, pos, out)
         if (inBlockBounds(box, pos)) return out.set(pos)
-        ship.transform.shipToWorld.transformPosition(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5, gas.shipPoint)
-        return cellFor(level, gas, BlockPos.containing(gas.shipPoint.x, gas.shipPoint.y, gas.shipPoint.z), out)
+        val p = ship.transform.shipToWorld.transformPosition(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5, gas.shipPoint)
+        if (p.y < level.minBuildHeight || p.y >= level.maxBuildHeight) return out.set(p.x, p.y, p.z)
+        val reached = reachableAir(level, ship, p.x, p.y, p.z) ?: return out.set(pos)
+        return cellFor(level, gas, reached, out)
     }
 
     /** [v] in the axes of cell [from], turned into the axes of cell [to]. */
@@ -516,13 +522,14 @@ object GasField {
             }
             for (n in 0 until indices.size) {
                 val src = posOf(level, key, indices.getInt(n), gas.at)
-                val air = airCellFor(level, gas, src, gas.near)
-                if (!level.isBlockInShipyard(air) && level.isOutsideBuildHeight(air)) {
+                val p = ship.transform.shipToWorld.transformPosition(src.x + 0.5, src.y + 0.5, src.z + 0.5, gas.shipPoint)
+                if (p.y < level.minBuildHeight || p.y >= level.maxBuildHeight) {
                     releaseFree(level, gas, ship, src, amountAt(gas, level, src), 1.0)
-                } else {
-                    // A closed world cell keeps the gas here until it can leave.
-                    moveAll(level, gas, src, air)
+                    continue
                 }
+                // No reachable world air: the gas waits in the ship air. A closed world cell does the same in moveAll.
+                val reached = reachableAir(level, ship, p.x, p.y, p.z) ?: continue
+                moveAll(level, gas, src, cellFor(level, gas, reached, gas.near))
             }
         }
     }
@@ -559,8 +566,19 @@ object GasField {
         if (amount <= 0f) return 0f
         val cell = cellFor(level, gas, pos, gas.cell)
         if (releasedOutside(level, gas, cell, amount)) return amount
-        return addToCell(level, gas, cell, amount)
+        val k = unitsTo(level, pos, cell)
+        return if (k == 1f) addToCell(level, gas, cell, amount) else addToCell(level, gas, cell, amount * k) / k
     }
+
+    private fun frameCube(level: ServerLevel, pos: BlockPos): Double {
+        if (!level.isBlockInShipyard(pos)) return 1.0
+        val s = level.getShipManagingPos(pos)?.transform?.shipToWorldScaling?.x() ?: return 1.0
+        return s * s * s
+    }
+
+    /** Cell units at [from] to cell units at [to]: a ship cell of scale s holds s³ of world gas, so world mass stays the same. */
+    private fun unitsTo(level: ServerLevel, from: BlockPos, to: BlockPos): Float =
+        (frameCube(level, from) / frameCube(level, to)).toFloat()
 
     /** True when [cell] is a world cell out of the build height, where no cell exists: [amount] then goes to [GasFreeParcels]. */
     private fun releasedOutside(level: ServerLevel, gas: LevelGas, cell: BlockPos, amount: Float): Boolean {
@@ -726,8 +744,11 @@ object GasField {
                 steerCell(level, gas, ship, towardX * scale, towardY * scale, towardZ * scale)
             }
         }
-        return (VENT_THRUST_PER_FLOW * moved * VENT_PUSH_SPEED * strength).toFloat()
+        return ventRecoil(moved, strength)
     }
+
+    /** The recoil in newtons, at ship scale 1, of a vent that sends [moved] cell units at [strength]. */
+    fun ventRecoil(moved: Float, strength: Float): Float = (VENT_THRUST_PER_FLOW * moved * VENT_PUSH_SPEED * strength).toFloat()
 
     /** Blends the flow of the cell at [LevelGas.at] toward a vector in the frame of the vent ([ship], or the world when null). */
     private fun steerCell(level: ServerLevel, gas: LevelGas, ship: Ship?, x: Double, y: Double, z: Double) {
@@ -755,9 +776,11 @@ object GasField {
             if (gas == null || !level.isLoaded(from)) continue
             val cell = airCellFor(level, gas, from, gas.at)
             val had = amountAt(gas, level, cell)
-            val take = GasJets.intakeRoom(level, jetId, kind, had * strength)
+            // The jet counts in cell units of the vent's frame; the input can be a cell of another frame.
+            val k = unitsTo(level, from, cell)
+            val take = GasJets.intakeRoom(level, jetId, kind, had / k * strength)
             if (take <= 0f) continue
-            set(gas, level, cell, had - take)
+            set(gas, level, cell, if (k == 1f) had - take else (had - take * k).coerceAtLeast(0f))
             ventTaken[kind.ordinal] = take
             ventMoved += take
         }
@@ -784,9 +807,10 @@ object GasField {
         if (amount <= 0f) return amount.coerceAtLeast(0f)
         val gas = gasOf(level, kind)
         val cell = airCellFor(level, gas, pos, gas.cell)
-        if (releasedOutside(level, gas, cell, amount)) return 0f
+        val k = unitsTo(level, pos, cell)
+        if (releasedOutside(level, gas, cell, amount * k)) return 0f
         if (!level.isLoaded(cell)) return amount
-        return spill(level, gas, cell, amount)
+        return if (k == 1f) spill(level, gas, cell, amount) else spill(level, gas, cell, amount * k) / k
     }
 
     /** A bounded walk over open faces from [start], nearest first; [start] itself takes gas only when it is open. */
@@ -960,16 +984,18 @@ object GasField {
         val here = minOf(amountAt(gas, level, src), limit)
         val there = amountAt(gas, level, dst)
         if (!gas.hasRoom(there)) return true
-        val moved = minOf(here, MAX_AMOUNT - there - othersAt(level, gas, dst)).coerceAtLeast(0f)
+        // [moved] is in cell units of [src]; [dst] can be a cell of another frame (releaseOutside).
+        val k = unitsTo(level, src, dst)
+        val moved = minOf(here, (MAX_AMOUNT - there - othersAt(level, gas, dst)) / k).coerceAtLeast(0f)
         if (moved > 0f) {
             val v = gas.flows.get(key(src))?.get(index(level, src))?.let { flowBetween(level, gas, src, dst, it) }
             val before = amountAt(gas, level, src)
             set(gas, level, src, before - moved)
-            set(gas, level, dst, there + moved)
-            if (v != null && amountAt(gas, level, dst) > 0f) blendFlow(gas, key(dst), index(level, dst), v, moved / (there + moved))
+            set(gas, level, dst, there + moved * k)
+            if (v != null && amountAt(gas, level, dst) > 0f) blendFlow(gas, key(dst), index(level, dst), v, moved * k / (there + moved * k))
             noteMove(level, gas, src, dst, moved / before)
         }
-        val swapped = if (here > moved) exchangeInto(level, gas, src, dst, here - moved) else 0f
+        val swapped = if (here > moved) exchangeInto(level, gas, src, dst, here - moved, k) else 0f
         ventMoved += moved + swapped
         return true
     }
@@ -1510,15 +1536,82 @@ object GasField {
     private fun exchangeShipCell(level: ServerLevel, gas: LevelGas, ship: Ship, cell: BlockPos) {
         val volume = sealFor(level, ship) ?: return
         if (!volume.isVented(cell.x, cell.y, cell.z)) return
-        ship.transform.shipToWorld.transformPosition(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5, gas.shipPoint)
-        val world = gas.near.set(gas.shipPoint.x, gas.shipPoint.y, gas.shipPoint.z)
-        if (level.isLoaded(world) && openAt(level, gas, world)) {
-            mixPair(level, gas, cell, world)
-        } else if (level.isOutsideBuildHeight(world)) {
+        val p = ship.transform.shipToWorld.transformPosition(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5, gas.shipPoint)
+        val world = gas.near.set(p.x, p.y, p.z)
+        if (level.isOutsideBuildHeight(world)) {
             // What mixPair gives an empty world cell: half of SPREAD_SHARE of the cell.
             val share = SPREAD_SHARE / 2f
             releaseFree(level, gas, ship, cell, amountAt(gas, level, cell) * share, share.toDouble())
+            return
         }
+        // The deck mixes with the world air on its own side of any world wall that the hull touches.
+        val reached = reachableAir(level, ship, p.x, p.y, p.z) ?: return
+        if (openAt(level, gas, reached)) mixPair(level, gas, cell, world.set(reached))
+    }
+
+    /**
+     * The world cell that gas from [ship] reaches on the straight way from the middle of the hull to the world point
+     * ([px], [py], [pz]): that point's cell, or the last cell before a solid world block or unloaded chunk. Null when the
+     * hull middle itself is in a solid block. Gas then never crosses a world wall that the hull touches; the caller still
+     * checks that the cell is open.
+     */
+    private fun reachableAir(level: ServerLevel, ship: Ship, px: Double, py: Double, pz: Double): BlockPos? {
+        val box = ship.worldAABB
+        val cx = (box.minX() + box.maxX()) / 2; val cy = (box.minY() + box.maxY()) / 2; val cz = (box.minZ() + box.maxZ()) / 2
+        var x = Mth.floor(cx); var y = Mth.floor(cy); var z = Mth.floor(cz)
+        val tx = Mth.floor(px); val ty = Mth.floor(py); val tz = Mth.floor(pz)
+        // Water does not stop the walk: a hull whose middle is under the waterline still vents its deck to the air.
+        reachChunk = null
+        reachChunkKey = Long.MIN_VALUE
+        if (!reachPasses(level, x, y, z)) { reachChunk = null; return null }
+        reachOut.set(x, y, z)
+        val dx = px - cx; val dy = py - cy; val dz = pz - cz
+        val sx = if (dx > 0) 1 else -1; val sy = if (dy > 0) 1 else -1; val sz = if (dz > 0) 1 else -1
+        // Grid walk (Amanatides and Woo): t is the share of the segment where the walk crosses the next face of each axis.
+        val ddx = if (dx == 0.0) Double.MAX_VALUE else 1.0 / abs(dx)
+        val ddy = if (dy == 0.0) Double.MAX_VALUE else 1.0 / abs(dy)
+        val ddz = if (dz == 0.0) Double.MAX_VALUE else 1.0 / abs(dz)
+        var tMaxX = if (dx == 0.0) Double.MAX_VALUE else (if (sx > 0) x + 1 - cx else cx - x) * ddx
+        var tMaxY = if (dy == 0.0) Double.MAX_VALUE else (if (sy > 0) y + 1 - cy else cy - y) * ddy
+        var tMaxZ = if (dz == 0.0) Double.MAX_VALUE else (if (sz > 0) z + 1 - cz else cz - z) * ddz
+        var steps = 0
+        while ((x != tx || y != ty || z != tz) && steps++ < REACH_CELLS) {
+            if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+                if (tMaxX > 1.0) break
+                x += sx; tMaxX += ddx
+            } else if (tMaxY <= tMaxZ) {
+                if (tMaxY > 1.0) break
+                y += sy; tMaxY += ddy
+            } else {
+                if (tMaxZ > 1.0) break
+                z += sz; tMaxZ += ddz
+            }
+            if (!reachPasses(level, x, y, z)) break
+            reachOut.set(x, y, z)
+        }
+        reachChunk = null
+        return reachOut
+    }
+
+    // Game thread only. Scratch for reachableAir.
+    private val reachCell = BlockPos.MutableBlockPos()
+    private val reachOut = BlockPos.MutableBlockPos()
+    private var reachChunk: LevelChunk? = null
+    private var reachChunkKey = Long.MIN_VALUE
+
+    /** [passes] for a loaded cell, false in an unloaded chunk. One chunk lookup for each run of cells in a chunk. */
+    private fun reachPasses(level: ServerLevel, x: Int, y: Int, z: Int): Boolean {
+        val key = ChunkPos.asLong(x shr 4, z shr 4)
+        if (key != reachChunkKey) {
+            reachChunk = level.chunkSource.getChunkNow(x shr 4, z shr 4)
+            reachChunkKey = key
+        }
+        val chunk = reachChunk ?: return false
+        reachCell.set(x, y, z)
+        if (level.isOutsideBuildHeight(y)) return true
+        val state = chunk.getBlockState(reachCell)
+        if (state.getCollisionShape(level, reachCell).isEmpty) return true
+        return (state.block is DoorBlock || state.block is TrapDoorBlock) && state.getOptionalValue(BlockStateProperties.OPEN).orElse(false)
     }
 
     /**
@@ -1534,9 +1627,11 @@ object GasField {
         val p = ship.transform.shipToWorld.transformPosition(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5, gas.shipPoint)
         val v = gas.hullVelocity
         pointVelocity(ship.velocity, ship.angularVelocity, ship.transform.positionInWorld, p.x, p.y, p.z, v)
+        // Free parcels are world gas: the ship cell units carry the cube of the ship scale.
+        val s = ship.transform.shipToWorldScaling.x()
         GasFreeParcels.release(
             level, gas.kind, p.x, p.y, p.z, v.x / TICKS_PER_SECOND, v.y / TICKS_PER_SECOND, v.z / TICKS_PER_SECOND,
-            moved, volume,
+            (moved * s * s * s).toFloat(), volume,
         )
     }
 
@@ -1549,7 +1644,10 @@ object GasField {
             // A ship block on a world cell is a hull that moved into the gas, not an exchange.
             if (!ship.voxelsLoaded() || !level.isLoaded(cell) || !open(level, cell)) return
             val volume = sealFor(level, ship) ?: return
-            if (volume.isVented(cell.x, cell.y, cell.z)) mixPair(level, gas, world, cell)
+            if (!volume.isVented(cell.x, cell.y, cell.z)) return
+            // World air behind a world wall that the hull touches does not mix with the deck.
+            val reached = reachableAir(level, ship, world.x + 0.5, world.y + 0.5, world.z + 0.5) ?: return
+            if (reached == world) mixPair(level, gas, world, cell)
             return
         }
     }
@@ -1562,9 +1660,18 @@ object GasField {
         val x = amountAt(gas, level, a)
         val y = amountAt(gas, level, b)
         if (!gas.hasRoom(x) || !gas.hasRoom(y) || othersAt(level, gas, a) > 0f || othersAt(level, gas, b) > 0f) return
-        val even = (x + y) / 2f
-        set(gas, level, a, mix(x, even, SPREAD_SHARE))
-        set(gas, level, b, mix(y, even, SPREAD_SHARE))
+        val ca = frameCube(level, a)
+        val cb = frameCube(level, b)
+        if (ca == cb) {
+            val even = (x + y) / 2f
+            set(gas, level, a, mix(x, even, SPREAD_SHARE))
+            set(gas, level, b, mix(y, even, SPREAD_SHARE))
+            return
+        }
+        // A ship cell of scale s holds s³ of world gas: the smaller cell moves by the shared rate, the other by the same mass.
+        val toA = (SPREAD_SHARE * (y - x) / 2f) * minOf(ca, cb)
+        set(gas, level, a, x + (toA / ca).toFloat())
+        set(gas, level, b, y - (toA / cb).toFloat())
     }
 
     /** Gas in a world cell that a hull or body moved into goes to the open neighbours, most of it ahead of the hull. */
@@ -1771,22 +1878,24 @@ object GasField {
     }
 
     /** Gas in [from] trades places with other kinds in [next], up to [most], so each cell keeps its total. Returns the amount traded. */
-    private fun exchangeInto(level: ServerLevel, gas: LevelGas, from: BlockPos, next: BlockPos, most: Float): Float {
+    /** [most] and the result are in cell units of [from]; [k] is [unitsTo] from [from] to [next]. */
+    @Suppress("LongParameterList") // The gas, its two cells, the limit and the unit ratio.
+    private fun exchangeInto(level: ServerLevel, gas: LevelGas, from: BlockPos, next: BlockPos, most: Float, k: Float = 1f): Float {
         var left = most
         for (otherKind in KINDS) {
             if (otherKind == gas.kind || left <= 0f) continue
             val other = gasIn(level, otherKind) ?: continue
             val otherThere = amountAt(other, level, next)
             val otherHere = amountAt(other, level, from)
-            val swap = minOf(left, otherThere)
+            val swap = minOf(left, otherThere / k)
             if (swap <= 0f || !other.hasRoom(otherHere)) continue
             val ours = amountAt(gas, level, from)
-            set(other, level, next, otherThere - swap)
+            set(other, level, next, otherThere - swap * k)
             set(other, level, from, otherHere + swap)
             set(gas, level, from, ours - swap)
-            set(gas, level, next, amountAt(gas, level, next) + swap)
+            set(gas, level, next, amountAt(gas, level, next) + swap * k)
             noteMove(level, gas, from, next, swap / ours)
-            noteMove(level, other, next, from, swap / otherThere)
+            noteMove(level, other, next, from, swap * k / otherThere)
             left -= swap
         }
         return most - left

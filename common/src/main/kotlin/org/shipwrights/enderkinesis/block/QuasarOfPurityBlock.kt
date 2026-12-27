@@ -2,13 +2,17 @@ package org.shipwrights.enderkinesis.block
 
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
+import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.item.context.BlockPlaceContext
 import net.minecraft.world.level.BlockGetter
+import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.EntityBlock
 import net.minecraft.world.level.block.Mirror
 import net.minecraft.world.level.block.Rotation
 import net.minecraft.world.level.block.entity.BlockEntity
+import net.minecraft.world.level.block.entity.BlockEntityTicker
+import net.minecraft.world.level.block.entity.BlockEntityType
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.StateDefinition
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
@@ -16,8 +20,9 @@ import net.minecraft.world.level.block.state.properties.DirectionProperty
 import net.minecraft.world.phys.shapes.CollisionContext
 import net.minecraft.world.phys.shapes.VoxelShape
 import org.shipwrights.enderkinesis.blockentity.QuasarOfPurityBlockEntity
+import org.shipwrights.enderkinesis.registry.EKBlockEntities
 
-/** A ship that holds one of these gets no new Ygann barnacles. FACING points away from the support, end-rod style. */
+/** Wards its ship hull from Ygann barnacles. FACING points away from the support, end-rod style. */
 class QuasarOfPurityBlock(props: Properties) : Block(props), EntityBlock {
 
     init {
@@ -44,6 +49,17 @@ class QuasarOfPurityBlock(props: Properties) : Block(props), EntityBlock {
 
     override fun newBlockEntity(pos: BlockPos, state: BlockState): BlockEntity =
         QuasarOfPurityBlockEntity(pos, state)
+
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : BlockEntity> getTicker(
+        level: Level, state: BlockState, type: BlockEntityType<T>,
+    ): BlockEntityTicker<T>? {
+        if (level.isClientSide || type != EKBlockEntities.QUASAR_OF_PURITY.get()) return null
+        val ticker = BlockEntityTicker<QuasarOfPurityBlockEntity> { lvl, pos, _, be ->
+            be.serverTick(lvl as ServerLevel, pos)
+        }
+        return ticker as BlockEntityTicker<T>
+    }
 
     companion object {
         val FACING: DirectionProperty = BlockStateProperties.FACING

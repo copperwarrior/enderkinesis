@@ -30,7 +30,7 @@ import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.mod.common.getShipManagingPos
 
 /** Pulls gas of every kind in from the back face and pushes it out of the front face ([BlockStateProperties.FACING], toward the placer). The redstone signal sets the strength, 0 to 15; it never reverses. */
-class GasVentBlock(properties: BlockBehaviour.Properties) : DirectionalBlock(properties), EntityBlock {
+open class GasVentBlock(properties: BlockBehaviour.Properties) : DirectionalBlock(properties), EntityBlock {
 
     init {
         registerDefaultState(
@@ -67,50 +67,75 @@ class GasVentBlock(properties: BlockBehaviour.Properties) : DirectionalBlock(pro
 
     override fun <T : BlockEntity> getTicker(level: Level, state: BlockState, type: BlockEntityType<T>): BlockEntityTicker<T>? {
         if (level.isClientSide || type != EKBlockEntities.GAS_VENT.get()) return null
-        return BlockEntityTicker { lvl, pos, st, be -> pass(lvl as ServerLevel, pos, st, be as GasVentBlockEntity) }
+        return BlockEntityTicker { lvl, pos, st, be -> tickVent(lvl as ServerLevel, pos, st, be as GasVentBlockEntity) }
     }
 
-    @OptIn(VsBeta::class)
-    private fun pass(level: ServerLevel, pos: BlockPos, state: BlockState, vent: GasVentBlockEntity) {
-        val power = state.getValue(BlockStateProperties.POWER)
-        if (power <= 0) return
-        val front = state.getValue(BlockStateProperties.FACING)
-        val ship = if (level.isBlockInShipyard(pos)) level.getShipManagingPos(pos) else null
-        if (ship != null && !ship.voxelsLoaded()) return
-        // Gas mass and speed scale with the ship scale s, so the recoil goes with s cubed.
-        val s = ship?.transform?.shipToWorldScaling?.x() ?: 1.0
-        // Gas ahead that nears the cap of 2 throttles the drain and the jet, so a chain of vents balances.
-        val strength = power / MAX_POWER * GasField.ventThrottle(level, pos, front)
+    protected open fun tickVent(level: ServerLevel, pos: BlockPos, state: BlockState, vent: GasVentBlockEntity) {
+        val strength = strength(level, pos, state)
         if (strength <= 0f) return
-        val thrust = minOf(GasField.vent(level, pos, front, strength, jetId(pos)).toDouble(), MAX_THRUST_NEWTONS) * s * s * s
-        if (GasField.ventMass(GasKind.DRAKE_BREATH) > 0f) breathIntake(level, pos, vent)
-        // The parcels carry the recoil: the ship of the vent gets it only for the gas that leaves the ship (GasJetSim).
-        feedJets(level, pos, front, strength, thrust)
+        pass(level, pos, state.getValue(BlockStateProperties.FACING), strength, shipScale(level, pos), vent)
     }
 
-    /** One jet for each kind the vent drained, from the middle of the front face, in the frame of the vent. */
-    private fun feedJets(level: ServerLevel, pos: BlockPos, front: Direction, strength: Float, thrust: Double) {
-        val frame = if (level.isBlockInShipyard(pos)) level.getShipManagingPos(pos)?.id ?: 0L else 0L
+    /**
+     * The share of the gas the vent may move this tick, 0 to 1: the redstone signal, throttled by the gas ahead. 0 while
+     * the signal is 0 or the vent's ship has not loaded its voxels.
+     */
+    @OptIn(VsBeta::class)
+    protected fun strength(level: ServerLevel, pos: BlockPos, state: BlockState): Float {
+        val power = state.getValue(BlockStateProperties.POWER)
+        if (power <= 0) return 0f
+        val ship = if (level.isBlockInShipyard(pos)) level.getShipManagingPos(pos) else null
+        if (ship != null && !ship.voxelsLoaded()) return 0f
+        // Gas ahead that nears the cap of 2 throttles the drain and the jet, so a chain of vents balances.
+        return power / MAX_POWER * GasField.ventThrottle(level, pos, state.getValue(BlockStateProperties.FACING))
+    }
+
+    protected fun shipScale(level: ServerLevel, pos: BlockPos): Double =
+        (if (level.isBlockInShipyard(pos)) level.getShipManagingPos(pos) else null)?.transform?.shipToWorldScaling?.x() ?: 1.0
+
+    @Suppress("LongParameterList") // The vent, its tick state and its block entity.
+    private fun pass(level: ServerLevel, pos: BlockPos, front: Direction, strength: Float, s: Double, vent: GasVentBlockEntity) {
+        val recoil = GasField.vent(level, pos, front, strength, jetId(pos))
+        if (GasField.ventMass(GasKind.DRAKE_BREATH) > 0f) breathIntake(level, pos, vent)
+        for (kind in GasKind.entries) drained[kind.ordinal] = GasField.ventMass(kind)
+        feedJets(level, pos, front, strength, recoil, s, drained)
+    }
+
+    /**
+     * One jet for each kind in [masses] (cell units, by ordinal), from the middle of the front face, in the frame of the
+     * vent. [recoil] is the recoil in newtons at ship scale 1.
+     */
+    @Suppress("LongParameterList") // The vent, its tick state and the drained gas.
+    protected fun feedJets(level: ServerLevel, pos: BlockPos, front: Direction, strength: Float, recoil: Float, s: Double, masses: FloatArray) {
+        // Gas mass and speed scale with the ship scale s, so the recoil goes with s cubed.
+        val thrust = minOf(recoil.toDouble(), MAX_THRUST_NEWTONS) * s * s * s
         var total = 0f
-        for (kind in GasKind.entries) total += GasField.ventMass(kind)
-        val intake = pos.relative(front.opposite)
+        for (kind in GasKind.entries) total += masses[kind.ordinal]
         for (kind in GasKind.entries) {
-            val mass = GasField.ventMass(kind)
+            val mass = masses[kind.ordinal]
             // A jet at its parcel cap drains nothing, but it still sends what it holds.
             if (mass <= 0f && !GasJets.hasBudget(level, jetId(pos), kind)) continue
-            GasJets.hold(
-                level, jetId(pos), kind, frame,
-                pos.x + 0.5 + front.stepX * JET_START, pos.y + 0.5 + front.stepY * JET_START, pos.z + 0.5 + front.stepZ * JET_START,
-                front.stepX.toDouble(), front.stepY.toDouble(), front.stepZ.toDouble(), strength, mass,
-                if (total > 0f) thrust * mass / total else 0.0, intake = intake,
-            )
+            // The parcels carry the recoil: the ship of the vent gets it only for the gas that leaves the ship (GasJetSim).
+            holdJet(level, pos, front, kind, strength, mass, if (total > 0f) thrust * mass / total else 0.0)
         }
     }
 
-    private fun jetId(pos: BlockPos): Long = pos.asLong()
+    /** Adds [mass] to the budget of the vent's jet of [kind]; the jet takes [thrust] until the next hold. */
+    @Suppress("LongParameterList") // The vent, its tick state and one jet.
+    private fun holdJet(level: ServerLevel, pos: BlockPos, front: Direction, kind: GasKind, strength: Float, mass: Float, thrust: Double) {
+        val frame = if (level.isBlockInShipyard(pos)) level.getShipManagingPos(pos)?.id ?: 0L else 0L
+        GasJets.hold(
+            level, jetId(pos), kind, frame,
+            pos.x + 0.5 + front.stepX * JET_START, pos.y + 0.5 + front.stepY * JET_START, pos.z + 0.5 + front.stepZ * JET_START,
+            front.stepX.toDouble(), front.stepY.toDouble(), front.stepZ.toDouble(), strength, mass, thrust,
+            intake = pos.relative(front.opposite),
+        )
+    }
+
+    protected fun jetId(pos: BlockPos): Long = pos.asLong()
 
     /** One intake sound when the vent starts to take Drake Breath, not one for each feed of a sack or a drake. */
-    private fun breathIntake(level: ServerLevel, pos: BlockPos, vent: GasVentBlockEntity) {
+    protected fun breathIntake(level: ServerLevel, pos: BlockPos, vent: GasVentBlockEntity) {
         val time = level.gameTime
         if (time - vent.lastBreathIntake >= INTAKE_QUIET_TICKS) {
             level.playSound(null, pos, EKSounds.DRAKE_BREATH_VENT_INTAKE.get(), SoundSource.BLOCKS, 1f, 1f)
@@ -122,18 +147,24 @@ class GasVentBlock(properties: BlockBehaviour.Properties) : DirectionalBlock(pro
      * How much of [give] a Hrass Sack can put in the intake now: none while the vent cannot drain, and never more than
      * one feed waits there, so the vent sends all of it.
      */
-    fun intakeRoom(level: ServerLevel, pos: BlockPos, state: BlockState, kind: GasKind, give: Float): Float {
-        val power = state.getValue(BlockStateProperties.POWER)
-        if (power <= 0) return 0f
-        val ship = if (level.isBlockInShipyard(pos)) level.getShipManagingPos(pos) else null
-        if (ship != null && !ship.voxelsLoaded()) return 0f
-        if (power / MAX_POWER * GasField.ventThrottle(level, pos, state.getValue(BlockStateProperties.FACING)) <= 0f) return 0f
+    open fun intakeRoom(level: ServerLevel, pos: BlockPos, state: BlockState, kind: GasKind, give: Float): Float {
+        if (strength(level, pos, state) <= 0f) return 0f
         val waiting = GasField.amount(level, inputPos(state, pos), kind)
         return minOf(give - waiting, GasJets.intakeRoom(level, jetId(pos), kind, give)).coerceAtLeast(0f)
     }
 
+    /** Takes [give] of [kind] from a Hrass Sack or a drake, after [intakeRoom]. Returns what the vent took. */
+    open fun feed(level: ServerLevel, pos: BlockPos, state: BlockState, kind: GasKind, give: Float): Float =
+        GasField.add(level, inputPos(state, pos), give, kind)
+
     /** The cell the gas enters from, in the frame of the vent. */
     fun inputPos(state: BlockState, pos: BlockPos): BlockPos = pos.relative(state.getValue(BlockStateProperties.FACING).opposite)
+
+    /** Where a feed aims, in the frame of the vent: the input cell, or the vent itself when its input is a duct. */
+    open fun feedPos(level: ServerLevel, state: BlockState, pos: BlockPos): BlockPos = inputPos(state, pos)
+
+    // Server thread only. Scratch for pass.
+    private val drained = FloatArray(GasKind.entries.size)
 
     private companion object {
         const val MAX_POWER = 15f

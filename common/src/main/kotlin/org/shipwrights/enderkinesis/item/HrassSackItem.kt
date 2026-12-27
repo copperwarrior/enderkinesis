@@ -12,7 +12,6 @@ import net.minecraft.world.level.Level
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.HitResult
 import org.shipwrights.enderkinesis.block.GasVentBlock
-import org.shipwrights.enderkinesis.spell.GasField
 import org.shipwrights.enderkinesis.spell.GasJetTuning
 import org.shipwrights.enderkinesis.spell.GasJets
 import org.shipwrights.enderkinesis.spell.GasKind
@@ -40,7 +39,7 @@ class HrassSackItem(properties: Properties) : Item(properties) {
             if (vent != null) {
                 // The sack gives what the held spray would in the same time, but only what the vent can take; the rest stays in the sack.
                 val give = vent.intakeRoom(level, hit.blockPos, state, GasKind.DRAKE_BREATH, GasJetTuning.MASS_PER_TICK * SpellCasting.STREAM_TICKS)
-                if (give > 0f) GasField.add(level, vent.inputPos(state, hit.blockPos), give, GasKind.DRAKE_BREATH)
+                if (give > 0f) vent.feed(level, hit.blockPos, state, GasKind.DRAKE_BREATH, give)
                 return
             }
         }

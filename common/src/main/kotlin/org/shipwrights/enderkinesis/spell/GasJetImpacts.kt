@@ -13,6 +13,7 @@ import org.shipwrights.enderkinesis.physics.HeldPushes
 import org.shipwrights.enderkinesis.util.containsWorldPoint
 import org.shipwrights.enderkinesis.util.hitboxMass
 import org.shipwrights.enderkinesis.util.standaloneBodies
+import org.shipwrights.enderkinesis.util.TICKS_PER_SECOND
 import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.mod.common.util.IEntityDraggingInformationProvider
@@ -26,7 +27,6 @@ import kotlin.math.sqrt
  */
 object GasJetImpacts : JetPush {
     private const val TICK_SECONDS = 0.05
-    private const val TICKS_PER_SECOND = 20.0
     // Server thread only.
     private val box = AABBd()
     private val point = Vector3d()

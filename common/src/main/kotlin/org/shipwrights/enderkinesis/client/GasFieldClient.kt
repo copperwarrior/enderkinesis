@@ -6,7 +6,6 @@ package org.shipwrights.enderkinesis.client
 import com.mojang.blaze3d.platform.GlStateManager
 import com.mojang.logging.LogUtils
 import com.mojang.blaze3d.vertex.PoseStack
-import dev.architectury.event.events.client.ClientTickEvent
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
@@ -29,6 +28,7 @@ import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4f
 import org.joml.Quaternionf
 import org.joml.Vector3d
+import org.shipwrights.enderkinesis.client.profile.CpuZone
 import org.valkyrienskies.core.api.ships.ClientShip
 import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.mod.common.getShipManagingPos
@@ -40,12 +40,12 @@ import org.lwjgl.opengl.GL30
 import org.lwjgl.system.MemoryUtil
 import org.shipwrights.enderkinesis.client.volume.ScreenBounds
 import org.shipwrights.enderkinesis.block.GasVentBlock
+import org.shipwrights.enderkinesis.client.volume.BrickDistanceGrid
 import org.shipwrights.enderkinesis.client.volume.HalfResVolume
 import org.shipwrights.enderkinesis.client.volume.VolumeDepth
 import org.shipwrights.enderkinesis.client.volume.ValueNoise3D
 import org.shipwrights.enderkinesis.client.volume.VolumeComposite
 import org.shipwrights.enderkinesis.client.volume.VolumeEffect
-import org.shipwrights.enderkinesis.client.volume.VolumePerf
 import org.shipwrights.enderkinesis.client.volume.VolumeProxy
 import org.shipwrights.enderkinesis.client.volume.VolumeTextures
 import org.shipwrights.enderkinesis.client.volume.VolumeView
@@ -62,7 +62,7 @@ object GasFieldClient {
     private const val SPAN = 128
     private const val SPAN_Y = 64
     private const val THIN_REBUILD_TICKS = 20
-    private const val NOISE_UNIT = 3
+    private const val NOISE_UNIT = ValueNoise3D.UNIT
     private const val NOW_UNIT = 4
     private const val WAS_UNIT = 5
     private const val FLOW_UNIT = 6
@@ -75,10 +75,11 @@ object GasFieldClient {
     private const val JET_RUN_UNIT = 9
     private const val JET_ATLAS_UNIT = 10
     private const val BRICK_UNIT = 11
-    // Empty-space bricks: BRICK blocks a side; a cell marks the bricks within BRICK_REACH blocks, the reach of field().
-    private const val BRICK = 4
+    // The program has one JSON sampler (unit 0), so unit 3 is free; ValueNoise3D.UNIT holds the noise.
+    private const val GAS_BRICK_UNIT = 3
+    // Empty-space bricks (BrickDistanceGrid): BRICK blocks a side; a cell marks the bricks within BRICK_REACH blocks, the reach of field().
+    private const val BRICK = BrickDistanceGrid.DEFAULT_BRICK
     private const val BRICK_REACH = 2
-    private const val BRICK_FULL: Byte = 1
     // A brick within one brick (BRICK blocks) of a solid cell: the shader runs its solid tests only there.
     private const val BRICK_SOLID = 2
     private const val BRICK_SOLID_CORE = 4
@@ -136,18 +137,17 @@ object GasFieldClient {
 
     private val view = VolumeView()
     // Half-resolution march with temporal accumulation and the shared depth-aware upsample onto main.
-    private val volume = HalfResVolume("gas", temporal = true, volumeDepth = true) { "volumes ${fields.count { !it.isEmpty() }}, jets ${GasJetLines.count}" }
+    private val volume = HalfResVolume("gas", temporal = true, volumeDepth = true)
     private val effect = VolumeEffect("spell_gas_field_volume", "DepthSampler" to volume.marchDepth)
     // build holds mask and upload; jetUp is the jet texture and page-table uploads.
-    private val cpuPerf = VolumePerf.group("gas cpu")
-    private val cpuTick = cpuPerf.cpuTimer("tick")
-    private val cpuFrame = cpuPerf.cpuTimer("frame")
-    private val cpuLines = cpuPerf.cpuTimer("lines")
-    private val cpuTiles = cpuPerf.cpuTimer("tiles")
-    private val cpuBuild = cpuPerf.cpuTimer("build")
-    private val cpuMask = cpuPerf.cpuTimer("mask")
-    private val cpuUpload = cpuPerf.cpuTimer("upload")
-    private val cpuJetUpload = cpuPerf.cpuTimer("jetUp")
+    private val cpuTick = CpuZone("gas tick")
+    private val cpuFrame = CpuZone("gas frame")
+    private val cpuLines = CpuZone("gas lines")
+    private val cpuTiles = CpuZone("gas tiles")
+    private val cpuBuild = CpuZone("gas build")
+    private val cpuMask = CpuZone("gas mask")
+    private val cpuUpload = CpuZone("gas upload")
+    private val cpuJetUpload = CpuZone("gas jetUp")
     private val bounds = ScreenBounds()
     private val localToView = Matrix4f()
     private val fieldRotation = Matrix4f()
@@ -172,7 +172,7 @@ object GasFieldClient {
     // The texels phase A wrote and their offsets, so phase B rewrites only those texels.
     private val offsetTexels = IntArrayList()
     private val offsetCells = ArrayList<FloatArray>()
-    // Bits: BRICK_FULL gas within reach, BRICK_SOLID solid near; packed like nowData at brick size.
+    // Bits: BRICK_SOLID solid near; packed like nowData at brick size.
     private val brickData: ByteBuffer by lazy(LazyThreadSafetyMode.NONE) {
         BufferUtils.createByteBuffer((SPAN / BRICK) * (SPAN_Y / BRICK) * (SPAN / BRICK))
     }
@@ -223,7 +223,7 @@ object GasFieldClient {
     }
 
     fun init() {
-        ClientTickEvent.CLIENT_POST.register { mc ->
+        onClientPostTick { mc ->
             val level = mc.level
             if (level == null) reset() else {
                 cpuTick.begin()
@@ -335,6 +335,7 @@ object GasFieldClient {
         VolumeTextures.bind3D(OFFSET_A_UNIT, 0)
         VolumeTextures.bind3D(OFFSET_B_UNIT, 0)
         VolumeTextures.bind3D(BRICK_UNIT, 0)
+        VolumeTextures.bind3D(GAS_BRICK_UNIT, 0)
         VolumeTextures.bind3D(NOISE_UNIT, 0)
         VolumeTextures.bind2D(JET_SAMPLE_UNIT, 0)
         VolumeTextures.bind2D(JET_RUN_UNIT, 0)
@@ -438,19 +439,7 @@ object GasFieldClient {
         VolumeTextures.allocateR8x3D(it, SPAN / BRICK, SPAN_Y / BRICK, SPAN / BRICK, GL11.GL_NEAREST)
     }
 
-    /** Marks the bricks within [BRICK_REACH] blocks of the cell at ([x], [y], [z]) from the box corner. */
-    @Suppress("LongParameterList") // Raw ints: called for each gas cell of a build.
-    private fun markBricks(x: Int, y: Int, z: Int, bw: Int, bh: Int, bd: Int) {
-        for (bz in maxOf(0, (z - BRICK_REACH) / BRICK)..minOf(bd - 1, (z + BRICK_REACH) / BRICK)) {
-            for (by in maxOf(0, (y - BRICK_REACH) / BRICK)..minOf(bh - 1, (y + BRICK_REACH) / BRICK)) {
-                for (bx in maxOf(0, (x - BRICK_REACH) / BRICK)..minOf(bw - 1, (x + BRICK_REACH) / BRICK)) {
-                    brickData.put(bx + bw * (by + bh * bz), BRICK_FULL)
-                }
-            }
-        }
-    }
-
-    /** Sets [BRICK_SOLID] on the bricks next to each brick that holds a solid texel; runs after the gas marks. */
+    /** Sets [BRICK_SOLID] on the bricks next to each brick that holds a solid texel. */
     @Suppress("LongParameterList") // Raw box bounds.
     private fun markSolidBricks(texels: IntArrayList, w: Int, h: Int, bw: Int, bh: Int, bd: Int) {
         for (n in 0 until texels.size) {
@@ -547,6 +536,8 @@ object GasFieldClient {
             var offsetsZero = false
             var phaseTick = Long.MIN_VALUE
             var brickTex = -1
+            // Gas within BRICK_REACH; its CPU arrays stay for the life of the volume.
+            val gasBricks = BrickDistanceGrid(SPAN, SPAN_Y, SPAN)
             // 0 is the world; else the ship whose shipyard this volume covers.
             var frame = 0L
             var jet: GasJetTiles.JetVolume? = null
@@ -595,6 +586,7 @@ object GasFieldClient {
                 if (flowTex >= 0) GlStateManager._deleteTexture(flowTex)
                 if (flowWasTex >= 0) GlStateManager._deleteTexture(flowWasTex)
                 if (brickTex >= 0) GlStateManager._deleteTexture(brickTex)
+                gasBricks.free()
                 if (offsetTexA >= 0) GlStateManager._deleteTexture(offsetTexA)
                 if (offsetTexB >= 0) GlStateManager._deleteTexture(offsetTexB)
                 nowTex = -1; wasTex = -1; flowTex = -1; flowWasTex = -1; brickTex = -1; offsetTexA = -1; offsetTexB = -1
@@ -1071,6 +1063,7 @@ object GasFieldClient {
             VolumeTextures.bind3D(OFFSET_A_UNIT, v.offsetTexA)
             VolumeTextures.bind3D(OFFSET_B_UNIT, v.offsetTexB)
             VolumeTextures.bind3D(BRICK_UNIT, v.brickTex)
+            v.gasBricks.bind(eff, GAS_BRICK_UNIT)
             bindJets(eff, v, b)
             VolumeProxy.draw(eff)
         }
@@ -1177,11 +1170,17 @@ object GasFieldClient {
             if (!swap) MemoryUtil.memSet(MemoryUtil.memAddress0(wasData), 0, used * 2)
             val bw = (w + BRICK - 1) / BRICK; val bh = (h + BRICK - 1) / BRICK; val bd = (d + BRICK - 1) / BRICK
             MemoryUtil.memSet(MemoryUtil.memAddress0(brickData), 0, (bw * bh * bd).toLong())
+            v.gasBricks.clear(w, h, d)
             fun put(p: Long, current: Float, before: Float) {
                 val x = BlockPos.getX(p); val y = BlockPos.getY(p); val z = BlockPos.getZ(p)
                 if (x < lx || x > hx || y < ly || y > hy || z < lz || z > hz) return
                 val i = (x - lx) + w * ((y - ly) + h * (z - lz))
-                if (current > 0f || before > 0f) markBricks(x - lx, y - ly, z - lz, bw, bh, bd)
+                if (current > 0f || before > 0f) {
+                    val cx = x - lx; val cy = y - ly; val cz = z - lz
+                    v.gasBricks.markBox(
+                        cx - BRICK_REACH, cy - BRICK_REACH, cz - BRICK_REACH, cx + BRICK_REACH, cy + BRICK_REACH, cz + BRICK_REACH,
+                    )
+                }
                 nowData.put(i, packDensity(current))
                 if (!swap) wasData.put(i, packDensity(before))
             }
@@ -1208,6 +1207,7 @@ object GasFieldClient {
                 v.maskEpoch = solidEpoch
             }
             markSolidBricks(v.solidTexels, w, h, bw, bh, bd)
+            v.gasBricks.finish()
             cpuMask.end()
             cpuUpload.begin()
             if (v.nowTex < 0) v.nowTex = allocateDensityTexture()
@@ -1240,6 +1240,7 @@ object GasFieldClient {
                 v.offsetsZero = v.offsets.isEmpty()
             }
             upload(v.brickTex, brickData, bw, bh, bd)
+            v.gasBricks.upload()
             cpuUpload.end()
             v.packedNow = now
             if (!sameBox) v.box = Box(lx, ly, lz, w, h, d)

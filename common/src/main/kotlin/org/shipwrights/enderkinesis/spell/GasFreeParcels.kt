@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.spell
 
-import dev.architectury.event.events.common.TickEvent
 import it.unimi.dsi.fastutil.ints.IntArrayList
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongArrayList
@@ -11,6 +10,7 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.util.Mth
 import net.minecraft.world.level.ChunkPos
 import java.util.WeakHashMap
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 
 /**
  * The server side of [GasFree]. Gas released in one 4-block bucket over [GATHER_TICKS] ticks becomes one parcel, so a
@@ -58,7 +58,7 @@ object GasFreeParcels {
     private val recipients = HashSet<ServerPlayer>()
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register { level -> tick(level) }
+        onServerLevelPostTick { level -> tick(level) }
     }
 
     /**

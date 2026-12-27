@@ -65,7 +65,7 @@ class FreeParcels(val p: GasJetParcels) {
         ids[i] = id
         dirty[i] = false
         p.frame[i] = 0L; p.age[i] = 0; p.wait[i] = 0; p.tries[i] = 0; p.s[i] = 0.0
-        p.push[i] = 0f; p.left[i] = true
+        p.push[i] = 0f; p.left[i] = true; p.cube[i] = 1.0; p.unit[i] = 1f
         set(i, x, y, z, vx, vy, vz, r, held)
         return i
     }

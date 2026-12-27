@@ -105,6 +105,10 @@ class GasJetParcels(capacity: Int) {
     val tries = IntArray(capacity)
     val push = FloatArray(capacity)
     val frame = LongArray(capacity)
+    /** The cube of the scale of [frame] as the parcel entered it; [held] changes by the ratio at each frame change. */
+    val cube = DoubleArray(capacity)
+    /** Emitter cell units to frame cell units, so the shed profile keeps its shape in any frame. */
+    val unit = FloatArray(capacity)
     /** True once the parcel left the ship of its vent and gave that ship its recoil. */
     val left = BooleanArray(capacity)
     /** The world position at the last step, so a parcel whose ship is gone can still give its gas to the world. */
@@ -128,6 +132,7 @@ class GasJetParcels(capacity: Int) {
         wx[i] = wx[last]; wy[i] = wy[last]; wz[i] = wz[last]
         lx[i] = lx[last]; ly[i] = ly[last]; lz[i] = lz[last]; lastFrame[i] = lastFrame[last]
         held[i] = held[last]; push[i] = push[last]; wait[i] = wait[last]; tries[i] = tries[last]; left[i] = left[last]
+        cube[i] = cube[last]; unit[i] = unit[last]
         ox[i] = ox[last]; oy[i] = oy[last]; oz[i] = oz[last]; oldR[i] = oldR[last]
     }
 }
@@ -287,6 +292,7 @@ object GasJetSim {
             ps.vx[i] = e.dx * frameSpeed; ps.vy[i] = e.dy * frameSpeed; ps.vz[i] = e.dz * frameSpeed
             ps.s[i] = d * scale; ps.r[i] = GasJetTuning.R0; ps.age[i] = 0; ps.frame[i] = e.frame
             ps.held[i] = gas; ps.push[i] = pushMass; ps.wait[i] = 0; ps.tries[i] = 0; ps.left[i] = false
+            ps.cube[i] = scale * scale * scale; ps.unit[i] = 1f
             ps.lx[i] = e.px; ps.ly[i] = e.py; ps.lz[i] = e.pz; ps.lastFrame[i] = e.frame
             ps.settlePrevious(i)
             val world = e.c.set(ps.x[i], ps.y[i], ps.z[i])
@@ -325,6 +331,7 @@ object GasJetSim {
         if (fid != 0L && ship == null) {
             // The ship is gone: the parcel stops at its last world point and hands its gas to the world next step.
             ps.frame[i] = 0L
+            reframe(ps, i, 1.0)
             ps.x[i] = ps.wx[i]; ps.y[i] = ps.wy[i]; ps.z[i] = ps.wz[i]
             ps.vx[i] = 0.0; ps.vy[i] = 0.0; ps.vz[i] = 0.0
             ps.settlePrevious(i)
@@ -399,12 +406,15 @@ object GasJetSim {
         if (p.distanceSquared(e.targetWorld) > target.radius * target.radius) return null
         val take = target.take
         if (sink == null || take == null) return false
-        val taken = take.take(level, ps.held[i])
+        // The target takes gas in cell units of its own frame.
+        val targetScale = shipOf(level, target.frame)?.transform?.shipToWorldScaling?.x() ?: 1.0
+        val toTarget = (ps.cube[i] / (targetScale * targetScale * targetScale)).toFloat()
+        val taken = take.take(level, ps.held[i] * toTarget)
         if (taken < 0f) {
             e.target = null
             return null
         }
-        ps.held[i] = (ps.held[i] - taken).coerceAtLeast(0f)
+        ps.held[i] = (ps.held[i] - taken / toTarget).coerceAtLeast(0f)
         if (ps.held[i] <= CAPTURE_DONE) return false
         ps.vx[i] = 0.0; ps.vy[i] = 0.0; ps.vz[i] = 0.0
         ps.settlePrevious(i)
@@ -479,7 +489,7 @@ object GasJetSim {
     private fun shed(level: Level, e: GasJetEmitter, ps: GasJetParcels, i: Int, sBefore: Double, s: Double, sink: JetSink) {
         val drop = GasJetTuning.remaining(sBefore) - GasJetTuning.remaining(s)
         if (drop <= 0.0) return
-        val want = minOf((e.parcelMass * drop).toFloat(), ps.held[i])
+        val want = minOf((e.parcelMass * drop).toFloat() * ps.unit[i], ps.held[i])
         if (want <= 0f) return
         ps.held[i] = (ps.held[i] - sink.shed(level, e.kind, ps, i, want)).coerceAtLeast(0f)
     }
@@ -498,7 +508,16 @@ object GasJetSim {
         ps.vx[i] = v.x; ps.vy[i] = v.y; ps.vz[i] = v.z
         ps.r[i] *= scale
         ps.frame[i] = 0L
+        reframe(ps, i, 1.0)
         ps.settlePrevious(i)
+    }
+
+    /** Moves the gas of parcel [i] into the cell units of a frame of scale cube [cubeTo], so its world mass stays the same. */
+    private fun reframe(ps: GasJetParcels, i: Int, cubeTo: Double) {
+        val k = (ps.cube[i] / cubeTo).toFloat()
+        ps.held[i] *= k
+        ps.unit[i] *= k
+        ps.cube[i] = cubeTo
     }
 
     /**
@@ -572,10 +591,13 @@ object GasJetSim {
             into.transform.worldToShip.transformDirection(world)
             into.transform.worldToShip.transformPosition(point)
             ps.frame[i] = into.id
-            ps.r[i] = ps.r[i] * scaleFrom / into.transform.shipToWorldScaling.x()
+            val scaleInto = into.transform.shipToWorldScaling.x()
+            ps.r[i] = ps.r[i] * scaleFrom / scaleInto
+            reframe(ps, i, scaleInto * scaleInto * scaleInto)
         } else {
             ps.frame[i] = 0L
             ps.r[i] *= scaleFrom
+            reframe(ps, i, 1.0)
         }
         ps.x[i] = point.x; ps.y[i] = point.y; ps.z[i] = point.z
         ps.vx[i] = world.x; ps.vy[i] = world.y; ps.vz[i] = world.z

@@ -2,12 +2,16 @@ package org.shipwrights.enderkinesis.client
 
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
+import net.minecraft.client.particle.Particle
+import net.minecraft.client.particle.ParticleProvider
 import net.minecraft.client.particle.ParticleRenderType
 import net.minecraft.client.particle.TextureSheetParticle
 import net.minecraft.client.renderer.LightTexture
 import net.minecraft.client.renderer.texture.TextureAtlas
+import net.minecraft.core.particles.SimpleParticleType
 import net.minecraft.resources.ResourceLocation
 import org.joml.Vector3d
+import org.shipwrights.enderkinesis.spell.GasKind
 import org.valkyrienskies.core.api.ships.ClientShip
 import org.valkyrienskies.mod.common.shipObjectWorld
 import kotlin.math.floor
@@ -112,6 +116,21 @@ class GasFlowParticle(
     override fun getRenderType(): ParticleRenderType = ParticleRenderType.PARTICLE_SHEET_TRANSLUCENT
 
     override fun getLightColor(partialTick: Float): Int = LightTexture.FULL_BRIGHT
+
+    /** Kelvin duct particles of [kind], tinted between its dark and light colours like a field swirl. */
+    class Provider(private val kind: GasKind) : ParticleProvider<SimpleParticleType> {
+        @Suppress("LongParameterList") // Vanilla ParticleProvider signature.
+        override fun createParticle(
+            type: SimpleParticleType, level: ClientLevel, x: Double, y: Double, z: Double, vx: Double, vy: Double, vz: Double,
+        ): Particle {
+            val mix = level.random.nextFloat()
+            return GasFlowParticle(
+                level, x, y, z, vx, vy, vz,
+                kind.darkR + (kind.lightR - kind.darkR) * mix, kind.darkG + (kind.lightG - kind.darkG) * mix,
+                kind.darkB + (kind.lightB - kind.darkB) * mix, kind == GasKind.DRAKE_BREATH,
+            )
+        }
+    }
 
     private companion object {
         val DOT = ResourceLocation("minecraft", "generic_3")

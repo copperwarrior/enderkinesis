@@ -1,19 +1,18 @@
 package org.shipwrights.enderkinesis.dimension
 
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.sounds.SoundSource
-import net.minecraft.world.level.chunk.ChunkStatus
-import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraft.world.level.levelgen.structure.BoundingBox
 import org.joml.primitives.AABBic
+import org.shipwrights.enderkinesis.barnacle.QuasarWard
 import org.shipwrights.enderkinesis.block.YgannBarnacleBlock
 import org.shipwrights.enderkinesis.blockentity.QuasarOfPurityBlockEntity
 import org.shipwrights.enderkinesis.blockentity.YgannBarnacleBlockEntity
 import org.shipwrights.enderkinesis.registry.EKBlocks
 import org.shipwrights.enderkinesis.registry.EKSounds
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.getShipManagingPos
 import org.valkyrienskies.mod.common.shipObjectWorld
@@ -24,15 +23,15 @@ import org.valkyrienskies.core.api.util.GameTickOnly
  * loaded ship rolls [ATTACH_CHANCE] to sprout one on a random exterior hull face
  * (solid block with a sturdy face against air), capped at [MAX_PER_SHIP]. A mature
  * barnacle also seeds new ones near itself ([tickMature]). A Quasar of Purity on the
- * ship stops all new attachment.
+ * ship stops all new attachment ([QuasarWard]).
  */
 @OptIn(GameTickOnly::class)
 object YgannBarnacleSpreader {
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register { level ->
-            if (level.dimension() != YgannAbyss.LEVEL_KEY) return@register
-            if (level.gameTime % ATTACH_INTERVAL != 0L) return@register
+        onServerLevelPostTick { level ->
+            if (level.dimension() != YgannAbyss.LEVEL_KEY) return@onServerLevelPostTick
+            if (level.gameTime % ATTACH_INTERVAL != 0L) return@onServerLevelPostTick
             val dimId = level.dimensionId
             for (ship in level.shipObjectWorld.loadedShips) {
                 if (ship.chunkClaimDimension != dimId) continue
@@ -118,18 +117,15 @@ object YgannBarnacleSpreader {
     private data class HullCensus(val barnacles: Int, val warded: Boolean)
 
     private fun hullCensus(level: ServerLevel, ship: org.valkyrienskies.core.api.ships.Ship): HullCensus? {
-        val aabb = ship.shipAABB ?: return null
+        val span = QuasarWard.hullSpan(ship) ?: return null
         var count = 0
-        for (cx in (aabb.minX() shr 4)..(aabb.maxX() shr 4)) {
-            for (cz in (aabb.minZ() shr 4)..(aabb.maxZ() shr 4)) {
-                val chunk = level.getChunk(cx, cz, ChunkStatus.FULL, false) as? LevelChunk ?: continue
-                for (be in chunk.blockEntities.values) {
-                    if (be is QuasarOfPurityBlockEntity) return HullCensus(count, warded = true)
-                    if (be is YgannBarnacleBlockEntity) count++
-                }
-            }
+        var warded = false
+        QuasarWard.forEachBlockEntity(level, span) { be ->
+            if (be is QuasarOfPurityBlockEntity) warded = true
+            if (be is YgannBarnacleBlockEntity) count++
+            !warded
         }
-        return HullCensus(count, warded = false)
+        return HullCensus(count, warded)
     }
 
     /** Roll cadence (30 s) and per-roll odds — an hour in Ygann averages a few. */
