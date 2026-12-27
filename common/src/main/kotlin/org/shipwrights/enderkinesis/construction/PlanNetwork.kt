@@ -3,7 +3,6 @@ package org.shipwrights.enderkinesis.construction
 import com.mojang.logging.LogUtils
 import dev.architectury.event.events.common.LifecycleEvent
 import dev.architectury.event.events.common.PlayerEvent
-import dev.architectury.event.events.common.TickEvent
 import dev.architectury.networking.NetworkManager
 import io.netty.buffer.Unpooled
 import net.minecraft.network.FriendlyByteBuf
@@ -13,6 +12,7 @@ import net.minecraft.server.level.ServerPlayer
 import org.shipwrights.enderkinesis.EnderkinesisMod
 import java.io.IOException
 import java.util.UUID
+import org.shipwrights.enderkinesis.util.onServerPostTick
 
 /**
  * Plan packets. Clients only propose: the server checks every upload, fetch, list and delete again.
@@ -85,7 +85,7 @@ object PlanNetwork {
             PlanUploads.cancel(player.uuid)
             outboxes.remove(player.uuid)
         }
-        TickEvent.SERVER_POST.register(::serverTick)
+        onServerPostTick(::serverTick)
         LifecycleEvent.SERVER_STOPPED.register {
             PlanUploads.clear()
             outboxes.clear()

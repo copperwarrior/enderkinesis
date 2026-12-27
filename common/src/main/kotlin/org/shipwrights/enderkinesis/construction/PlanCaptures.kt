@@ -31,12 +31,10 @@ import java.util.concurrent.CompletableFuture
  */
 object PlanCaptures {
     private val LOG = LogUtils.getLogger()
-    private const val KEY = "item.enderkinesis.staff_of_command.build."
-    private const val PLAN_KEY = "message.enderkinesis.plan."
+    private const val SAME_KEY = "item.enderkinesis.staff_of_command.build.capture_same"
 
     /** Columns with chunk tickets ahead of the one being read, so loads overlap the reads. */
     private const val LOOKAHEAD = 4
-    private const val PERCENT = 100L
 
     // Each column adds its own tickets, so two columns that share a chunk do not remove the other's ticket.
     private val TICKET: TicketType<Long> = TicketType.create("enderkinesis_plan_capture", Comparator.naturalOrder())
@@ -61,7 +59,6 @@ object PlanCaptures {
         var sy = 0
         var ticketed = 0
         var finishing = false
-        var percent = -1
         var strippedData = 0L
 
         // Block state to (global id shl 1) or 1 when the state has a block entity.
@@ -84,16 +81,16 @@ object PlanCaptures {
 
     fun running(owner: UUID): Boolean = owner in captures
 
-    /** Starts to save [box] of [level] for [player]; returns a refusal message key, or null when the save started. */
+    /** Starts to save [box] of [level] for [player]; returns the refusal, or null when the save started. */
     fun start(
         player: ServerPlayer, level: ServerLevel, box: BoundingBox, name: String, onStored: (ServerPlayer?, PlanRef) -> Unit,
-    ): String? {
+    ): PlanRefusal? {
         val server = player.server
         val size = Vec3i(box.xSpan, box.ySpan, box.zSpan)
         return when {
-            player.uuid in captures -> "capture_running"
-            !PlanGrid.fits(size) -> "capture_too_large"
-            !PlanStorage.canStore(server, player.uuid) -> "capture_full"
+            player.uuid in captures -> PlanRefusal.RUNNING
+            !PlanGrid.fits(size) -> PlanRefusal.TOO_LARGE
+            !PlanStorage.canStore(server, player.uuid) -> PlanRefusal.FULL
             else -> begin(player, level, box, size, name, onStored)
         }
     }
@@ -102,7 +99,7 @@ object PlanCaptures {
     private fun begin(
         player: ServerPlayer, level: ServerLevel, box: BoundingBox, size: Vec3i, name: String,
         onStored: (ServerPlayer?, PlanRef) -> Unit,
-    ): String? {
+    ): PlanRefusal? {
         val server = player.server
         val data = try {
             val dir = PlanStorage.uploadDir(server)
@@ -110,14 +107,14 @@ object PlanCaptures {
             Files.createTempFile(dir, player.uuid.toString(), ".capture")
         } catch (e: IOException) {
             LOG.error("Cannot start a plan capture for {}", player.uuid, e)
-            return "capture_failed"
+            return PlanRefusal.FAILED
         }
         val writer = try {
             PlanCaptureWriter(size, data)
         } catch (e: IOException) {
             LOG.error("Cannot start a plan capture for {}", player.uuid, e)
             deleteQuietly(data)
-            return "capture_failed"
+            return PlanRefusal.FAILED
         }
         // Read on the server thread, as for an upload.
         val sanitizer = PlanPaletteSanitizer.vanilla(server.fixerUpper, trusted = player.hasPermissions(2))
@@ -126,11 +123,9 @@ object PlanCaptures {
         return null
     }
 
-    /** Stops the player's save and deletes its files. False when no save runs. */
-    fun cancel(owner: UUID): Boolean {
-        val capture = captures.remove(owner) ?: return false
-        discard(capture)
-        return true
+    /** Stops the player's save, if one runs, and deletes its files. */
+    fun cancel(owner: UUID) {
+        captures.remove(owner)?.let(::discard)
     }
 
     private fun clear() {
@@ -163,11 +158,9 @@ object PlanCaptures {
                 LOG.error("Cannot write a plan capture for {}", capture.owner, e)
                 cursor.remove()
                 discard(capture)
-                server.playerList.getPlayer(capture.owner)?.let { tell(it, "capture_failed") }
                 continue
             }
-            val player = server.playerList.getPlayer(capture.owner) ?: continue
-            if (capture.column == capture.columns) finish(server, capture) else progress(player, capture)
+            if (capture.column == capture.columns) finish(server, capture)
         }
     }
 
@@ -261,14 +254,6 @@ object PlanCaptures {
         return (id shl 1) or (if (data) 1 else 0)
     }
 
-    private fun progress(player: ServerPlayer, capture: Capture) {
-        val done = capture.column.toLong() * capture.grid.y + capture.sy
-        val percent = (done * PERCENT / capture.grid.count).toInt()
-        if (percent == capture.percent) return
-        capture.percent = percent
-        tell(player, "capture_progress", capture.name, percent)
-    }
-
     private fun finish(server: MinecraftServer, capture: Capture) {
         capture.finishing = true
         val target = capture.data.resolveSibling(capture.data.fileName.toString() + ".plan")
@@ -285,34 +270,28 @@ object PlanCaptures {
             return
         }
         captures.remove(capture.owner)
-        val player = server.playerList.getPlayer(capture.owner)
         if (hash == null || error != null) {
             LOG.error("Cannot finish a plan capture for {}", capture.owner, error)
             deleteQuietly(target)
-            player?.let { tell(it, "capture_failed") }
             return
         }
-        val issues = ArrayList(capture.sanitizer.issues)
-        if (capture.strippedData > 0) issues += PlanIssue(PLAN_KEY + "stripped_block_data", listOf(capture.strippedData.toString()))
-        val check = PlanCheck(capture.size, capture.writer.nonAir, issues)
+        val missing = capture.sanitizer.findings
+        val findings = ArrayList(missing)
+        if (capture.strippedData > 0) findings += strippedDataFinding(capture.strippedData)
+        val check = PlanCheck(capture.size, capture.writer.nonAir, findings, missingBlocks = missing.isNotEmpty())
         val stored = PlanStorage.store(server, capture.owner, hash, capture.name, check, target)
         deleteQuietly(target)
+        val player = server.playerList.getPlayer(capture.owner)
         stored.ref?.let { capture.onStored(player, it) }
         if (player == null) return
-        when (stored) {
-            is PlanStorage.Store.Stored -> tell(player, "capture_saved", stored.ref.name)
-            is PlanStorage.Store.Duplicate -> tell(player, "capture_same", stored.ref.name)
-            PlanStorage.Store.Full -> tell(player, "capture_full", PlanLimits.QUOTA)
-            PlanStorage.Store.Failed -> tell(player, "capture_failed")
+        val thought = when (stored) {
+            is PlanStorage.Store.Stored -> if (check.missingBlocks) unclearPlanThought() else null
+            is PlanStorage.Store.Duplicate -> Component.translatable(SAME_KEY)
+            PlanStorage.Store.Full -> PlanRefusal.FULL.text
+            PlanStorage.Store.Failed -> PlanRefusal.FAILED.text
         }
-        if (stored is PlanStorage.Store.Stored) {
-            for (issue in issues.take(PlanUploadResult.MAX_ISSUES)) player.sendSystemMessage(issue.toComponent())
-        }
+        thought?.let { player.displayClientMessage(it, true) }
         PlanNetwork.sendList(player)
-    }
-
-    private fun tell(player: ServerPlayer, key: String, vararg args: Any) {
-        player.displayClientMessage(Component.translatable(KEY + key, *args), true)
     }
 
     private fun deleteQuietly(path: Path) {

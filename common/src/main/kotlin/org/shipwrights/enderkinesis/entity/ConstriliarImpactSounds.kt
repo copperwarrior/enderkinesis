@@ -1,15 +1,14 @@
 package org.shipwrights.enderkinesis.entity
 
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.sounds.SoundSource
-import org.shipwrights.enderkinesis.physics.ConstriliarContacts
 import org.shipwrights.enderkinesis.registry.EKSounds
 import org.joml.Vector3d
-import org.valkyrienskies.core.api.events.CollisionEvent
-import org.valkyrienskies.core.api.physics.ContactPoint
+import org.joml.Vector3dc
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
+import org.valkyrienskies.core.api.physics.CollisionSummarySubscription
 import org.valkyrienskies.mod.api.vsApi
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.shipObjectWorld
@@ -17,15 +16,26 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.function.BiFunction
 import org.valkyrienskies.core.api.util.GameTickOnly
+import org.valkyrienskies.core.api.util.PhysTickOnly
 import org.valkyrienskies.core.api.VsBeta
+import org.valkyrienskies.core.api.world.PhysLevel
+import org.slf4j.LoggerFactory
 
-@OptIn(GameTickOnly::class, VsBeta::class)
+@OptIn(GameTickOnly::class, PhysTickOnly::class, VsBeta::class)
 object ConstriliarImpactSounds {
 
     /** Dimension id → (body ship id → walker). Written on the server thread, read on the physics thread. */
     private val bodies = ConcurrentHashMap<String, ConcurrentHashMap<Long, ConstriliarEntity>>()
 
-    /** One frame's hardest contact of a walker body: VS2 approach speed, world point and the other body. */
+    private val LOG = LoggerFactory.getLogger("enderkinesis/constriliar-impact")
+
+    /** The open summaries of one physics level; [summaries] is null when the backend has none. */
+    private class Reader(val level: PhysLevel, val summaries: CollisionSummarySubscription?)
+
+    /** Dimension id → reader. Physics thread, except for [clearSession]. */
+    private val readers = ConcurrentHashMap<String, Reader>()
+
+    /** One frame's hardest contact of a walker body: VS2 closing speed, world point and the other body. */
     private class Hit(val speed: Double, val x: Double, val y: Double, val z: Double, val other: Long)
 
     /** Dimension id → (body ship id → hardest hit). Written on the physics thread, drained on the server. */
@@ -40,10 +50,8 @@ object ConstriliarImpactSounds {
     fun register() {
         if (registered) return
         registered = true
-        @Suppress("OPT_IN_USAGE") // CollisionEvent is @VsBeta
-        vsApi.collisionStartEvent.on { event, _ -> onCollision(event) }
-        vsApi.collisionPersistEvent.on { event, _ -> onCollision(event) }
-        TickEvent.SERVER_LEVEL_POST.register(::drain)
+        vsApi.physTickEvent.on { event, _ -> readImpacts(event.world) }
+        onServerLevelPostTick(::drain)
     }
 
     fun track(dimensionId: String, shipId: Long, walker: ConstriliarEntity) {
@@ -58,32 +66,42 @@ object ConstriliarImpactSounds {
         lastSoundAt.remove(shipId)
     }
 
-    @Suppress("OPT_IN_USAGE") // CollisionEvent is @VsBeta
-    private fun onCollision(event: CollisionEvent) {
-        var peak = 0.0
-        var at: ContactPoint? = null
-        for (contact in event.contactPoints) {
-            if (contact.separation > ConstriliarContacts.TOUCH_SEPARATION) continue
-            val v = contact.velocity
-            val n = contact.normal
-            // Normal points B to A and velocity is vA - vB, so a positive value is approach.
-            val approach = -(v.x() * n.x() + v.y() * n.y() + v.z() * n.z())
-            if (approach > peak) {
-                peak = approach
-                at = contact
-            }
+    /** Runs before the solve, so it reads the summaries of the tick before. */
+    private fun readImpacts(level: PhysLevel) {
+        val dim = level.dimension
+        val walkers = bodies[dim]
+        if (walkers.isNullOrEmpty()) {
+            // An open subscription makes the backend record contacts each tick.
+            val idle = readers.remove(dim) ?: return
+            if (idle.level === level) idle.summaries?.close()
+            return
         }
-        // Persist events come every frame for every resting contact: the speed gate goes first.
-        if (peak < MIN_SPEED || at == null) return
-        val dim = event.dimensionId
-        val walkers = bodies[dim] ?: return
-        val aIsBody = walkers.containsKey(event.shipIdA)
-        val bIsBody = walkers.containsKey(event.shipIdB)
-        if (!aIsBody && !bIsBody) return
-        val p = at.position
-        val hits = pending.computeIfAbsent(dim) { ConcurrentHashMap() }
-        if (aIsBody) hits.merge(event.shipIdA, Hit(peak, p.x(), p.y(), p.z(), event.shipIdB), harder)
-        if (bIsBody) hits.merge(event.shipIdB, Hit(peak, p.x(), p.y(), p.z(), event.shipIdA), harder)
+        var reader = readers[dim]
+        if (reader == null || reader.level !== level) {
+            reader = Reader(level, subscribe(level))
+            readers[dim] = reader
+        }
+        val collisions = reader.summaries?.read()?.collisions ?: return
+        for (i in collisions.indices) {
+            val c = collisions[i]
+            val speed = impactSpeed(c.peakClosingSpeed, c.impulse)
+            // Resting contacts are in every frame: the speed gate goes before the map reads.
+            if (speed < MIN_SPEED) continue
+            if (walkers.containsKey(c.body0)) addHit(dim, c.body0, speed, c.point, c.body1)
+            if (walkers.containsKey(c.body1)) addHit(dim, c.body1, speed, c.point, c.body0)
+        }
+    }
+
+    private fun subscribe(level: PhysLevel): CollisionSummarySubscription? = try {
+        level.subscribeCollisionSummaries(MAX_RECORDS)
+    } catch (e: UnsupportedOperationException) {
+        LOG.warn("No Constriliar impact sounds in {}: {}", level.dimension, e.message)
+        null
+    }
+
+    private fun addHit(dim: String, shipId: Long, speed: Double, p: Vector3dc, other: Long) {
+        pending.computeIfAbsent(dim) { ConcurrentHashMap() }
+            .merge(shipId, Hit(speed, p.x(), p.y(), p.z(), other), harder)
     }
 
     private fun drain(level: ServerLevel) {
@@ -103,11 +121,10 @@ object ConstriliarImpactSounds {
                 continue
             }
             lastSoundAt[shipId] = now
-            val strength = ((speed - MIN_SPEED) / (FULL_SPEED - MIN_SPEED)).coerceIn(0.0, 1.0).toFloat()
             val plate = walker.bodyBlockState().soundType
             level.playSound(
                 null, hit.x, hit.y, hit.z, plate.hitSound, SoundSource.NEUTRAL,
-                plate.volume * (MIN_VOLUME + (MAX_VOLUME - MIN_VOLUME) * strength), plate.pitch,
+                plate.volume * impactVolume(speed), plate.pitch,
             )
             val voiced = speed >= VOICE_SPEED && !walker.landSoundNear(now, LAND_OVERLAP_TICKS)
             if (ConstriliarMoveLog.ENABLED) {
@@ -146,15 +163,29 @@ object ConstriliarImpactSounds {
     /** In singleplayer the JVM lives across worlds, and VS2 ids start again in each save. */
     fun clearSession() {
         bodies.clear()
+        // The physics levels are gone at this point: drop the subscriptions, do not close them.
+        readers.clear()
         pending.clear()
         lastSoundAt.clear()
     }
 
+    /** The speed VS2 measured before the solve, or 0 for a near miss: a pair that did not touch has no reaction. */
+    internal fun impactSpeed(closingSpeed: Double, impulse: Vector3dc): Double =
+        if (impulse.lengthSquared() > 0.0) closingSpeed else 0.0
+
+    internal fun impactVolume(speed: Double): Float {
+        val strength = ((speed - MIN_SPEED) / (FULL_SPEED - MIN_SPEED)).coerceIn(0.0, 1.0).toFloat()
+        return MIN_VOLUME + (MAX_VOLUME - MIN_VOLUME) * strength
+    }
+
+    /** A limit for the whole physics level. VS2 keeps the fastest approaches when there are more. */
+    private const val MAX_RECORDS = 256
+
     private const val WHERE_STEP = 0.1
     private const val WHERE_STEPS = 6
 
-    /** Approach speeds in m/s. Below the minimum is a rest contact; light hits play only the plate. */
-    private const val MIN_SPEED = 1.0
+    /** Closing speeds in m/s. Below the minimum is a rest contact; light hits play only the plate. */
+    internal const val MIN_SPEED = 1.0
     private const val VOICE_SPEED = 4.0
     private const val HEAVY_SPEED = 8.0
     private const val FULL_SPEED = 8.0

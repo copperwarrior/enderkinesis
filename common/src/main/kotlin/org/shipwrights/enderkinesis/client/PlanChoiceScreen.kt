@@ -16,6 +16,7 @@ import org.shipwrights.enderkinesis.construction.LocalPlanFile
 import org.shipwrights.enderkinesis.construction.LocalPlanSections
 import org.shipwrights.enderkinesis.construction.PlanSections
 import org.shipwrights.enderkinesis.construction.PlanRef
+import org.shipwrights.enderkinesis.construction.unclearPlanThought
 import org.shipwrights.enderkinesis.item.SketchSpec
 import org.shipwrights.enderkinesis.item.SketchSubject
 import java.util.concurrent.CompletableFuture
@@ -27,9 +28,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class PlanChoiceScreen(
     private val stored: List<PlanRef>,
-    private val onPick: (PlanRef) -> Unit,
+    /** The flag is true when the plan is a new upload that lost some of its blocks. */
+    private val onPick: (PlanRef, Boolean) -> Unit,
     private val onCancel: () -> Unit = {},
-    // The size of the ship the table stands on; null off a ship, which hides the capture button.
+    // The size of the ship the table stands on; null off a ship, which greys out the capture button.
     private val shipSize: Vec3i? = null,
     private val onCapture: (String) -> Unit = {},
 ) : Screen(Component.translatable(TITLE_KEY)) {
@@ -128,13 +130,11 @@ class PlanChoiceScreen(
             Button.builder(Component.translatable(FOLDER_KEY)) { Util.getPlatform().openFile(ClientPlanFiles.folder().toFile()) }
                 .bounds(left + 2 * (SMALL_WIDTH + GAP), footerY, FOLDER_WIDTH, BUTTON_HEIGHT).build(),
         )
-        shipSize?.let { size ->
-            addRenderableWidget(
-                Button.builder(Component.translatable(DraftingTableScreen.CAPTURE_KEY)) {
-                    Minecraft.getInstance().setScreen(CaptureNameScreen(size, onCapture))
-                }.bounds(left + 2 * (SMALL_WIDTH + GAP) + FOLDER_WIDTH + GAP, footerY, CAPTURE_WIDTH, BUTTON_HEIGHT).build(),
-            )
-        }
+        addRenderableWidget(
+            Button.builder(Component.translatable(DraftingTableScreen.CAPTURE_KEY)) {
+                shipSize?.let { Minecraft.getInstance().setScreen(CaptureNameScreen(it, onCapture)) }
+            }.bounds(left + 2 * (SMALL_WIDTH + GAP) + FOLDER_WIDTH + GAP, footerY, CAPTURE_WIDTH, BUTTON_HEIGHT).build(),
+        ).active = shipSize != null
         addRenderableWidget(
             Button.builder(CommonComponents.GUI_CANCEL) { onClose() }
                 .bounds(left + FOOTER_WIDTH - CANCEL_WIDTH, footerY, CANCEL_WIDTH, BUTTON_HEIGHT).build(),
@@ -183,10 +183,15 @@ class PlanChoiceScreen(
         uploading = false
         val ref = result.ref
         if (result.accepted && ref != null) {
-            picked(ref)
+            picked(ref, result.missingBlocks)
             return
         }
-        status = result.issues.map { it.toComponent() }
+        status = listOfNotNull(result.refusal?.text)
+    }
+
+    /** An upload from a closed sketchbook lost blocks. This screen's own upload tells it through [onPick]. */
+    fun showUnclearUpload() {
+        if (!uploading) status = listOf(unclearPlanThought())
     }
 
     private fun poll(entry: Entry, preview: Preview) {
@@ -302,9 +307,6 @@ class PlanChoiceScreen(
         renderBackground(gfx)
         drawSpread(gfx)
         gfx.drawCenteredString(font, title, width / 2, TITLE_Y, TEXT_COLOR)
-        if (entries.isEmpty()) {
-            gfx.drawCenteredString(font, Component.translatable(EMPTY_KEY), width / 2, spreadTop + spreadHeight / 2, INK)
-        }
         var budget = BAKES_PER_FRAME
         val open = openEntries()
         for (slot in open.indices) {
@@ -400,10 +402,10 @@ class PlanChoiceScreen(
 
     private var chosen = false
 
-    private fun picked(ref: PlanRef) {
+    private fun picked(ref: PlanRef, missingBlocks: Boolean = false) {
         chosen = true
         onClose()
-        onPick(ref)
+        onPick(ref, missingBlocks)
     }
 
     override fun onClose() {
@@ -425,7 +427,6 @@ class PlanChoiceScreen(
         const val LOCAL_KEY = "screen.enderkinesis.plan_choice.local"
         const val LOCAL_SIZE_KEY = "screen.enderkinesis.plan_choice.local_size"
         const val FOLDER_KEY = "screen.enderkinesis.plan_choice.folder"
-        const val EMPTY_KEY = "screen.enderkinesis.plan_choice.empty"
         const val UPLOADING_KEY = "screen.enderkinesis.plan_choice.uploading"
         const val UPLOAD_FAILED_KEY = "screen.enderkinesis.plan_choice.upload_failed"
         const val SKETCHING_KEY = "screen.enderkinesis.plan_choice.sketching"

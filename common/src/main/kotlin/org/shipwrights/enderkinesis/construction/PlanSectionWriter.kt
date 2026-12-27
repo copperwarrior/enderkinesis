@@ -30,7 +30,8 @@ sealed interface PlanConversion {
         val peakSections: Int,
     ) : PlanConversion
 
-    class Refused(val reason: String) : PlanConversion
+    /** [detail] is for the log. */
+    class Refused(val reason: PlanRefusal, val detail: String) : PlanConversion
 }
 
 /**
@@ -65,10 +66,10 @@ object PlanSectionWriter {
             val raw = DataInputStream(BufferedInputStream(GZIPInputStream(BufferedInputStream(Files.newInputStream(source), BUFFER)), BUFFER)).use { input ->
                 DataOutputStream(BufferedOutputStream(Files.newOutputStream(spill), BUFFER)).use { out -> readStructure(PlanNbtPull(input), out, cancelled) }
             }
-            val size = raw.size ?: return PlanConversion.Refused("bad_file")
-            if (!PlanGrid.fits(size)) return PlanConversion.Refused("bad_file")
+            val size = raw.size ?: return PlanConversion.Refused(PlanRefusal.FAILED, "the file has no size")
+            if (!PlanGrid.fits(size)) return PlanConversion.Refused(PlanRefusal.FAILED, "bad size ${size.toShortString()}")
             val rawPalette = raw.palettes ?: raw.palette
-            if (rawPalette.isNullOrEmpty()) return PlanConversion.Refused("empty")
+            if (rawPalette.isNullOrEmpty()) return PlanConversion.Refused(PlanRefusal.EMPTY, "the file has no palette")
 
             val keep = planKeepTag()
             val palette = ArrayList<CompoundTag>().also {

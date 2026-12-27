@@ -186,10 +186,14 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
             "node=${fmt(currentNode())} next=${fmt(path.getOrNull(index + 1))} " +
             "steer=${fmt(steer)} stuck=$stuckTicks expanded=$lastExpansions " +
             "search=${session?.let { "${it.expansions}/$sessionCap" } ?: "-"} frame=$frame " +
-            "target=${target?.let { ConstriliarDebugLog.v(it) } ?: "-"}"
+            "target=${target?.let { ConstriliarDebugLog.v(it) } ?: "-"} last=[${session?.summary() ?: endedSearch ?: "-"}]"
     }
 
+    /** What the last background search came to, for the log; the search itself is too large to keep. */
+    private var endedSearch: String? = null
+
     fun stop() {
+        session?.let { endedSearch = it.summary() }
         session = null
         pendingLeg = null
         retrySearch = null
@@ -203,6 +207,27 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         frameShipId = -1L
         stitchBlockedAt = null
         stallNode = null
+    }
+
+    /** A new order: the search and its verdicts belong to the old spot. A search for a spot near by was taken over,
+     *  so three orders in a row waited on one goal that a peer had shut. */
+    internal fun dropSearch() {
+        endedSearch = null
+        session = null
+        pendingLeg = null
+        retrySearch = null
+        exhaustedDest = null
+        trappedTicks = 0
+        parkedSessions = 0
+    }
+
+    /** Peers move while a search runs: takes their places now ([spots], world) and looks again where they stood. */
+    internal fun refreshPeers(level: Level, spots: List<Vec3>) {
+        val old = occupied
+        val now = spots.map { toFrame(level, it) }
+        if (now.size == old.size && now.indices.all { now[it].distanceToSqr(old[it]) < PEER_MOVED_SQ }) return
+        occupied = now
+        session?.reopenShut()
     }
 
     /** Drops the route past its node nearest [dest] (frame coords). */
@@ -860,6 +885,8 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         destFace: Direction? = null,
         crowd: List<ConstriliarSurfaceNavigator> = emptyList(),
         anchor: Vec3? = null,
+        startDeck: Long = -1L,
+        goalDeck: Long = -1L,
     ): Boolean {
         shareAnchor = anchor
         routeWalker = walker.uuid
@@ -867,9 +894,11 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         if (!level.isClientSide) ConstriliarPathShare.of(level).refresh(level.gameTime)
         // Frame election first — switching frames invalidates any kept route.
         val fromCentreWorld = Vec3.atCenterOf(from)
-        val startShip = deckShipAt(level, fromCentreWorld, ownShipId)
-        val destShip = deckShipAt(level, dest, ownShipId)
-        val newFrame = if (startShip != null && startShip.id == destShip?.id) startShip.id else -1L
+        // On a ship's wall or ceiling the probe meets no deck. A world route there does not move with the ship, and its
+        // faces lie off the hull: the walker lost the wall and fell. The footing and the order know the ship.
+        val newFrame = routeFrame(startDeck, goalDeck) { onGoal ->
+            deckShipIdAt(level, if (onGoal) dest else fromCentreWorld, ownShipId)
+        }
         if (newFrame != frameShipId) {
             stop()
             frameShipId = newFrame
@@ -1013,7 +1042,10 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
                 publishRoute(level, route)
                 session = null
             }
-            search.exhausted -> holdRetry(level, search)
+            search.exhausted -> {
+                endedSearch = search.summary()
+                holdRetry(level, search)
+            }
             search.expansions >= sessionCap -> searchOn(level, bodyPosWorld, search)
             sessionTicks % ADOPT_INTERVAL == 0 && gainsOverPath(search) &&
                 mayStitch(toFrame(level, bodyPosWorld), search.goalCenter) -> adopt(level, bodyPosWorld, search.route())
@@ -1497,13 +1529,21 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
             private set
         var reached: Node? = null
             private set
-        val exhausted: Boolean get() = reached == null && open.isEmpty()
+        val exhausted: Boolean get() = reached == null && open.isEmpty() && outside.isEmpty()
+        private val startCenter: Vec3 = Vec3.atCenterOf(start.pos)
+        /** The way over a node, start to node to goal, at most this long. [widen] raises it. */
+        private var span = startCenter.distanceTo(goalCenter) + DETOUR_SPAN
+        /** Nodes past [span]. On open ground a dear climb sent the search over 40000 floor nodes before the wall. */
+        private val outside = ArrayList<OpenEntry>()
         /** Shared routes toward this goal: reaching any of their nodes reaches the goal. */
         private var portals: Map<Node, ConstriliarPathShare.Portal>? = null
         /** [ConstriliarPathShare.version] when [portals] was taken. */
         var routesSeen = -1L
             private set
         private val rejected = HashSet<ConstriliarPathShare.Route>()
+        /** Nodes with a way on that a peer's body shut, and how many ways a stall ban shut. */
+        private val peerShut = ObjectOpenHashSet<Node>()
+        private var banShut = 0
         /** The rest of the shared route a portal led onto. */
         var tail: List<Node> = emptyList()
             private set
@@ -1524,7 +1564,7 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
                 }
                 ).also { portals = it }
             var n = 0
-            while (reached == null && open.isNotEmpty() && n < budget) {
+            while (reached == null && n < budget && (open.isNotEmpty() || widen())) {
                 val entry = open.poll()
                 val cur = entry.node
                 if (!closed.add(cur)) continue
@@ -1559,6 +1599,26 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
                 }
                 expand(level, cur, gScore, parent, closed, open)
             }
+        }
+
+        /** One peer on a 1-wide mast shut all four sides for the whole search, long after it had left. */
+        fun reopenShut() {
+            for (n in peerShut) if (closed.remove(n)) open.add(OpenEntry(n, gScore.getDouble(n) + h(n, goalCenter) * H_WEIGHT))
+            peerShut.clear()
+        }
+
+        fun summary(): String =
+            "goal=${goal.pos.toShortString()}/${goal.face} start=${start.pos.toShortString()}/${start.face} n=$expansions " +
+                "reached=${reached != null} exhausted=$exhausted peerShut=${peerShut.size} banShut=$banShut"
+
+        private fun spanOver(n: Node): Double = h(n, startCenter) + h(n, goalCenter)
+
+        /** Nothing is left near the line to the goal: takes the wider ground too. False when there is none. */
+        private fun widen(): Boolean {
+            if (outside.isEmpty()) return false
+            span = maxOf(span * 2.0, outside.minOf { spanOver(it.node) })
+            outside.removeIf { e -> (spanOver(e.node) <= span).also { if (it) open.add(e) } }
+            return true
         }
 
         /**
@@ -1599,7 +1659,15 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
             done: Set<Node>, queue: PriorityQueue<OpenEntry>,
         ) {
             forEachNeighbor(level, cur) { nb ->
-                if (nb in done || occupantBlocks(nb) || stallBanned(nb.pos)) return@forEachNeighbor
+                if (nb in done) return@forEachNeighbor
+                if (occupantBlocks(nb)) {
+                    if (queue === open) peerShut.add(cur)
+                    return@forEachNeighbor
+                }
+                if (stallBanned(nb.pos)) {
+                    banShut++
+                    return@forEachNeighbor
+                }
                 val stance = stance(level, nb)
                 if (stands(stance, nb) && supportHolds(level, nb)) {
                     val ng = g.getDouble(cur) + stepCost(level, cur, nb, stance)
@@ -1608,7 +1676,8 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
                         links[nb] = cur
                         // Weighted A*: slightly greedy beats optimal — far fewer
                         // expansions for near-straight paths a creature would take.
-                        queue.add(OpenEntry(nb, ng + h(nb, goalCenter) * H_WEIGHT))
+                        val entry = OpenEntry(nb, ng + h(nb, goalCenter) * H_WEIGHT)
+                        if (queue === open && spanOver(nb) > span) outside.add(entry) else queue.add(entry)
                     }
                 }
             }
@@ -2849,6 +2918,8 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         private const val SNAP_DOWN = 32.0
         /** Heuristic inflation (weighted A*). */
         private const val H_WEIGHT = 1.4
+        /** Blocks of detour a search takes before it looks further out. */
+        private const val DETOUR_SPAN = 24.0
         private const val NEAR_RADIUS = 2
         private const val NEAR_RADIUS_WIDE = 4
         private const val POCKET_NODES = 48
@@ -2906,6 +2977,8 @@ class ConstriliarSurfaceNavigator internal constructor(private val blocks: Block
         private const val OCCUPIED_RADIUS_SQ = 2.2 * 2.2
         /** How far above a peer's brain (blocks) its body and Clawhod still fill the column. */
         private const val OCCUPIED_COLUMN_UP = 3.5
+        /** A peer that moved this far (blocks²) opens or shuts other nodes. */
+        private const val PEER_MOVED_SQ = 0.5 * 0.5
         /** Other start nodes tried when the nearest one is a pocket of one. */
         private const val START_RETRIES = 3
         /** Plan-cache memo box (blocks): a first plan's reach round the body. */

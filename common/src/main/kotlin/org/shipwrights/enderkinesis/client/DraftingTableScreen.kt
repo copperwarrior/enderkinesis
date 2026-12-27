@@ -21,7 +21,7 @@ import org.valkyrienskies.mod.common.getShipManagingPos
  * The placement screen of one drafting table. The ghost follows [pending] at once; the server gets each button press
  * and each field on Enter, checks it, and sends the table state back.
  */
-class DraftingTableScreen(private var view: TableView) : Screen(Component.translatable(TITLE_KEY)) {
+class DraftingTableScreen(private var view: TableView, private var thought: Component? = null) : Screen(Component.translatable(TITLE_KEY)) {
 
     val table: BlockPos get() = view.pos
     private var pending: TablePlacement = view.placement
@@ -30,9 +30,15 @@ class DraftingTableScreen(private var view: TableView) : Screen(Component.transl
 
     fun update(next: TableView) {
         view = next
+        thought = null
         pending = next.placement
         // rebuildWidgets() runs init(), which calls showPreview().
         rebuildWidgets()
+    }
+
+    /** Shows [next] in place of the server's note until the next table state. */
+    fun think(next: Component) {
+        thought = next
     }
 
     override fun init() {
@@ -69,12 +75,10 @@ class DraftingTableScreen(private var view: TableView) : Screen(Component.transl
         addRenderableWidget(
             Button.builder(Component.translatable(PLANS_KEY)) { DraftingTableClient.askSketchbook(table) }.bounds(left, y, half, BUTTON).build(),
         )
-        view.shipSize?.let { size ->
-            addRenderableWidget(
-                Button.builder(Component.translatable(CAPTURE_KEY)) { captureShip(size) }
-                    .bounds(left + half + GAP, y, half, BUTTON).build(),
-            )
-        }
+        addRenderableWidget(
+            Button.builder(Component.translatable(CAPTURE_KEY)) { view.shipSize?.let(::captureShip) }
+                .bounds(left + half + GAP, y, half, BUTTON).build(),
+        ).active = view.shipSize != null
         y += ROW
         // The user's rule: Build is one switch; on starts the job, off stops it.
         val building = view.building
@@ -164,7 +168,8 @@ class DraftingTableScreen(private var view: TableView) : Screen(Component.transl
         val state = Component.translatable(if (view.building) BUILDING_KEY else IDLE_KEY, view.supplies, view.crew)
         gfx.drawCenteredString(font, state, width / 2, y, FAINT)
         y += LINE
-        if (view.note.string.isNotEmpty()) gfx.drawCenteredString(font, view.note, width / 2, y, TEXT)
+        val note = thought ?: view.note
+        if (note.string.isNotEmpty()) gfx.drawCenteredString(font, note, width / 2, y, TEXT)
         super.render(gfx, mouseX, mouseY, partialTick)
     }
 
@@ -197,7 +202,7 @@ class DraftingTableScreen(private var view: TableView) : Screen(Component.transl
         const val BUILD_KEY = "screen.enderkinesis.drafting_table.build"
         const val ON_KEY = "screen.enderkinesis.drafting_table.on"
         const val OFF_KEY = "screen.enderkinesis.drafting_table.off"
-        const val TOO_FAR_KEY = "screen.enderkinesis.drafting_table.too_far"
+        const val TOO_FAR_KEY = "message.enderkinesis.drafting_table.too_far"
         const val BUILDING_KEY = "screen.enderkinesis.drafting_table.building"
         const val IDLE_KEY = "screen.enderkinesis.drafting_table.idle"
         const val PANEL_WIDTH = 220

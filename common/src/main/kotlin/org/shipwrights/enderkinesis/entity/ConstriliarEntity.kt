@@ -50,6 +50,8 @@ import org.shipwrights.enderkinesis.construction.faceClawhodToward
 import org.shipwrights.enderkinesis.physics.ATTITUDE_MAX_STEP
 import org.shipwrights.enderkinesis.physics.ConstriliarContacts
 import org.shipwrights.enderkinesis.physics.ConstriliarShipController
+import org.shipwrights.enderkinesis.physics.SinkDebug // SINK-DEBUG
+import org.shipwrights.enderkinesis.physics.SinkTrace // SINK-DEBUG
 import org.shipwrights.enderkinesis.physics.turnUpToward
 import org.shipwrights.enderkinesis.registry.EKBlocks
 import org.shipwrights.enderkinesis.registry.EKSounds
@@ -542,6 +544,14 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
     /** Airborne with no surface in hover reach — the gait flails instead of planting. */
     fun isFlailing(): Boolean = entityData.get(DATA_AIRBORNE)
 
+    /** Server only: see [fallsFree]. It holds until a surface or a foot holds the body again. */
+    internal fun isFallingFree(): Boolean = isFlailing() && fallsFree(
+        flailing = true, jumping = jumpState !is ConstriliarJumpState.Idle,
+        // With the struts off the gait does not tick, and its feet are the old ones.
+        standingFeet = if (strutsWereActive) serverGait.stanceCount() else 0,
+        topY = fallTopY, y = plateCentre().y, longFall = DAZE_FALL,
+    )
+
     /** Dancing to a jukebox, as the client sees it. */
     fun showsDance(): Boolean = entityData.get(DATA_DANCING)
 
@@ -571,6 +581,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         spotHeld = false
         arrivalCheered = false
         if (commandedTarget?.distanceToSqr(target) ?: Double.MAX_VALUE > COMMAND_ARRIVE_SQ) surfaceNav.clearTrail()
+        if (commandedTarget != target || commandedFace != face) surfaceNav.dropSearch()
         commandedTarget = target
         commandedAnchor = anchor
         commandedFace = face
@@ -661,14 +672,21 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         surfaceNav.bodyFitsOn(level(), cell, face, ships)
 
     /** True when the floor of the last [standReject] that passed is fit to park on for work, not only to cross. */
-    /** The ship whose deck this walker stands on, by its planner's own frame test, or -1. */
+    /** The ship this walker stands on, or -1: its planner's own frame test, else the planted feet (see [footDeck]). */
     internal fun deckShipId(): Long {
         if (deckTick != tickCount) {
             deckTick = tickCount
-            deckId = surfaceNav.deckShipIdAt(level(), position(), ownShipOrNull())
+            val below = surfaceNav.deckShipIdAt(level(), position(), ownShipOrNull())
+            // With the struts off the gait does not tick, and its feet are the old ones.
+            for (leg in 0..3) {
+                deckFeet[leg] = if (strutsWereActive && serverGait.isStance(leg)) serverGait.pinnedShip(leg) else NO_FOOT
+            }
+            deckId = footDeck(below, deckId, deckFeet)
         }
         return deckId
     }
+
+    private val deckFeet = LongArray(4)
 
     private var deckTick = -1
     private var deckId = -1L
@@ -710,26 +728,24 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
             orderGaveUp = true
             return true
         }
-        val failed = nav.isTrapped() || !nav.isInProgress() && !nav.isSearching() && !goalArrives(t)
+        val failed = nav.isTrapped() || !nav.isInProgress() && !nav.isSearching() && !goalArrives()
         // No route at all can be a passing state (a dropped route, a capped search, a body still settling): only a
         // walked route or a trap is a final answer.
         if (failed && (nav.isTrapped() || nav.routeEnd() != null)) orderGaveUp = true
         return failed
     }
 
-    /** The finished route's goal node counts as an arrival at [t]. With no route the walker plans again when it
+    /** The order can still finish on the route the walker has. With no route the walker plans again when it
      *  is off its floor, waits out a capped search, or a stall or fall dropped the route. */
-    private fun goalArrives(t: Vec3): Boolean {
+    private fun goalArrives(): Boolean {
         val level = level()
-        val end = surfaceNav.routeEnd() ?: return !onFloorFace() || surfaceNav.holdsExhausted(level) ||
-            surfaceNav.planResult == ConstriliarSurfaceNavigator.PLAN_DROPPED
+        if (surfaceNav.routeEnd() == null) {
+            return !onFloorFace() || surfaceNav.holdsExhausted(level) ||
+                surfaceNav.planResult == ConstriliarSurfaceNavigator.PLAN_DROPPED
+        }
         if (!surfaceNav.routeWhole) return true
-        val centre = surfaceNav.nodeWorldCenter(level, end)
-        val up = surfaceNav.nodeWorldUp(level, end, goalUpScratch)
-        val drop = if (commandedFace == null) HALF_BLOCK else HALF_BLOCK - BODY_LIFT
-        if (!arrivedFrom(Vec3(centre.x - up.x * drop, centre.y - up.y * drop, centre.z - up.z * drop), t)) return false
-        // The node advance is looser than arrival: a body riding a block over its goal node used up the route,
-        // stood still and never settled the order.
+        // The route can end beside the spot: a peer stood there at plan time and has left since, so the grace leaves room
+        // for one more plan. Or the body rides a block over its goal node and never settles.
         return !ConstriliarOrderArrival.spentRouteFails(routeSpentSince, level.gameTime)
     }
 
@@ -749,8 +765,6 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
             else -> routeSpentSince
         }
     }
-
-    private val goalUpScratch = Vector3d()
 
     /** Staff "Aim To": turn in place toward [target] without walking. Cancels any
      *  in-flight go-to so the two orders don't fight over the body yaw. */
@@ -815,7 +829,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
             val others = othersNear(dest)
             surfaceNav.moveTo(
                 level(), blockPosition(), dest, ownShipOrNull(), others.map { it.position() }, this, smoothUp, face,
-                others.map { it.surfaceNav }, anchor,
+                others.map { it.surfaceNav }, anchor, deckShipId(), if (dest == commandedTarget) goShipId else -1L,
             )
         } else {
             navigation.moveTo(dest.x, dest.y, dest.z, FOLLOW_SPEED)
@@ -931,12 +945,14 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
     private val lineUpUp = Vector3d()
     private val squeezeTravel = Vector3d()
     private val slotCeiling = Vector3d()
+    private val capHover = Vector3d()
     private val slotNormal = Vector3d()
     private var giveWayTicks = 0
     private var peerReplanAt = 0
     private val giveWayDir = Vector3d()
     private var jammed = false
     private val unjamCell = Vector3d()
+    private val jamFeet = Vector3d()
     private val reachNormal = Vector3d()
     private val reachPoint = Vector3d()
     private val reachDir = Vector3d()
@@ -1835,6 +1851,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
     /** A VS2 split or weld can move the platform to another ship; the body follows it. */
     override fun onShipBlocksMoved(level: ServerLevel, move: ShipBlockMove) {
         if (move.followPoint(faceAnchorShipId, faceAnchorLocal)) faceAnchorShipId = move.toShipId
+        if (move.isShift) move.followPoint(goShipId, goLocal)
         val platform = platformPos ?: return
         if (shipId != move.fromShipId || !move.contains(platform)) return
         level.shipObjectWorld.loadedShips.getById(shipId)
@@ -1936,6 +1953,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         updateKnees(level, loaded, controller)
         updateLegSwing(level, loaded, controller)
         controller.publish()
+        if (SinkDebug.ENABLED) logSink(level, controller, plate) // SINK-DEBUG
         val burden = loaded.inertiaData.mass + controller.outsideLoad / level.gravity()
         entityData.set(DATA_STRAINED, controller.exerting || burden > STRAIN_MASS * strengthScale())
         logDebugState(level, loaded, controller, plate, moveVel, submerged)
@@ -1944,6 +1962,25 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         val wantsMotion = moveVel.lengthSquared() > 0.25
         tickInertRescue(level, loaded, wantsMotion)
         tickHardStall(level, controller, node, wantsMotion)
+    }
+
+    // SINK-DEBUG: strip
+    private fun logSink(level: ServerLevel, controller: ConstriliarShipController, plate: Vector3d) {
+        val trace = controller.sinkTrace ?: SinkTrace(shipId).also { controller.sinkTrace = it }
+        val report = trace.take() ?: return
+        val d = ConstriliarDebugLog
+        val x = Mth.floor(plate.x)
+        val z = Mth.floor(plate.z)
+        val top = Mth.floor(plate.y) + 2
+        val column = (top downTo top - 6).joinToString(" ") { "$it=${level.getBlockState(BlockPos(x, it, z))}" }
+        SinkDebug.log(
+            "walker=${uuid.toString().take(8)} $report\n  brain plate=${d.v(plate)} jammed=$jammed unjamCell=${d.v(unjamCell)} " +
+                "jump=${jumpState.javaClass.simpleName} sitting=${isSitting()} flailing=${isFlailing()} grips=${serverGait.gripCount()} " +
+                "stance=${serverGait.stanceCount()} feetCarry=$feetCarry inSlot=$inSlot lift=${d.f(currentLift())} rideY=${d.f(rideY)} " +
+                "smoothUp=${d.v(smoothUp)} surfaceUp=${d.v(surfaceUp)} turn=$pathTurnActive deck=${deckShip?.id} deckVel=${d.v(deckVel)} " +
+                "feet=${deckFeet.toList()} feetMid=${serverGait.stanceCentroid(footCentroid)}:${d.v(footCentroid)} pathUp=${d.v(pathUp)}/$pathUpActive " +
+                "clearing=$clearing loadHeight=${cargoShape.height}\n  column x=$x z=$z: $column",
+        )
     }
 
     /** Sets [deckShip] and [deckVel] from VS2, and turns the heading with the deck's turn about up. */
@@ -2052,7 +2089,12 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
      *  runs out — distant targets become one continuous stride instead of
      *  stop-plan-go at every 32-block seam. */
     private fun stitchPath(level: ServerLevel) {
-        if (!isSitting()) surfaceNav.tickSearch(level, position())
+        if (!isSitting()) {
+            if (tickCount % PEER_CHECK_TICKS == 0 && surfaceNav.isSearching()) {
+                surfaceNav.currentDestWorld(level)?.let { surfaceNav.refreshPeers(level, gatherOccupied(it)) }
+            }
+            surfaceNav.tickSearch(level, position())
+        }
         if (tickCount % STITCH_INTERVAL != 0 || isSitting() || !surfaceNav.needsExtension()) return
         val dest = surfaceNav.currentDestWorld(level) ?: return
         surfaceNav.extendPath(level, ownShipOrNull(), gatherOccupied(dest), this)
@@ -2212,6 +2254,11 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
     private val peerScratch = ArrayList<ConstriliarEntity>()
 
     internal fun holdingForPeer(): Boolean = queueWaiting || givingWay
+
+    /** For the build log: tells a search, a wait for a peer and a stall on the route apart. */
+    internal fun routeState(): String =
+        "at ${blockPosition().toShortString()} queueWaiting=$queueWaiting queueFor=$queueWaitFor givingWay=$givingWay " +
+            surfaceNav.debugSummary()
 
     /** At walk speed every meeting of two bodies is a hard bump: the drive toward each sibling is held to what the gap
      *  can brake, and the two creeps together stay under the bump speed of ConstriliarImpactSounds. */
@@ -2428,24 +2475,18 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         jammed = false
         // The plate collides only at its top: a sitting body's centre dips below the
         // floor's top, and a centre test popped it up and down.
-        val inside = BlockPos.containing(
+        val layer = Vec3(
             plate.x + smoothUp.x * PLATE_COLLIDE_UP,
             plate.y + smoothUp.y * PLATE_COLLIDE_UP,
             plate.z + smoothUp.z * PLATE_COLLIDE_UP,
         )
-        if (level.getBlockState(inside).getCollisionShape(level, inside).isEmpty) return
-        var best: BlockPos? = null
-        var bestSq = Double.MAX_VALUE
-        for (d in Direction.entries) {
-            val n = inside.relative(d)
-            if (!level.getBlockState(n).getCollisionShape(level, n).isEmpty) continue
-            val dSq = Vec3.atCenterOf(n).distanceToSqr(plate.x, plate.y, plate.z)
-            if (dSq < bestSq) {
-                bestSq = dSq
-                best = n
-            }
-        }
-        val out = best ?: return
+        val inside = BlockPos.containing(layer)
+        val shape = level.getBlockState(inside).getCollisionShape(level, inside)
+        if (!inBlockShape(shape, inside, layer)) return
+        val feet = jamFeet.takeIf { serverGait.stanceCentroid(it) > 0 }
+        val out = jamExit(inside, Vec3(plate.x, plate.y, plate.z), smoothUp, feet) {
+            level.getBlockState(it).getCollisionShape(level, it).isEmpty
+        } ?: return
         moveVel.set(out.x + 0.5 - plate.x, out.y + 0.5 - plate.y, out.z + 0.5 - plate.z)
             .normalize(UNJAM_SPEED)
         // The way out is often along the surface normal, which the hover holds: the hover
@@ -2724,21 +2765,21 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
             base.y + rise.y * clearance,
             base.z + rise.z * clearance,
         )
-        capUnderCeiling(controller)
+        capUnderCeiling(controller, base)
         if (jammed) controller.setHover(unjamCell.x, unjamCell.y, unjamCell.z)
     }
 
     /** Under a low ceiling (a slot's far wall, a two-high tunnel) the load rides just
      *  under it: the ride height and tilt clearance raised the body and the cargo
      *  dragged along the ceiling. */
-    private fun capUnderCeiling(controller: ConstriliarShipController) {
+    private fun capUnderCeiling(controller: ConstriliarShipController, base: Vec3) {
         if (!pathUpActive || !surfaceNav.ceilingOver(slotCeiling, slotNormal) || slotNormal.dot(pathUp) < SLOT_FACE_DOT) {
             return
         }
         val n = slotNormal
         val top = cargoShape.height - HALF_BLOCK + SLOT_CEILING_GAP
-        val over = (controller.hoverX - slotCeiling.x) * n.x + (controller.hoverY - slotCeiling.y) * n.y +
-            (controller.hoverZ - slotCeiling.z) * n.z + top
+        val hover = capHover.set(controller.hoverX, controller.hoverY, controller.hoverZ)
+        val over = ceilingDrop(hover, slotCeiling, n, top, base, onFace = smoothUp.dot(n) > SLOT_STAND_DOT)
         if (over <= 0.0) return
         controller.setHover(controller.hoverX - n.x * over, controller.hoverY - n.y * over, controller.hoverZ - n.z * over)
     }
@@ -2772,7 +2813,7 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         }
         var surface = sampleHoverSurface(level, plate, moveVel, lift)
         feetCarry = surface == null
-        if (surface == null) surface = footSupport(plate, lift)
+        if (surface == null) surface = footSupport(plate, lift) else surface = overEdgeHold(surface, plate, lift)
         feetCarry = feetCarry && surface != null
         if (jump is ConstriliarJumpState.Flight && surface != null) {
             voice(EKSounds.CONSTRILIAR_LAND, 0.6f)
@@ -2830,6 +2871,18 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
             (plate.z - footCentroid.z) * smoothUp.z
         if (drop < -FEET_AGREE_MARGIN || drop > lift + FEET_AGREE_MARGIN) return null
         if (!onFloorFace()) nodeFaceUnder(plate)?.let { return it }
+        return Vec3(footCentroid.x, footCentroid.y, footCentroid.z)
+    }
+
+    /** [surface], or the feet's middle when [surface] is a far floor past the edge that the body turns round (see
+     *  [feetHoldOverEdge]). On a floor face [rideBase] already rides on the feet, and the ride filter smooths the way. */
+    private fun overEdgeHold(surface: Vec3, plate: Vector3d, lift: Double): Vec3 {
+        if (!strutsWereActive || onFloorFace()) return surface
+        if (serverGait.stanceCentroid(footCentroid) < CLIMB_MIN_STANCE) return surface
+        val at = plate.dot(smoothUp)
+        val ground = surface.x * smoothUp.x + surface.y * smoothUp.y + surface.z * smoothUp.z
+        val reach = lift + FEET_AGREE_MARGIN
+        if (!feetHoldOverEdge(at - ground, at - footCentroid.dot(smoothUp), reach, FEET_AGREE_MARGIN)) return surface
         return Vec3(footCentroid.x, footCentroid.y, footCentroid.z)
     }
 
@@ -3410,6 +3463,8 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
      *  cleared (sit toggle) or replaced. A sitting constriliar handles orders in
      *  [tickSittingTurn] instead (turn only, no movement). */
     private inner class CommandedMoveGoal : Goal() {
+        private var spentSeen = false
+
         init {
             flags = EnumSet.of(Flag.MOVE)
         }
@@ -3431,7 +3486,10 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         override fun tick() {
             val t = commandedTarget ?: return
             commandedTicks++
-            if (commandedTicks % 20 == 0) {
+            val spentNow = routeSpentShort()
+            val planAgain = spentNow && !spentSeen
+            spentSeen = spentNow
+            if (planAgain || commandedTicks % 20 == 0) {
                 orderMoveTo(t, commandedFace, commandedAnchor)
                 orderPlanned = true
             }
@@ -3722,6 +3780,8 @@ class ConstriliarEntity(type: EntityType<out ConstriliarEntity>, level: Level) :
         /** Plate centre to the top of the plate block. */
         private const val HALF_BLOCK = 0.5
         private const val SLOT_FACE_DOT = 0.9
+        /** The body stands on the route's face, not on the one before a turn. */
+        private const val SLOT_STAND_DOT = 0.7
         private const val GIVE_WAY_RADIUS = 3.2
         private const val GIVE_WAY_SPEED = 0.5
         private const val GIVE_WAY_MAX_TICKS = 40

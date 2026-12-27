@@ -2,7 +2,6 @@
 
 package org.shipwrights.enderkinesis.construction
 
-import com.mojang.logging.LogUtils
 import dev.architectury.event.events.common.LifecycleEvent
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import net.minecraft.core.BlockPos
@@ -20,7 +19,6 @@ import java.util.IdentityHashMap
 // with no allocation and no build-job data created for a level that has none.
 private val openLevels = IdentityHashMap<Level, ContainerLids>()
 private var lifecycleHooked = false
-private val LID_LOG = LogUtils.getLogger()
 
 // The JVM outlives a single-player world: a closed level's entry must not keep it alive.
 private fun hookLifecycle() {
@@ -98,8 +96,6 @@ internal class ContainerLids {
             is ChestBlockEntity -> {
                 be.recheckOpen()
                 if (other != null && level.isLoaded(other)) (level.getBlockEntity(other) as? ChestBlockEntity)?.recheckOpen()
-                // Debug for the lid playtest: vanilla's count after the recheck must include the hands.
-                LID_LOG.info("[ClawhodLid] chest {} hands={} vanillaCount={}", pos.toShortString(), handsAt(pos), ChestBlockEntity.getOpenCount(level, pos))
             }
             is BarrelBlockEntity -> be.recheckOpen()
             is ShulkerBoxBlockEntity -> when (shulker) {

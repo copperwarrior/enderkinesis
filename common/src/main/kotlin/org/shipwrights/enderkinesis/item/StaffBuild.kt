@@ -16,13 +16,12 @@ import net.minecraft.world.level.Level
 import net.minecraft.world.level.levelgen.structure.BoundingBox
 import net.minecraft.world.phys.HitResult
 import org.shipwrights.enderkinesis.construction.PlanCaptures
-import org.shipwrights.enderkinesis.construction.PlanLimits
+import org.shipwrights.enderkinesis.construction.PlanRefusal
 import org.shipwrights.enderkinesis.construction.PlanStorage
 import org.shipwrights.enderkinesis.construction.cleanPlanName
 import org.shipwrights.enderkinesis.util.loadedRayRange
 import org.valkyrienskies.mod.common.getShipManagingPos
 import org.valkyrienskies.mod.common.isBlockInShipyard
-import kotlin.math.floor
 
 /** The plan capture corners on a Staff of Command stack and the server side of its capture wheel entries. */
 object StaffBuild {
@@ -42,6 +41,9 @@ object StaffBuild {
         /** Null until both corners are set. */
         fun box(): BoundingBox? = if (first != null && second != null) BoundingBox.fromCorners(first, second) else null
     }
+
+    /** The thought about a box that has only [corners] of its two corners. */
+    fun noBoxThought(corners: Int): Component = if (corners == 1) ONE_MARK else NO_BOX
 
     private fun root(stack: ItemStack): CompoundTag? = stack.tag?.getCompound(ROOT)
 
@@ -68,8 +70,8 @@ object StaffBuild {
     fun handle(player: ServerPlayer, stack: ItemStack, key: String, aim: Boolean) {
         when (key) {
             StaffBuildKeys.MARK -> markCorner(player, stack, first = aim)
-            StaffBuildKeys.SAVE -> if (aim) stopCapture(player) else askCaptureName(player, stack)
-            StaffBuildKeys.CLEAR -> if (!aim) clearCorners(player, stack)
+            StaffBuildKeys.SAVE -> if (aim) PlanCaptures.cancel(player.uuid) else askCaptureName(player, stack)
+            StaffBuildKeys.CLEAR -> if (!aim) clearCorners(stack)
         }
     }
 
@@ -81,45 +83,29 @@ object StaffBuild {
         // A server clip loads each chunk on its line, so the ray ends at the edge of the loaded area.
         val end = eye.add(look.scale(level.loadedRayRange(eye, look, MAX_CORNER_DISTANCE)))
         val hit = level.clip(ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
-        if (hit.type != HitResult.Type.BLOCK) return player.tell("no_corner_target")
+        if (hit.type != HitResult.Type.BLOCK) return
         // VS2 clip: a ship hit has a shipyard blockPos.
         val pos = hit.blockPos.immutable()
-        val onShip = if (level.isBlockInShipyard(pos)) level.getShipManagingPos(pos) ?: return player.tell("no_corner_target") else null
-        val ship = onShip?.id
+        val ship = if (level.isBlockInShipyard(pos)) (level.getShipManagingPos(pos) ?: return).id else null
         val old = capture(stack)?.takeIf { it.dimension == level.dimension() }
         val kept = if (first) old?.second else old?.first
-        if (kept != null && old?.ship != ship) return player.tell("corner_other_frame")
+        if (kept != null && old?.ship != ship) return player.tell(MARKS_ASTRAY)
         val box = if (first) CaptureBox(level.dimension(), ship, pos, kept) else CaptureBox(level.dimension(), ship, kept, pos)
         writeCapture(stack, box)
-        val number = if (first) 1 else 2
-        val whole = box.box()
-        if (whole == null && onShip != null) {
-            val centre = onShip.transform.positionInShip
-            val dx = pos.x - floor(centre.x()).toInt()
-            val dy = pos.y - floor(centre.y()).toInt()
-            val dz = pos.z - floor(centre.z()).toInt()
-            player.tell("corner_set_ship", number, dx, dy, dz)
-        } else if (whole == null) {
-            player.tell("corner_set", number, pos.x, pos.y, pos.z)
-        } else {
-            player.tell("corner_box", number, whole.xSpan, whole.ySpan, whole.zSpan)
-        }
     }
 
-    /** The box to save, or null after a refusal message. */
+    /** The box to save, or null after a refusal. */
     private fun captureBox(player: ServerPlayer, stack: ItemStack): BoundingBox? {
         val capture = capture(stack)
         val box = capture?.box()
-        val refusal = when {
-            capture == null || box == null -> "no_box"
-            capture.dimension != player.serverLevel().dimension() -> "capture_other_dimension"
-            !player.serverLevel().holdsCorners(capture) -> "capture_ship_gone"
-            PlanCaptures.running(player.uuid) -> "capture_running"
-            !PlanStorage.canStore(player.server, player.uuid) -> "capture_full"
-            else -> null
+        when {
+            capture == null || box == null -> player.tell(noBoxThought(capture?.corners ?: 0))
+            capture.dimension != player.serverLevel().dimension() || !player.serverLevel().holdsCorners(capture) -> player.tell(MARKS_ASTRAY)
+            PlanCaptures.running(player.uuid) -> Unit
+            !PlanStorage.canStore(player.server, player.uuid) -> player.tell(PlanRefusal.FULL.text)
+            else -> return box
         }
-        if (refusal != null) player.tell(refusal, PlanLimits.QUOTA)
-        return if (refusal == null) box else null
+        return null
     }
 
     // A deleted or split ship can leave the shipyard corners without their ship.
@@ -134,9 +120,8 @@ object StaffBuild {
     /** The name screen's answer. The server reads the box from the staff again; the client sends only the name. */
     fun saveCapture(player: ServerPlayer, stack: ItemStack, name: String) {
         val box = captureBox(player, stack) ?: return
-        val clean = cleanPlanName(name)
-        val refusal = PlanCaptures.start(player, player.serverLevel(), box, clean) { online, _ -> online?.let(::clearCapture) }
-        if (refusal != null) player.tell(refusal, PlanLimits.QUOTA) else player.tell("capture_started", clean)
+        PlanCaptures.start(player, player.serverLevel(), box, cleanPlanName(name)) { online, _ -> online?.let(::clearCapture) }
+            ?.let { player.tell(it.text) }
     }
 
     /** A finished save drops the corners from every staff the player carries. */
@@ -147,20 +132,15 @@ object StaffBuild {
         player.containerMenu.broadcastChanges()
     }
 
-    private fun clearCorners(player: ServerPlayer, stack: ItemStack) {
-        val tag = root(stack) ?: return
-        if (!tag.contains(CAPTURE)) return
-        tag.remove(CAPTURE)
-        player.tell("corners_cleared")
+    private fun clearCorners(stack: ItemStack) {
+        root(stack)?.remove(CAPTURE)
     }
 
-    private fun stopCapture(player: ServerPlayer) {
-        if (PlanCaptures.cancel(player.uuid)) player.tell("capture_stopped")
+    private fun ServerPlayer.tell(thought: Component?) {
+        thought?.let { displayClientMessage(it, true) }
     }
 
-    private fun ServerPlayer.tell(key: String, vararg args: Any) {
-        displayClientMessage(Component.translatable("$MESSAGE_PREFIX$key", *args), true)
-    }
-
-    private const val MESSAGE_PREFIX = "item.enderkinesis.staff_of_command.build."
+    private val NO_BOX: Component = Component.translatable("item.enderkinesis.staff_of_command.build.no_box")
+    private val ONE_MARK: Component = Component.translatable("item.enderkinesis.staff_of_command.build.one_mark")
+    private val MARKS_ASTRAY: Component = Component.translatable("item.enderkinesis.staff_of_command.build.marks_astray")
 }

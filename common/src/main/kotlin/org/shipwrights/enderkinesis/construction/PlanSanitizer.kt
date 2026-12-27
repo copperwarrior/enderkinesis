@@ -7,15 +7,21 @@ import net.minecraft.core.Vec3i
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.NbtOps
 import net.minecraft.nbt.NbtUtils
+import net.minecraft.network.chat.Component
 import net.minecraft.util.datafix.fixes.References
 
-/** What a plan check found. [size] is null when the plan is refused; the issues then hold the reason. */
-class PlanCheck(val size: Vec3i?, val nonAir: Long, val issues: List<PlanIssue>) {
+/**
+ * What a plan check found. [size] is null when the plan is refused for [refusal]. The [findings] are for the log only.
+ * [missingBlocks] is true when blocks of the source are not in the plan; lost block data, such as a chest's items, is not that.
+ */
+class PlanCheck(
+    val size: Vec3i?, val nonAir: Long, val findings: List<String>, val refusal: PlanRefusal? = null, val missingBlocks: Boolean = false,
+) {
     val accepted: Boolean get() = size != null
 }
 
-private const val KEY = "message.enderkinesis.plan."
-private const val MAX_NAMED_ISSUES = 8
+private const val MAX_LOGGED_NAMES = 8
+private const val MAX_LOGGED_NAME = 128
 
 private val AIR_NAMES = setOf("minecraft:air", "minecraft:cave_air", "minecraft:void_air")
 private const val STRUCTURE_VOID_NAME = "minecraft:structure_void"
@@ -24,7 +30,12 @@ private val ADMIN_BLOCKS = setOf(
     "minecraft:structure_block", "minecraft:jigsaw",
 )
 
-fun refusedPlan(reason: String, vararg args: Any) = PlanCheck(null, 0, listOf(PlanIssue(KEY + reason, args.map(Any::toString))))
+/** The thought about a plan with [PlanCheck.missingBlocks]. */
+fun unclearPlanThought(): Component = Component.translatable("message.enderkinesis.plan.unclear")
+
+fun refusedPlan(refusal: PlanRefusal, detail: String) = PlanCheck(null, 0, listOf(detail), refusal)
+
+internal fun strippedDataFinding(blocks: Long) = "removed the stored data of $blocks blocks"
 
 private fun namespaced(name: String): String = if (':' in name) name else "minecraft:$name"
 
@@ -39,20 +50,24 @@ class PlanPaletteSanitizer(
     private val fix: (CompoundTag, Int) -> CompoundTag,
     private val canonical: (CompoundTag) -> CompoundTag,
 ) : PlanPaletteMapper {
-    val issues = ArrayList<PlanIssue>()
+    private val unknown = LinkedHashSet<String>()
+    private val stripped = LinkedHashSet<String>()
+
+    /** What became air, for the log. */
+    val findings: List<String> get() = listOfNotNull(namesLine("unknown blocks", unknown), namesLine("admin blocks", stripped))
 
     override fun map(raw: CompoundTag, dataVersion: Int): CompoundTag? {
         val fixed = fix(raw, dataVersion)
         val name = namespaced(fixed.getString("Name"))
         if (name in AIR_NAMES) return null
         if (name == STRUCTURE_VOID_NAME) return planKeepTag()
-        val reason = when {
-            !isKnownBlock(name) -> "unknown_block"
-            !keepAdminBlocks && name in ADMIN_BLOCKS -> "stripped_block"
+        val removed = when {
+            !isKnownBlock(name) -> unknown
+            !keepAdminBlocks && name in ADMIN_BLOCKS -> stripped
             else -> null
         }
-        if (reason != null) {
-            addNamedIssue(issues, KEY + reason, name)
+        if (removed != null) {
+            removed += name
             return null
         }
         return canonical(fixed).takeIf { namespaced(it.getString("Name")) !in AIR_NAMES }
@@ -77,22 +92,20 @@ class PlanPaletteSanitizer(
     }
 }
 
-/** The report of a finished conversion, plus the palette issues, in the order the old check gave them. */
-fun planCheckOf(result: PlanConversion, paletteIssues: List<PlanIssue>): PlanCheck {
-    if (result is PlanConversion.Refused) return refusedPlan(result.reason)
+/** The check of a finished conversion, plus what the palette cleaning found. */
+fun planCheckOf(result: PlanConversion, paletteFindings: List<String>): PlanCheck {
+    if (result is PlanConversion.Refused) return refusedPlan(result.reason, result.detail)
     val done = result as PlanConversion.Done
-    val issues = ArrayList(paletteIssues)
-    if (done.dropped > 0) issues += PlanIssue(KEY + "dropped_cells", listOf(done.dropped.toString()))
-    if (done.strippedData > 0) issues += PlanIssue(KEY + "stripped_block_data", listOf(done.strippedData.toString()))
-    return PlanCheck(done.size, done.nonAir, issues)
+    val findings = ArrayList(paletteFindings)
+    if (done.dropped > 0) findings += "dropped ${done.dropped} blocks outside the plan"
+    if (done.strippedData > 0) findings += strippedDataFinding(done.strippedData)
+    return PlanCheck(done.size, done.nonAir, findings, missingBlocks = paletteFindings.isNotEmpty() || done.dropped > 0)
 }
 
-/** One line per name, at most [MAX_NAMED_ISSUES] names, then one "more" line. */
-private fun addNamedIssue(issues: MutableList<PlanIssue>, key: String, name: String) {
-    if (issues.any { it.key == key && it.args.firstOrNull() == name }) return
-    val named = issues.count { it.key == key }
-    when {
-        named < MAX_NAMED_ISSUES -> issues += PlanIssue(key, listOf(name))
-        issues.none { it.key == key + "_more" } -> issues += PlanIssue(key + "_more")
-    }
+// The names come from an uploaded file, so control characters go and the length is capped.
+private fun namesLine(what: String, names: Set<String>): String? {
+    if (names.isEmpty()) return null
+    val shown = names.take(MAX_LOGGED_NAMES).joinToString { name -> name.take(MAX_LOGGED_NAME).filterNot(Char::isISOControl) }
+    val more = names.size - MAX_LOGGED_NAMES
+    return if (more > 0) "$what: $shown and $more more" else "$what: $shown"
 }

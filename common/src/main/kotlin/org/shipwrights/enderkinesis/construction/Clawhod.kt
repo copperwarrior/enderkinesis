@@ -41,10 +41,10 @@ fun ServerLevel.faceClawhodToward(pos: BlockPos, player: Player) {
 }
 
 /** Moves what fits of the held [stack] into the hand slots at [pos] and shrinks [stack] by that count (not in
- *  creative). True when anything moved. */
-fun ServerLevel.playerInsertClawhod(pos: BlockPos, player: ServerPlayer, stack: ItemStack): Boolean {
-    val clawhod = getBlockEntity(pos) as? ClawhodBlockEntity ?: return false
-    if (stack.isEmpty) return false
+ *  creative). */
+fun ServerLevel.playerInsertClawhod(pos: BlockPos, player: ServerPlayer, stack: ItemStack) {
+    val clawhod = getBlockEntity(pos) as? ClawhodBlockEntity ?: return
+    if (stack.isEmpty) return
     if (isClawhodTool(stack)) return insertTool(clawhod, player, stack)
     var left = stack.count
     for (h in 0 until CLAWHOD_HANDS) {
@@ -58,12 +58,11 @@ fun ServerLevel.playerInsertClawhod(pos: BlockPos, player: ServerPlayer, stack: 
     }
     val taken = stack.count - left
     if (taken > 0 && !player.abilities.instabuild) stack.shrink(taken)
-    return taken > 0
 }
 
 // The user's rule: one working tool per Clawhod, in one hand; carried tools do not count.
-private fun insertTool(clawhod: ClawhodBlockEntity, player: ServerPlayer, stack: ItemStack): Boolean {
-    if ((0 until CLAWHOD_HANDS).any { clawhod.workToolSlot(it) >= 0 }) return false
+private fun insertTool(clawhod: ClawhodBlockEntity, player: ServerPlayer, stack: ItemStack) {
+    if ((0 until CLAWHOD_HANDS).any { clawhod.workToolSlot(it) >= 0 }) return
     for (h in 0 until CLAWHOD_HANDS) {
         val hand = clawhod.hand(h)
         val free = hand.indexOfFirst { it.isEmpty }
@@ -71,17 +70,14 @@ private fun insertTool(clawhod: ClawhodBlockEntity, player: ServerPlayer, stack:
         hand[free] = stack.copyWithCount(1)
         clawhod.handsChanged()
         if (!player.abilities.instabuild) stack.shrink(1)
-        return true
+        return
     }
-    return false
 }
 
-/** Gives the player everything in the hands. True when anything moved. */
-fun ServerLevel.playerTakeFromClawhod(pos: BlockPos, player: ServerPlayer): Boolean {
-    val clawhod = getBlockEntity(pos) as? ClawhodBlockEntity ?: return false
-    val out = clawhod.takeAllItems()
-    for (stack in out) player.inventory.placeItemBackInInventory(stack)
-    return out.isNotEmpty()
+/** Gives the player everything in the hands. */
+fun ServerLevel.playerTakeFromClawhod(pos: BlockPos, player: ServerPlayer) {
+    val clawhod = getBlockEntity(pos) as? ClawhodBlockEntity ?: return
+    for (stack in clawhod.takeAllItems()) player.inventory.placeItemBackInInventory(stack)
 }
 
 internal class Carrier(val onWalker: Boolean, val entity: ConstriliarEntity?)

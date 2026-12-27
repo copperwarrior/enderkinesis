@@ -10,6 +10,9 @@ import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.Block
 import org.joml.Matrix4dc
 import org.joml.Vector3d
+import org.joml.Vector3dc
+import org.shipwrights.enderkinesis.util.TICKS_PER_SECOND
+import org.shipwrights.enderkinesis.util.pointVelocity
 import kotlin.math.ceil
 
 /** How far a hand goes from the gem (blocks, gem centre to block centre). Also the build area. */
@@ -35,11 +38,20 @@ fun Vector3d.setClawhodFacingWorld(facing: Direction, shipToWorld: Matrix4dc?): 
     return normalize()
 }
 
+/**
+ * Sets this vector to the velocity (world axes, blocks per tick) of a gem as a passenger of a ship sees it. The gem is
+ * at [gem] and moves at [gemVel]; the ship has [shipVel] and [shipOmega] (per second) round [shipCentre].
+ */
+internal fun Vector3d.setDeckVelocity(
+    gem: Vector3dc, gemVel: Vector3dc, shipVel: Vector3dc, shipOmega: Vector3dc, shipCentre: Vector3dc,
+): Vector3d = pointVelocity(shipVel, shipOmega, shipCentre, gem, this).mul(-1.0 / TICKS_PER_SECOND).add(gemVel)
+
+/** Moves this world point into a deck frame that keeps world block sizes ([scale] is the ship's); a null matrix is the world. */
+internal fun Vector3d.toDeck(worldToShip: Matrix4dc?, scale: Double): Vector3d =
+    if (worldToShip == null) this else worldToShip.transformPosition(this).mul(scale)
+
 /** The way the hands point at rest: the heading for a vertical column, else the column itself (out of the wall). */
 fun clawhodForward(facing: Direction, heading: Direction): Direction = if (facing.axis.isVertical) heading else facing
-
-/** Which side of [clawhodForward] (+1 clockwise, -1 counter-clockwise) the left hand rests on, seen from the front or behind. */
-fun clawhodLeftSign(facing: Direction): Int = if (facing.axis.isVertical) -1 else 1
 
 /** A planned work position keeps its cells this far inside the reach sideways: the carrier stops up to 1.25 off its target. */
 const val WORK_SPOT_MARGIN = 1.25
@@ -496,6 +508,9 @@ internal class HandMotion {
 
     /** Where the leg started, in the Clawhod's ship frame (shipyard), or the world when not on a ship. */
     val from = org.joml.Vector3d()
+
+    /** [pos] in the Clawhod's ship frame, so the ship's motion between frames carries the hand; NaN off a ship. */
+    val deck = org.joml.Vector3d(Double.NaN, 0.0, 0.0)
     val prev = org.joml.Vector3d()
     var start = 0.0
     var duration = 0.0

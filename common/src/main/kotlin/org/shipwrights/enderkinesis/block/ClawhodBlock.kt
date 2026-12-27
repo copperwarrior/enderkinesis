@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.block
 
 import net.minecraft.core.BlockPos
-import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResult
@@ -72,12 +71,7 @@ class ClawhodBlock(props: BlockBehaviour.Properties) : Block(props), EntityBlock
         val held = player.getItemInHand(hand)
         if (held.item is StaffOfCommandItem) return InteractionResult.PASS
         if (level !is ServerLevel || player !is ServerPlayer) return InteractionResult.sidedSuccess(level.isClientSide)
-        val moved = if (held.isEmpty) {
-            level.playerTakeFromClawhod(pos, player)
-        } else {
-            level.playerInsertClawhod(pos, player, held)
-        }
-        if (!moved) player.displayClientMessage(Component.translatable(if (held.isEmpty) EMPTY_KEY else FULL_KEY), true)
+        if (held.isEmpty) level.playerTakeFromClawhod(pos, player) else level.playerInsertClawhod(pos, player, held)
         return InteractionResult.CONSUME
     }
 
@@ -135,7 +129,5 @@ class ClawhodBlock(props: BlockBehaviour.Properties) : Block(props), EntityBlock
         }
 
         private const val PX = 16.0
-        private const val EMPTY_KEY = "message.enderkinesis.clawhod.empty"
-        private const val FULL_KEY = "message.enderkinesis.clawhod.full"
     }
 }

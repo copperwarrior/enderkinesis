@@ -29,15 +29,14 @@ import java.util.UUID
 /** The user's rule: a build takes from any container within this many blocks of its table. */
 internal const val TABLE_SUPPLY_RADIUS = 8.0
 private const val TABLE_USE_DISTANCE_SQ = 8.0 * 8.0
-private const val KEY = "message.enderkinesis.drafting_table."
-
-private fun note(key: String, vararg args: Any): Component = Component.translatable(KEY + key, *args)
+private const val TOO_FAR_KEY = "message.enderkinesis.drafting_table.too_far"
+private const val WONT_FIT_KEY = "message.enderkinesis.drafting_table.wont_fit"
 
 /** A right-click on the table at [pos]: its screen opens, or the sketchbook when it holds no plan. */
 fun ServerLevel.useDraftingTable(pos: BlockPos, player: ServerPlayer) {
     val table = getBlockEntity(pos) as? DraftingTableBlockEntity ?: return
     dropMissingPlan(table)
-    val state = view(pos, table, Component.empty())
+    val state = view(pos, table)
     if (table.plan != null) DraftingTableNetwork.sendState(player, state, open = true) else DraftingTableNetwork.openSketchbook(player, state)
 }
 
@@ -54,30 +53,27 @@ internal fun crewCentre(box: BoundingBox): Vec3 =
  * The table takes every Clawhod within 1.5 times the plan radius of the placed plan's centre, in the world and on
  * ships. A Clawhod that works for another table with a running job stays with it; idle ones and its own join the crew.
  */
-private fun ServerLevel.recruitCrew(pos: BlockPos, table: DraftingTableBlockEntity, ref: PlanRef): Int {
+private fun ServerLevel.recruitCrew(pos: BlockPos, table: DraftingTableBlockEntity, ref: PlanRef) {
     val box = table.placement.box(pos, ref.size)
     val centre = toWorldCoordinates(crewCentre(box))
     val data = BuildJobs.get(this)
-    var joined = 0
     forEachClawhodNear(centre, crewRadius(ref.size)) { clawhod ->
         val owner = data.crewTable(clawhod.blockPos)
         if (owner == null || owner == table.tableId || !data.isRunning(owner)) {
             data.assignCrew(clawhod.blockPos, table.tableId)
-            joined++
         }
     }
-    return joined
 }
 
 /** Recruit: the table takes the Clawhods in reach now, with no build; a running job takes them in at once. */
 internal fun ServerLevel.recruitAt(player: ServerPlayer, pos: BlockPos) {
     val table = tableFor(player, pos) ?: return
     dropMissingPlan(table)
-    val ref = table.plan ?: return answer(player, pos, table, note("no_plan"))
-    val joined = recruitCrew(pos, table, ref)
+    val ref = table.plan ?: return answer(player, pos, table)
+    recruitCrew(pos, table, ref)
     val job = BuildJobs.get(this).jobAt(pos)
     if (job != null) for (clawhod in loadedCrew(table.tableId)) clawhod.ensureWorker().join(job)
-    answer(player, pos, table, if (joined == 0) note("no_clawhod", crewRadius(ref.size).toInt()) else note("recruited", joined))
+    answer(player, pos, table)
 }
 
 /** A plan the server no longer has is dropped with its placement. */
@@ -96,25 +92,25 @@ internal fun ServerLevel.tableFor(player: ServerPlayer, pos: BlockPos): Drafting
     return getBlockEntity(pos) as? DraftingTableBlockEntity
 }
 
-/** The table's state for its screen, with [note] as the last answer. */
-internal fun ServerLevel.view(pos: BlockPos, table: DraftingTableBlockEntity, note: Component): TableView {
+/** The table's state for its screen, with [note] as the last answer, or null for none. */
+internal fun ServerLevel.view(pos: BlockPos, table: DraftingTableBlockEntity, note: Component? = null): TableView {
     val ship = if (isBlockInShipyard(pos)) getShipManagingPos(pos) else null
     val shipSize = ship?.shipAABB?.let { Vec3i(it.maxX() - it.minX(), it.maxY() - it.minY(), it.maxZ() - it.minZ()) }
     val data = BuildJobs.get(this)
     return TableView(
         pos, table.plan, table.placement, data.jobAt(pos) != null, shipSize,
-        table.suppliesAt(gameTime) { suppliesNear(pos, buildTuning().maxLinkedSupplies).size }, data.crewOf(table.tableId).size, note, table.buildableOnly,
+        table.suppliesAt(gameTime) { suppliesNear(pos, buildTuning().maxLinkedSupplies).size }, data.crewOf(table.tableId).size, note ?: Component.empty(), table.buildableOnly,
     )
 }
 
-private fun ServerLevel.answer(player: ServerPlayer, pos: BlockPos, table: DraftingTableBlockEntity, note: Component, open: Boolean = false) =
+private fun ServerLevel.answer(player: ServerPlayer, pos: BlockPos, table: DraftingTableBlockEntity, note: Component? = null, open: Boolean = false) =
     DraftingTableNetwork.sendState(player, view(pos, table, note), open)
 
 /** The sketchbook pick: only one of the player's own stored plans. A new plan gets a first placement beside the table. */
 internal fun ServerLevel.choosePlan(player: ServerPlayer, pos: BlockPos, wanted: PlanRef) {
     val table = tableFor(player, pos) ?: return
     val stored = PlanStorage.list(server, player.uuid).firstOrNull { it.hash == wanted.hash }
-    if (stored == null) return answer(player, pos, table, note("unknown_plan"), open = true)
+    if (stored == null) return answer(player, pos, table, open = true)
     if (table.plan?.key != stored.key) {
         val front = getBlockState(pos).getValue(DraftingTableBlock.FACING)
         val fallback = TablePlacement.initial(stored.size, front) ?: TablePlacement(Vec3i(0, 1, 0), Rotation.NONE, Mirror.NONE)
@@ -122,7 +118,7 @@ internal fun ServerLevel.choosePlan(player: ServerPlayer, pos: BlockPos, wanted:
         stopFor(pos)
         table.hold(stored, placement)
     }
-    answer(player, pos, table, note("chosen", stored.name), open = true)
+    answer(player, pos, table, open = true)
 }
 
 /**
@@ -168,14 +164,14 @@ private fun ServerLevel.snapToPlanTable(pos: BlockPos, plan: PlanRef, front: Dir
 /** A new offset, turn or mirror from the screen; refused past the reach and world limits. */
 internal fun ServerLevel.placePlan(player: ServerPlayer, pos: BlockPos, placement: TablePlacement) {
     val table = tableFor(player, pos) ?: return
-    val ref = table.plan ?: return answer(player, pos, table, note("no_plan"))
-    if (placement == table.placement) return answer(player, pos, table, Component.empty())
+    val ref = table.plan ?: return answer(player, pos, table)
+    if (placement == table.placement) return answer(player, pos, table)
     val refusal = tableRefusal(pos, ref.size, placement)
-    if (refusal != null) return answer(player, pos, table, note(refusal))
+    if (refusal != null) return answer(player, pos, table, Component.translatable(refusal))
     // A job builds one placement; the user starts the moved plan with Build.
-    val stopped = stopFor(pos)
+    stopFor(pos)
     table.move(placement)
-    answer(player, pos, table, if (stopped) note("moved_stopped") else Component.empty())
+    answer(player, pos, table)
 }
 
 /** The message key that refuses [placement] of a plan of [size] at the table [pos], or null. */
@@ -184,13 +180,13 @@ internal fun ServerLevel.tableRefusal(pos: BlockPos, size: Vec3i, placement: Tab
     val onShip = isBlockInShipyard(pos)
     val claim = if (onShip) getShipManagingPos(pos)?.chunkClaim else null
     return when {
-        !placement.inReach(size) -> "too_far"
-        box.minY() < minBuildHeight || box.maxY() >= maxBuildHeight -> "out_of_world"
+        !placement.inReach(size) -> TOO_FAR_KEY
+        box.minY() < minBuildHeight || box.maxY() >= maxBuildHeight -> WONT_FIT_KEY
         // Shipyard cells are far past the world border; the ship's own claim bounds them instead.
         onShip && (claim == null || !claim.contains(box.minX() shr 4, box.minZ() shr 4) ||
-            !claim.contains(box.maxX() shr 4, box.maxZ() shr 4)) -> "off_ship"
+            !claim.contains(box.maxX() shr 4, box.maxZ() shr 4)) -> WONT_FIT_KEY
         !onShip && (!worldBorder.isWithinBounds(box.minX().toDouble(), box.minZ().toDouble()) ||
-            !worldBorder.isWithinBounds(box.maxX() + 1.0, box.maxZ() + 1.0)) -> "out_of_world"
+            !worldBorder.isWithinBounds(box.maxX() + 1.0, box.maxZ() + 1.0)) -> WONT_FIT_KEY
         else -> null
     }
 }
@@ -199,31 +195,34 @@ internal fun ServerLevel.tableRefusal(pos: BlockPos, size: Vec3i, placement: Tab
 internal fun ServerLevel.toggleBuildable(player: ServerPlayer, pos: BlockPos) {
     val table = tableFor(player, pos) ?: return
     table.setBuildableOnly(!table.buildableOnly)
-    answer(player, pos, table, Component.empty())
+    answer(player, pos, table)
 }
 
 /** Build: starts or rejoins the table's job, with the containers near it and its assigned Clawhods. */
 internal fun ServerLevel.buildAt(player: ServerPlayer, pos: BlockPos) {
     val table = tableFor(player, pos) ?: return
     dropMissingPlan(table)
-    val ref = table.plan ?: return answer(player, pos, table, note("no_plan"))
-    tableRefusal(pos, ref.size, table.placement)?.let { return answer(player, pos, table, note(it)) }
+    val ref = table.plan ?: return answer(player, pos, table)
+    tableRefusal(pos, ref.size, table.placement)?.let { return answer(player, pos, table, Component.translatable(it)) }
     val anchor = table.placement.anchor(dimension(), pos, ref.size)
     val result = BuildJobs.start(this, player, pos, table.tableId, ref, anchor, suppliesNear(pos, buildTuning().maxLinkedSupplies))
-    if (result !is StartResult.Started) return answer(player, pos, table, result.message())
+    val jobId = when (result) {
+        is StartResult.Started -> result.jobId
+        is StartResult.Refused -> return answer(player, pos, table, result.reason.text)
+    }
     recruitCrew(pos, table, ref)
-    val crew = loadedCrew(table.tableId)
-    BuildJobs.get(this).job(result.jobId)?.let { job -> for (clawhod in crew) clawhod.ensureWorker().join(job) }
-    answer(player, pos, table, if (crew.isEmpty()) note("no_clawhod", crewRadius(ref.size).toInt()) else result.message())
+    BuildJobs.get(this).job(jobId)?.let { job -> for (clawhod in loadedCrew(table.tableId)) clawhod.ensureWorker().join(job) }
+    answer(player, pos, table)
 }
 
 /** Stop: the table's job ends; its Clawhods fly home and stay assigned. */
 internal fun ServerLevel.stopAt(player: ServerPlayer, pos: BlockPos) {
     val table = tableFor(player, pos) ?: return
-    answer(player, pos, table, if (stopFor(pos)) note("stopped") else Component.empty())
+    stopFor(pos)
+    answer(player, pos, table)
 }
 
-private fun ServerLevel.stopFor(pos: BlockPos): Boolean = BuildJobs.cancelTable(this, pos)
+private fun ServerLevel.stopFor(pos: BlockPos) = BuildJobs.cancelTable(this, pos)
 
 /** The job of a table that moved starts again at [pos], for the same owner, with no new order. */
 internal fun ServerLevel.restartTable(owner: UUID, pos: BlockPos, table: DraftingTableBlockEntity) {
@@ -256,30 +255,26 @@ private fun ServerLevel.loadedCrew(tableId: UUID): List<ClawhodBlockEntity> {
 internal fun ServerLevel.captureShip(player: ServerPlayer, pos: BlockPos, name: String) {
     val table = tableFor(player, pos) ?: return
     val aabb = (if (isBlockInShipyard(pos)) getShipManagingPos(pos) else null)?.shipAABB
-        ?: return answer(player, pos, table, note("not_on_ship"))
+        ?: return answer(player, pos, table)
     // shipAABB max is exclusive; BoundingBox max is inclusive.
     val box = BoundingBox(aabb.minX(), aabb.minY(), aabb.minZ(), aabb.maxX() - 1, aabb.maxY() - 1, aabb.maxZ() - 1)
     val size = Vec3i(box.xSpan, box.ySpan, box.zSpan)
     val base = PlanPlacement.baseOf(BlockPos(box.minX(), box.minY(), box.minZ()), size, Rotation.NONE, Mirror.NONE)
     val placement = TablePlacement(base.subtract(pos), Rotation.NONE, Mirror.NONE)
-    tableRefusal(pos, size, placement)?.let { return answer(player, pos, table, note(it)) }
-    val clean = cleanPlanName(name)
+    tableRefusal(pos, size, placement)?.let { return answer(player, pos, table, Component.translatable(it)) }
     val dimension = dimension()
-    val refusal = PlanCaptures.start(player, this, box, clean) { online, ref ->
+    val refusal = PlanCaptures.start(player, this, box, cleanPlanName(name)) { online, ref ->
         server.getLevel(dimension)?.captured(online, pos, ref, placement)
     }
-    val said = if (refusal != null) Component.translatable(CAPTURE_KEY + refusal, PlanLimits.QUOTA) else note("capture_started", clean)
-    answer(player, pos, table, said, open = true)
+    answer(player, pos, table, refusal?.text, open = true)
 }
-
-private const val CAPTURE_KEY = "item.enderkinesis.staff_of_command.build."
 
 private fun ServerLevel.captured(player: ServerPlayer?, pos: BlockPos, ref: PlanRef, placement: TablePlacement) {
     if (!isLoaded(pos)) return
     val table = getBlockEntity(pos) as? DraftingTableBlockEntity ?: return
     stopFor(pos)
     table.hold(ref, placement)
-    player?.let { DraftingTableNetwork.sendState(it, view(pos, table, note("ship_captured", ref.name)), open = false) }
+    player?.let { DraftingTableNetwork.sendState(it, view(pos, table), open = false) }
 }
 
 /**

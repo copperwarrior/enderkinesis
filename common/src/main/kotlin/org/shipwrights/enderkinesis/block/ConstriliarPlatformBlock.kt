@@ -12,6 +12,7 @@ import net.minecraft.world.phys.shapes.CollisionContext
 import net.minecraft.world.phys.shapes.Shapes
 import net.minecraft.world.phys.shapes.VoxelShape
 import org.shipwrights.enderkinesis.blockentity.ConstriliarPlatformBlockEntity
+import org.shipwrights.enderkinesis.entity.ConstriliarCargo
 import org.shipwrights.enderkinesis.physics.ConstriliarShipController
 import org.shipwrights.enderkinesis.util.ShipMoves
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
@@ -79,19 +80,14 @@ class ConstriliarPlatformBlock(props: BlockBehaviour.Properties) : Block(props),
             val be = level.getBlockEntity(pos) as? ConstriliarPlatformBlockEntity
             val owner = (level.getEntity(be?.ownerEntityId ?: -1) ?: be?.ownerUuid?.let { level.getEntity(it) })
                 as? org.shipwrights.enderkinesis.entity.ConstriliarEntity
+            val ship = level.getLoadedShipManagingPos(pos)
+            val bodyReleasing = ship?.getAttachment(ConstriliarShipController::class.java)?.releasing == true
             if (owner != null && owner.isAlive && !owner.releasingShip && !owner.servicingPlatform) {
-                val bodyReleasing = level.getLoadedShipManagingPos(pos)
-                    ?.getAttachment(ConstriliarShipController::class.java)?.releasing == true
                 if (bodyReleasing) owner.loseSharedBody() else owner.destroyByShapeLoss()
-            } else if (owner == null) {
-                // Orphaned plate (dead-linkage debris): breaking it is the cleanup —
-                // delete the ship synchronously, same mass-0 reasoning as the owned
-                // death path.
-                val ship = level.getLoadedShipManagingPos(pos)
-                if (ship != null) {
-                    org.shipwrights.enderkinesis.entity.ConstriliarCargo.dropShipCargo(level, ship, pos)
-                    org.valkyrienskies.mod.common.assembly.ShipAssembler.deleteShip(level, ship, false, false)
-                }
+            } else if (owner == null && ship != null && !bodyReleasing) {
+                // Orphaned plate (dead-linkage debris): breaking it frees the ship at once, or deletes it when only
+                // the plate was on it (the mass-0 rule of the owned death path). A releasing body is mid-release.
+                ConstriliarCargo.releaseBody(level, ship, pos)
             }
         }
         super.onRemove(state, level, pos, newState, movedByPiston)

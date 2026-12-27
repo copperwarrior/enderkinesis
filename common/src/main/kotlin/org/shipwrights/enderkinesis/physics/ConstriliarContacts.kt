@@ -6,7 +6,6 @@ import org.valkyrienskies.core.api.events.CollisionEvent
 import org.valkyrienskies.mod.api.vsApi
 import java.util.concurrent.ConcurrentHashMap
 import java.util.function.BiFunction
-import kotlin.math.abs
 import kotlin.math.min
 
 /** The contacts VS2 reports for walker ships, kept per ship for the game thread.
@@ -18,6 +17,9 @@ internal object ConstriliarContacts {
     class Snapshot(val nanos: Long, val count: Int, val data: DoubleArray, val separation: FloatArray, val pairs: LongArray) {
         /** The body that point [k] touches, seen from body [self]. */
         fun other(k: Int, self: Long): Long = if (pairs[2 * k] == self) pairs[2 * k + 1] else pairs[2 * k]
+
+        /** +1 when the normal of point [k] points at body [self], else -1: it points from B to A. */
+        fun normalSign(k: Int, self: Long): Double = if (pairs[2 * k] == self) 1.0 else -1.0
     }
 
     /** Copy-on-write: the physics thread reads it for every touching pair each frame,
@@ -152,13 +154,14 @@ internal object ConstriliarContacts {
         return true
     }
 
-    /** True for a contact on top of the body (cargo against a ceiling): over the plate centre
-     *  [ref] along [up], with a normal mostly along up. */
-    fun isTopContact(data: DoubleArray, i: Int, ref: Vector3dc, up: Vector3dc): Boolean {
+    /** True for a contact on top of the body (cargo against a ceiling): over the plate centre [ref] along [up], with a
+     *  normal that pushes the body down. The plate's own underside is also over its centre, so a floor hit differs only
+     *  in the normal's side: [normalSign] turns it toward the body (see [Snapshot.normalSign]). */
+    fun isTopContact(data: DoubleArray, i: Int, ref: Vector3dc, up: Vector3dc, normalSign: Double): Boolean {
         val along = (data[i] - ref.x()) * up.x() + (data[i + 1] - ref.y()) * up.y() + (data[i + 2] - ref.z()) * up.z()
         if (along < TOP_MIN_UP) return false
         val normalUp = data[i + 3] * up.x() + data[i + 4] * up.y() + data[i + 5] * up.z()
-        return abs(normalUp) >= MIN_SIDE
+        return normalUp * normalSign <= -MIN_SIDE
     }
 
     /** Position (0-2), normal (3-5), VS2 signed approach speed -(v·n), positive while closing (6), 1 for a START point (7). */
@@ -170,7 +173,7 @@ internal object ConstriliarContacts {
     /** The least offset off the body's axis and the least sideways share of the normal. */
     private const val MIN_LATERAL = 0.2
     private const val MIN_SIDE = 0.5
-    /** A top contact sits at least this far (m) over the plate centre; the plate's own top is at 0.5. */
+    /** A top contact sits at least this far (m) over the plate centre; the plate's own collision is at 0.375 to 0.5. */
     private const val TOP_MIN_UP = 0.25
     private const val MAX_POINTS = 32
     /** Events within this of each other are one physics frame. */

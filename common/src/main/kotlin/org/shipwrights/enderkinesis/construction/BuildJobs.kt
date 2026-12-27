@@ -17,24 +17,20 @@ import net.minecraft.world.level.block.state.properties.ChestType
 import net.minecraft.world.level.saveddata.SavedData
 import org.shipwrights.enderkinesis.blockentity.DraftingTableBlockEntity
 import java.util.UUID
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 
 sealed interface StartResult {
-    /** [joined]: the table already runs a job with the same plan and anchor; it took the supplies near the table now. */
-    data class Started(val jobId: UUID, val cellCount: Long, val joined: Boolean) : StartResult
+    data class Started(val jobId: UUID) : StartResult
     data class Refused(val reason: RefuseReason) : StartResult
 }
 
-enum class RefuseReason {
-    NO_PLAN, EMPTY_PLAN, WRONG_DIMENSION,
-    NO_SUPPLY, NO_PERMISSION,
-}
-
-fun StartResult.message(): Component = when (this) {
-    is StartResult.Started -> Component.translatable(
-        if (joined) "message.enderkinesis.build.joined" else "message.enderkinesis.build.started",
-        cellCount,
-    )
-    is StartResult.Refused -> Component.translatable("message.enderkinesis.build.refused.${reason.name.lowercase()}")
+/** A reason with no [text] shows nothing. */
+enum class RefuseReason(val text: Component?) {
+    NO_PLAN(null),
+    EMPTY_PLAN(PlanRefusal.EMPTY.text),
+    WRONG_DIMENSION(null),
+    NO_SUPPLY(Component.translatable("message.enderkinesis.build.refused.no_supply")),
+    NO_PERMISSION(Component.translatable("message.enderkinesis.build.refused.no_permission")),
 }
 
 /** Per-level build jobs. Server thread only. */
@@ -157,14 +153,13 @@ class BuildJobs : SavedData() {
         // The stored ref carries the checked size, so the job's grid matches the plan file.
         val stored = PlanStorage.find(level.server, ref.owner, ref.hash) ?: return StartResult.Refused(RefuseReason.NO_PLAN)
         val plan = buildPlan(level.server, stored) ?: return StartResult.Refused(RefuseReason.NO_PLAN)
-        val cellCount = plan.nonAir
-        if (cellCount == 0L) return StartResult.Refused(RefuseReason.EMPTY_PLAN)
+        if (plan.nonAir == 0L) return StartResult.Refused(RefuseReason.EMPTY_PLAN)
 
         val existing = jobAt(table)
         val same = existing != null && existing.ref.key == stored.key && existing.anchor == anchor
         val job = if (same) checkNotNull(existing) else openJob(level, owner.uuid, table, tableId, stored, anchor, supplies)
         if (same) relink(level, job, supplies)
-        return StartResult.Started(job.id, cellCount, same)
+        return StartResult.Started(job.id)
     }
 
     /** A new job for the table at [table], in place of any job that table runs now. No permission check. */
@@ -251,10 +246,7 @@ class BuildJobs : SavedData() {
                 it.remove()
                 setDirty()
                 watchStale = true
-                owner?.let { p ->
-                    BuildProgressNetwork.sendEnd(p, job.id)
-                    p.displayClientMessage(Component.translatable("message.enderkinesis.build.finished", job.ref.name), true)
-                }
+                owner?.let { p -> BuildProgressNetwork.sendEnd(p, job.id) }
             }
         }
     }
@@ -352,11 +344,10 @@ class BuildJobs : SavedData() {
             supplies: List<BlockPos>,
         ): StartResult = get(level).startJob(level, owner, table, tableId, ref, anchor, supplies)
 
-        /** Stop: cancels the job of the table at [table]. False when it had none. */
-        fun cancelTable(level: ServerLevel, table: BlockPos): Boolean {
+        /** Stop: cancels the job of the table at [table], if it has one. */
+        fun cancelTable(level: ServerLevel, table: BlockPos) {
             val data = get(level)
-            val job = data.jobAt(table) ?: return false
-            return data.cancel(level, job.id)
+            data.jobAt(table)?.let { data.cancel(level, it.id) }
         }
 
         /**
@@ -397,7 +388,7 @@ class BuildJobs : SavedData() {
 
         fun init() {
             LifecycleEvent.SERVER_STOPPED.register { _ -> watchedSupplyCount.set(0) }
-            TickEvent.SERVER_LEVEL_POST.register(TickEvent.ServerLevelTick { get(it).tick(it) })
+            onServerLevelPostTick(TickEvent.ServerLevelTick { get(it).tick(it) })
             PlayerEvent.PLAYER_JOIN.register { player ->
                 for (level in player.server.allLevels) {
                     for (job in get(level).jobsOf(player.uuid)) job.fullSyncPending = true

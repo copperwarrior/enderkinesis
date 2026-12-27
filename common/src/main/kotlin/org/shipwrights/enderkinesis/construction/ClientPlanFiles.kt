@@ -3,11 +3,6 @@ package org.shipwrights.enderkinesis.construction
 import com.mojang.logging.LogUtils
 import net.minecraft.Util
 import net.minecraft.client.Minecraft
-import net.minecraft.nbt.CompoundTag
-import net.minecraft.nbt.ListTag
-import net.minecraft.nbt.NbtIo
-import net.minecraft.nbt.StringTag
-import net.minecraft.nbt.Tag
 import net.minecraft.world.level.storage.LevelResource
 import java.io.IOException
 import java.io.UncheckedIOException
@@ -25,8 +20,8 @@ import kotlin.io.path.fileSize
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
 
-/** A local plan read by section, as an untrusted upload would store it, and what the check found. Call [close] when done. */
-class LocalPlanSections internal constructor(val sections: PlanSections, val issues: List<PlanIssue>, private val onClose: () -> Unit) {
+/** A local plan read by section, as an untrusted upload would store it. Call [close] when done. */
+class LocalPlanSections internal constructor(val sections: PlanSections, private val onClose: () -> Unit) {
     private val closed = AtomicBoolean()
 
     /** Lets the plan cache prune the converted file again. */
@@ -69,9 +64,6 @@ object ClientPlanFiles {
     private const val MAX_CACHED = 32
     private const val HASH_BUFFER = 64 * 1024
     private const val SECTIONS = 1024
-    private const val ISSUES = "Issues"
-    private const val ISSUE_KEY = "Key"
-    private const val ISSUE_ARGS = "Args"
 
     // generated/<namespace>/structures/<path...>.nbt
     private const val WORLD_DEPTH = 6
@@ -112,11 +104,10 @@ object ClientPlanFiles {
         Files.createDirectories(dir)
         val hash = hash(file.path, cancelled)
         val target = dir.resolve("$hash.plan")
-        val sidecar = dir.resolve("$hash.issues")
         reading.merge(target, 1, Int::plus)
         var opened = false
         try {
-            return openConverted(file, dir, target, sidecar, cancelled)?.also { opened = true }
+            return openConverted(file, dir, target, cancelled)?.also { opened = true }
         } finally {
             if (!opened) release(target)
         }
@@ -126,19 +117,16 @@ object ClientPlanFiles {
         reading.computeIfPresent(target) { _, readers -> if (readers > 1) readers - 1 else null }
     }
 
-    private fun openConverted(file: LocalPlanFile, dir: Path, target: Path, sidecar: Path, cancelled: () -> Boolean): LocalPlanSections? {
-        val issues = if (Files.isRegularFile(target) && Files.isRegularFile(sidecar)) {
+    private fun openConverted(file: LocalPlanFile, dir: Path, target: Path, cancelled: () -> Boolean): LocalPlanSections? {
+        if (Files.isRegularFile(target)) {
             Files.setLastModifiedTime(target, FileTime.fromMillis(System.currentTimeMillis()))
-            readIssues(sidecar)
         } else {
             val check = convertPlanFile(file.path, target, dir.resolve("scratch"), Minecraft.getInstance().fixerUpper, trusted = false, cancelled)
             if (!check.accepted) return null
-            writeIssues(sidecar, check.issues)
             prune(dir)
-            check.issues
         }
         val sections = FilePlanSections(PlanSectionFile.open(target), cache) { LOG.warn("Cannot read a section of plan {}", target, it) }
-        return LocalPlanSections(sections, issues) { release(target) }
+        return LocalPlanSections(sections) { release(target) }
     }
 
     private class Hashed(val size: Long, val modified: FileTime, val hash: CompletableFuture<String?>)
@@ -176,26 +164,6 @@ object ClientPlanFiles {
         return PlanUploadStream.hex(digest.digest())
     }
 
-    private fun writeIssues(file: Path, issues: List<PlanIssue>) {
-        val list = ListTag()
-        for (issue in issues) {
-            list.add(CompoundTag().also { tag ->
-                tag.putString(ISSUE_KEY, issue.key)
-                tag.put(ISSUE_ARGS, ListTag().also { args -> issue.args.forEach { args.add(StringTag.valueOf(it)) } })
-            })
-        }
-        NbtIo.write(CompoundTag().also { it.put(ISSUES, list) }, file.toFile())
-    }
-
-    private fun readIssues(file: Path): List<PlanIssue> {
-        val list = NbtIo.read(file.toFile())?.getList(ISSUES, Tag.TAG_COMPOUND.toInt()) ?: return emptyList()
-        return List(list.size) { i ->
-            val tag = list.getCompound(i)
-            val args = tag.getList(ISSUE_ARGS, Tag.TAG_STRING.toInt())
-            PlanIssue(tag.getString(ISSUE_KEY), List(args.size) { args.getString(it) })
-        }
-    }
-
     /** Keeps the [MAX_CACHED] most recently used converted plans. */
     private fun prune(dir: Path) {
         val plans = Files.list(dir).use { paths ->
@@ -206,7 +174,6 @@ object ClientPlanFiles {
         for (old in plans.sortedByDescending { Files.getLastModifiedTime(it) }.drop(MAX_CACHED)) {
             if (reading.containsKey(old) || Files.getLastModifiedTime(old).toMillis() > recent) continue
             Files.deleteIfExists(old)
-            Files.deleteIfExists(old.resolveSibling(old.name.removeSuffix(".plan") + ".issues"))
         }
     }
 

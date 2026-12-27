@@ -107,6 +107,7 @@ object PlanStorage {
             Files.createDirectories(file.parent)
             Files.move(converted, file, StandardCopyOption.REPLACE_EXISTING)
             writeIndex(root, owner, current + ref)
+            if (check.findings.isNotEmpty()) LOG.info("Plan {} ({}) of {} is stored with changes: {}", name, hash, owner, check.findings.joinToString("; "))
             Store.Stored(ref)
         } catch (e: IOException) {
             LOG.error("Cannot save plan {}/{}", owner, hash, e)

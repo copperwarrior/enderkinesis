@@ -229,6 +229,8 @@ class ConstriliarShipController(
     var outsideLoad = 0.0
         private set
 
+    @Transient @Volatile internal var sinkTrace: SinkTrace? = null // SINK-DEBUG
+
     /** Diagnostics only: written on the physics thread, so it may be a frame old. */
     fun debugUpset(): Boolean = upset
 
@@ -325,6 +327,8 @@ class ConstriliarShipController(
             return
         }
         silentFrames++
+        val sink = sinkTrace // SINK-DEBUG
+        sink?.close(applied) // SINK-DEBUG
         observeLoad(physShip, physicsStepSeconds(delta))
 
         physShip.transform.shipToWorld.transformPosition(plateWorld.set(c.platformX, c.platformY, c.platformZ))
@@ -333,6 +337,10 @@ class ConstriliarShipController(
         bumpAway(physShip, physLevel, c, physicsStepSeconds(delta))
 
         val force = bodyForce(physShip, c, bodyForceScratch)
+        sink?.record( // SINK-DEBUG
+            plateWorld, physShip.velocity, cmdHover, cmdUp, applied, force, external, physShip.mass, physicsStepSeconds(delta), // SINK-DEBUG
+            c.hoverActive, stanceMask(c), topHoldFrames, // SINK-DEBUG
+        ) // SINK-DEBUG
         val torque = bodyTorque(physShip, c, physicsStepSeconds(delta), bodyTorqueScratch)
         if (c.shaking) pivotOnPlate(physShip, torque)
         val stance = c.hoverActive && c.strutsActive
@@ -448,7 +456,8 @@ class ConstriliarShipController(
                 if (a <= 0.0) continue
                 bumpDir.fma(a, bumpNormal)
                 strongest = Math.max(strongest, a)
-            } else if (hit >= BUMP_MIN_HIT && ConstriliarContacts.isTopContact(data, i, plateWorld, up) &&
+            } else if (hit >= BUMP_MIN_HIT &&
+                ConstriliarContacts.isTopContact(data, i, plateWorld, up, snap.normalSign(k, physShip.id)) &&
                 !ConstriliarContacts.isWalkerBody(snap.other(k, physShip.id))
             ) {
                 // A walker that lands on this one or rests on it is not a ceiling.
@@ -513,6 +522,8 @@ class ConstriliarShipController(
         if (c.legSwing.lengthSquared() > 0.0) pushAt(physShip, Vector3d(c.legSwing), Vector3d(plateWorld))
         if (upright || !kneeRight(physShip, c, torque)) airTurn(physShip, c, torque)
     }
+
+    private fun stanceMask(c: Command): Int = (0..3).sumOf { if (c.strutStance[it]) 1 shl it else 0 } // SINK-DEBUG
 
     private fun standingFeet(c: Command): Int = c.strutStance.count { it }
 

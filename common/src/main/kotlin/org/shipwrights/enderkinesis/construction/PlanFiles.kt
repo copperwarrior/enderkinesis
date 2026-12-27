@@ -16,7 +16,7 @@ fun convertPlanFile(source: Path, target: Path, scratch: Path, fixer: DataFixer,
     val sanitizer = PlanPaletteSanitizer.vanilla(fixer, trusted)
     val result = PlanSectionWriter.convert(source, target, scratch, sanitizer, cancelled)
     if (result is PlanConversion.Refused) Files.deleteIfExists(target)
-    return planCheckOf(result, sanitizer.issues)
+    return planCheckOf(result, sanitizer.findings)
 }
 
 fun isKnownPlanBlock(name: String): Boolean =

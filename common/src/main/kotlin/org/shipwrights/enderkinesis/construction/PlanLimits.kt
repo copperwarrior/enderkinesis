@@ -21,10 +21,10 @@ data class PlanLimits(
 
     val maxFileBytes: Long get() = maxFileMegabytes * BYTES_PER_MEGABYTE
 
-    /** The refusal key of an upload of [size] bytes, or null when the size is allowed. Singleplayer passes [limitSize] false. */
-    fun uploadRefusal(size: Long, limitSize: Boolean = true): String? = when {
-        size < 1 || PlanUploadStream.chunkCount(size, uploadPacketBytes) > Int.MAX_VALUE -> "bad_file"
-        limitSize && size > maxFileBytes -> "too_large"
+    /** The refusal of an upload of [size] bytes, or null when the size is allowed. Singleplayer passes [limitSize] false. */
+    fun uploadRefusal(size: Long, limitSize: Boolean = true): PlanRefusal? = when {
+        size < 1 || PlanUploadStream.chunkCount(size, uploadPacketBytes) > Int.MAX_VALUE -> PlanRefusal.FAILED
+        limitSize && size > maxFileBytes -> PlanRefusal.TOO_LARGE
         else -> null
     }
 
@@ -35,8 +35,5 @@ data class PlanLimits(
         /** Create's smallest packet size. */
         const val MIN_PACKET = 256
         const val BYTES_PER_MEGABYTE = 1_000_000L
-
-        /** Rounded up, so a file just over the limit does not read as equal to it. */
-        fun megabytes(size: Long): Long = (size + BYTES_PER_MEGABYTE - 1) / BYTES_PER_MEGABYTE
     }
 }

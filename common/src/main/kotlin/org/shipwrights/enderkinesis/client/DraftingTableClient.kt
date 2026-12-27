@@ -4,14 +4,18 @@ import dev.architectury.event.events.client.ClientPlayerEvent
 import dev.architectury.networking.NetworkManager
 import net.minecraft.client.Minecraft
 import net.minecraft.core.BlockPos
+import net.minecraft.network.chat.Component
 import org.shipwrights.enderkinesis.blockentity.ClientDraftingTables
 import org.shipwrights.enderkinesis.construction.DraftingTableNetwork
 import org.shipwrights.enderkinesis.construction.PlanAnchor
+import org.shipwrights.enderkinesis.construction.PlanKey
 import org.shipwrights.enderkinesis.construction.PlanNetwork
 import org.shipwrights.enderkinesis.construction.PlanRef
 import org.shipwrights.enderkinesis.construction.TablePlacement
+import org.shipwrights.enderkinesis.construction.TableView
 import org.shipwrights.enderkinesis.construction.readPlanRef
 import org.shipwrights.enderkinesis.construction.readTableView
+import org.shipwrights.enderkinesis.construction.unclearPlanThought
 import org.shipwrights.enderkinesis.construction.writePlanRef
 import org.shipwrights.enderkinesis.construction.writeTablePlacement
 
@@ -25,6 +29,29 @@ object DraftingTableClient {
     var preview: Preview? = null
         private set
 
+    /** The pick of an upload that lost blocks. The table screen that opens for it shows the thought. */
+    private class UnclearPick(val table: BlockPos, val plan: PlanKey)
+
+    // Client thread only.
+    private var unclearPick: UnclearPick? = null
+
+    /** Called when an upload that lost blocks is stored: an open plan screen hides the action bar, so it shows the thought itself. */
+    fun showUnclearUpload() {
+        val mc = Minecraft.getInstance()
+        when (val screen = mc.screen) {
+            is PlanChoiceScreen -> screen.showUnclearUpload()
+            is DraftingTableScreen -> screen.think(unclearPlanThought())
+            else -> mc.player?.displayClientMessage(unclearPlanThought(), true)
+        }
+    }
+
+    private fun takeThought(view: TableView): Component? {
+        val pick = unclearPick ?: return null
+        if (pick.table != view.pos || pick.plan != view.plan?.key) return null
+        unclearPick = null
+        return unclearPlanThought()
+    }
+
     internal fun showPreview(next: Preview?) {
         preview = next
     }
@@ -32,6 +59,7 @@ object DraftingTableClient {
     fun init() {
         ClientPlayerEvent.CLIENT_PLAYER_QUIT.register {
             preview = null
+            unclearPick = null
             ClientDraftingTables.loaded.clear()
         }
         NetworkManager.registerReceiver(NetworkManager.Side.S2C, DraftingTableNetwork.OPEN_SKETCHBOOK) { buf, ctx ->
@@ -43,7 +71,7 @@ object DraftingTableClient {
                 Minecraft.getInstance().setScreen(
                     PlanChoiceScreen(
                         plans,
-                        onPick = { choose(view.pos, it) },
+                        onPick = { ref, missingBlocks -> choose(view.pos, ref, missingBlocks) },
                         // A table with a plan goes on to its screen, so Build is one click away.
                         onCancel = { if (view.plan != null) Minecraft.getInstance().setScreen(DraftingTableScreen(view)) },
                         shipSize = view.shipSize,
@@ -61,13 +89,16 @@ object DraftingTableClient {
                 if (screen is DraftingTableScreen && screen.table == view.pos) {
                     screen.update(view)
                 } else if (open) {
-                    mc.setScreen(DraftingTableScreen(view))
+                    mc.setScreen(DraftingTableScreen(view, takeThought(view)))
                 }
             }
         }
     }
 
-    private fun choose(table: BlockPos, ref: PlanRef) = DraftingTableNetwork.send(DraftingTableNetwork.CHOOSE, table) { it.writePlanRef(ref) }
+    private fun choose(table: BlockPos, ref: PlanRef, missingBlocks: Boolean) {
+        unclearPick = if (missingBlocks) UnclearPick(table, ref.key) else null
+        DraftingTableNetwork.send(DraftingTableNetwork.CHOOSE, table) { it.writePlanRef(ref) }
+    }
 
     fun place(table: BlockPos, placement: TablePlacement) =
         DraftingTableNetwork.send(DraftingTableNetwork.PLACE, table) { it.writeTablePlacement(placement) }

@@ -3,21 +3,38 @@ package org.shipwrights.enderkinesis.entity
 import net.minecraft.core.BlockPos
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.BlockGetter
+import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.phys.AABB
+import org.joml.Vector3d
 import org.shipwrights.enderkinesis.block.ConstriliarPlatformBlock
 import org.shipwrights.enderkinesis.physics.ConstriliarShipController
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.core.api.ships.Ship
 import org.valkyrienskies.mod.common.assembly.ShipAssembler
+import org.valkyrienskies.mod.common.getShipManagingPos
 import org.valkyrienskies.mod.common.shipObjectWorld
 import org.valkyrienskies.mod.common.util.settings
 
 object ConstriliarCargo {
 
     private const val RELEASE_SCAN_BUDGET = 100_000
+
+    /** Blocks round a cell's world centre: a unit cell at any tilt fits in, so no brain that overlaps it is missed. */
+    private const val BRAIN_SEARCH = 1.0
+
+    /** The walker whose brain is by ship cell [pos] of its own body, or null. Both sides; null for a world cell. */
+    @JvmStatic
+    fun ownBrainAt(level: Level, pos: BlockPos): ConstriliarEntity? {
+        val ship = level.getShipManagingPos(pos) ?: return null
+        val c = ship.shipToWorld.transformPosition(Vector3d(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5))
+        val reach = BRAIN_SEARCH * maxOf(1.0, ship.transform.shipToWorldScaling.x())
+        val box = AABB(c.x - reach, c.y - reach, c.z - reach, c.x + reach, c.y + reach, c.z + reach)
+        return level.getEntitiesOfClass(ConstriliarEntity::class.java, box) { it.ownShipIdForCollision() == ship.id }.firstOrNull()
+    }
 
     /** [action] gets a reused cursor: call `immutable()` on any position it keeps. */
     internal inline fun forEachShipBlock(

@@ -40,7 +40,7 @@ internal fun importPlan(server: MinecraftServer, owner: ServerPlayer, id: Resour
     try {
         Files.write(source, bytes)
         val check = convertPlanFile(source, converted, scratch, server.fixerUpper, owner.hasPermissions(2)) { false }
-        if (!check.accepted) gameTestFail("the plan check refused $id: ${check.issues}")
+        if (!check.accepted) gameTestFail("the plan check refused $id: ${check.findings}")
         val name = cleanPlanName(id.path.substringAfterLast('/'))
         return when (val stored = PlanStorage.store(server, owner.uuid, PlanUploadStream.sha256Hex(bytes), name, check, converted)) {
             is PlanStorage.Store.Stored -> stored.ref

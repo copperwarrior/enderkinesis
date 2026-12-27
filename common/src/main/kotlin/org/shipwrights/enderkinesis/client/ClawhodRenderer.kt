@@ -21,7 +21,6 @@ import net.minecraft.client.renderer.texture.OverlayTexture
 import net.minecraft.core.BlockPos
 import net.minecraft.util.Mth
 import net.minecraft.world.entity.item.ItemEntity
-import net.minecraft.core.Direction
 import net.minecraft.world.item.ItemDisplayContext
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.level.Level
@@ -33,7 +32,6 @@ import org.joml.Vector3d
 import org.shipwrights.enderkinesis.block.ClawhodBlock
 import org.shipwrights.enderkinesis.blockentity.ClawhodBlockEntity
 import org.shipwrights.enderkinesis.construction.clawhodForward
-import org.shipwrights.enderkinesis.construction.clawhodLeftSign
 import org.shipwrights.enderkinesis.construction.setClawhodGem
 import org.shipwrights.enderkinesis.construction.CLAWHOD_HANDS
 import org.shipwrights.enderkinesis.construction.HandMotion
@@ -116,6 +114,7 @@ class ClawhodRenderer(ctx: BlockEntityRendererProvider.Context) : BlockEntityRen
         val hands = be.clientHands()
         for (i in 0 until CLAWHOD_HANDS) {
             val m = hands[i]
+            if (ship != null) toWorld(ship, m.pos.set(m.deck))
             val target = liveTarget(level, be.handTarget(i))
             val punching = target != NO_POS && be.handPunches(i)
             val holdWant = if (be.shownItem(i).isEmpty) 0.0 else 1.0
@@ -142,6 +141,7 @@ class ClawhodRenderer(ctx: BlockEntityRendererProvider.Context) : BlockEntityRen
             m.prev.set(m.pos)
             fly(m, ship, t)
             if (t >= 1.0) settle(m, ship, i, target, punching, solid, now)
+            if (ship != null) toShip(ship, m.deck.set(m.pos))
             turnToward(m, ship, dt, target, if (be.shownIsTool(i)) toolRoll(i) else 0f)
             chooseClip(m, target, punching, t >= 1.0 && target != NO_POS && !punching && !solid && be.handLooseId(i) == ClawhodBlockEntity.NO_LOOSE, !be.shownItem(i).isEmpty, be.shownIsTool(i), now)
             if (arcs && (target != NO_POS || t < 1.0)) {
@@ -236,22 +236,21 @@ class ClawhodRenderer(ctx: BlockEntityRendererProvider.Context) : BlockEntityRen
         val facing = state.getValue(ClawhodBlock.FACING)
         val forward = clawhodForward(facing, state.getValue(ClawhodBlock.HEADING))
         val side = forward.clockWise
-        val sign = handSign(facing, i)
+        val sign = handSign(i)
         val tanOut = tan(HOME_YAW_OUT)
         restYaw = atan2(forward.stepX + tanOut * sign * side.stepX, forward.stepZ + tanOut * sign * side.stepZ)
-        val sideX = sign * side.stepX * cos(restYaw) - sign * side.stepZ * sin(restYaw)
-        restRoll = if (sideX >= 0.0) -HOME_ROLL_OUT else HOME_ROLL_OUT
+        restRoll = if (i == 0) -HOME_ROLL_OUT else HOME_ROLL_OUT
     }
 
-    /** +1 when hand [i] (0 is the left hand) rests on the clockwise side of the rest heading, else -1. */
-    private fun handSign(facing: Direction, i: Int): Int = if (i == 0) clawhodLeftSign(facing) else -clawhodLeftSign(facing)
+    /** Hand 0 (left) rests counter-clockwise of the rest heading (-1) and hand 1 clockwise, so the thumbs are inside. */
+    private fun handSign(i: Int): Int = if (i == 0) -1 else 1
 
     /** The rest point: [hold] 0 to 1 moves a hand holding an item lower (toward the base) and further out. */
     private fun homeGoal(be: ClawhodBlockEntity, ship: ClientShip?, i: Int, hold: Double) {
         val state = be.blockState
         val facing = state.getValue(ClawhodBlock.FACING)
         val side = clawhodForward(facing, state.getValue(ClawhodBlock.HEADING)).clockWise
-        val out = (HOME_SIDE + hold * HOLD_OUT) * handSign(facing, i)
+        val out = (HOME_SIDE + hold * HOLD_OUT) * handSign(i)
         val drop = hold * HOLD_DROP
         goal.setClawhodGem(be.blockPos, facing)
         goal.add(side.stepX * out - facing.stepX * drop, side.stepY * out - facing.stepY * drop, side.stepZ * out - facing.stepZ * drop)

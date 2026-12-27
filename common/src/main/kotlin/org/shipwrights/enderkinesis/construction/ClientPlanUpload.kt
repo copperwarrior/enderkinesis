@@ -3,6 +3,7 @@ package org.shipwrights.enderkinesis.construction
 import com.mojang.logging.LogUtils
 import net.minecraft.Util
 import net.minecraft.client.Minecraft
+import org.shipwrights.enderkinesis.client.DraftingTableClient
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
@@ -14,7 +15,6 @@ import java.util.concurrent.CompletableFuture
  */
 object ClientPlanUpload {
     private val LOG = LogUtils.getLogger()
-    private const val TOO_LARGE = "message.enderkinesis.plan.too_large"
 
     private class Upload(val file: LocalPlanFile, val size: Long, val limits: ClientUploadLimits) {
         var input: InputStream? = null
@@ -44,8 +44,7 @@ object ClientPlanUpload {
         }
         if (size < 1 || PlanUploadStream.chunkCount(size, limits.packetBytes) > Int.MAX_VALUE) return false
         if (limitsSize() && size > limits.maxFileBytes) {
-            val max = PlanLimits.megabytes(limits.maxFileBytes).toString()
-            lastResult = PlanUploadResult(null, listOf(PlanIssue(TOO_LARGE, listOf(PlanLimits.megabytes(size).toString(), max))))
+            lastResult = PlanUploadResult(null, PlanRefusal.TOO_LARGE)
             return true
         }
         val started = Upload(file, size, limits)
@@ -124,6 +123,7 @@ object ClientPlanUpload {
     internal fun onResult(result: PlanUploadResult) {
         cancel()
         lastResult = result
+        if (result.missingBlocks) DraftingTableClient.showUnclearUpload()
     }
 
     internal fun onLimits(received: ClientUploadLimits) {

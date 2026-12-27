@@ -44,7 +44,7 @@ object DraftingTableNetwork {
     fun init() {
         onTable(ASK_SKETCHBOOK, { }) { player, pos, _ ->
             val table = tableFor(player, pos) ?: return@onTable
-            openSketchbook(player, view(pos, table, Component.empty()))
+            openSketchbook(player, view(pos, table))
         }
         onTable(CHOOSE, FriendlyByteBuf::readPlanRef) { player, pos, ref -> ref?.let { choosePlan(player, pos, it) } }
         onTable(PLACE, FriendlyByteBuf::readTablePlacement) { player, pos, placement -> placePlan(player, pos, placement) }

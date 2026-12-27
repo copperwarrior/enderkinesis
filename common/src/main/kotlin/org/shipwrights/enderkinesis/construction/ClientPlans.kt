@@ -2,11 +2,11 @@ package org.shipwrights.enderkinesis.construction
 
 import com.mojang.logging.LogUtils
 import dev.architectury.event.events.client.ClientPlayerEvent
-import dev.architectury.event.events.client.ClientTickEvent
 import dev.architectury.networking.NetworkManager
 import net.minecraft.client.Minecraft
 import net.minecraft.core.Vec3i
 import net.minecraft.world.level.block.state.BlockState
+import org.shipwrights.enderkinesis.client.onClientPostTick
 import org.shipwrights.enderkinesis.util.joinChunksOrNull
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
@@ -95,7 +95,7 @@ object ClientPlans {
             val list = List(count) { buf.readPlanRef() }.filterNotNull()
             ctx.queue { mine = list }
         }
-        ClientTickEvent.CLIENT_POST.register {
+        onClientPostTick {
             ClientPlanUpload.tick()
             sendWanted()
             pumpPausedServer()

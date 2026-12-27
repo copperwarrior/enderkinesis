@@ -17,7 +17,6 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object PlanUploads {
     private val LOG = LogUtils.getLogger()
-    private const val KEY = "message.enderkinesis.plan."
 
     private class Upload(val stream: PlanUploadStream, val limits: PlanLimits) {
         val pending = ArrayDeque<ByteArray>()
@@ -50,15 +49,18 @@ object PlanUploads {
         cancel(player.uuid)
         val server = player.server
         val limits = ServerBuildConfig.current.plans
-        if (!PlanRef.isHash(hash)) return refuseUpload(player, "bad_file")
-        // An integrated server opened to LAN counts as multiplayer.
-        when (limits.uploadRefusal(size, limitSize = !server.isSingleplayer || server.isPublished)) {
-            null -> Unit
-            "too_large" -> return refuseUpload(player, "too_large", PlanLimits.megabytes(size), limits.maxFileMegabytes)
-            else -> return refuseUpload(player, "bad_file")
+        if (!PlanRef.isHash(hash)) {
+            LOG.warn("Refused a plan upload of {}: bad hash", player.uuid)
+            return refuseUpload(player, PlanRefusal.FAILED)
         }
-        PlanStorage.find(server, player.uuid, hash)?.let { return PlanNetwork.sendResult(player, PlanUploadResult(it, emptyList())) }
-        if (!PlanStorage.canStore(server, player.uuid)) return refuseUpload(player, "full", PlanLimits.QUOTA)
+        // An integrated server opened to LAN counts as multiplayer.
+        val refusal = limits.uploadRefusal(size, limitSize = !server.isSingleplayer || server.isPublished)
+        if (refusal != null) {
+            LOG.warn("Refused a plan upload of {}: {} for {} bytes, the limit is {} bytes", player.uuid, refusal, size, limits.maxFileBytes)
+            return refuseUpload(player, refusal)
+        }
+        PlanStorage.find(server, player.uuid, hash)?.let { return PlanNetwork.sendResult(player, PlanUploadResult(it)) }
+        if (!PlanStorage.canStore(server, player.uuid)) return refuseUpload(player, PlanRefusal.FULL)
         val stream = try {
             val dir = PlanStorage.uploadDir(server)
             Files.createDirectories(dir)
@@ -66,7 +68,7 @@ object PlanUploads {
             PlanUploadStream(cleanPlanName(fileName), size, hash, part, limits.uploadPacketBytes)
         } catch (e: IOException) {
             LOG.error("Cannot start a plan upload for {}", player.uuid, e)
-            return refuseUpload(player, "save_failed")
+            return refuseUpload(player, PlanRefusal.FAILED)
         }
         uploads[player.uuid] = Upload(stream, limits)
     }
@@ -79,8 +81,9 @@ object PlanUploads {
         if (bytes.isEmpty() || bytes.size > upload.limits.uploadPacketBytes || sequence != upload.nextReceive ||
             upload.nextReceive - upload.stream.chunksWritten >= upload.limits.uploadWindow
         ) {
+            LOG.warn("Broken plan upload of {}: part {} ({} bytes), expected part {}", player.uuid, sequence, bytes.size, upload.nextReceive)
             cancel(player.uuid)
-            return refuseUpload(player, "bad_transfer")
+            return refuseUpload(player, PlanRefusal.FAILED)
         }
         upload.nextReceive++
         upload.pending.addLast(bytes)
@@ -114,7 +117,7 @@ object PlanUploads {
             } catch (e: IOException) {
                 LOG.error("Cannot write a plan upload for {}", player.uuid, e)
                 cancel(player.uuid)
-                refuseUpload(player, "save_failed")
+                refuseUpload(player, PlanRefusal.FAILED)
                 return false
             }
             when (step) {
@@ -124,8 +127,9 @@ object PlanUploads {
                     return false
                 }
                 else -> {
+                    LOG.warn("Broken plan upload of {}: {} after {} parts", player.uuid, step, upload.stream.chunksWritten)
                     cancel(player.uuid)
-                    refuseUpload(player, "bad_transfer")
+                    refuseUpload(player, PlanRefusal.FAILED)
                     return false
                 }
             }
@@ -158,27 +162,28 @@ object PlanUploads {
         if (error != null || check == null) {
             LOG.warn("Plan check failed for {}", owner, error)
             deleteQuietly(converted)
-            player?.let { refuseUpload(it, "bad_file") }
+            player?.let { refuseUpload(it, PlanRefusal.FAILED) }
             return
         }
         if (!check.accepted) {
+            LOG.warn("Refused the plan {} of {}: {}", upload.stream.name, owner, check.findings.joinToString("; "))
             deleteQuietly(converted)
-            player?.let { PlanNetwork.sendResult(it, PlanUploadResult(null, check.issues)) }
+            player?.let { refuseUpload(it, check.refusal ?: PlanRefusal.FAILED) }
             return
         }
         val stored = PlanStorage.store(server, owner, upload.stream.hash, upload.stream.name, check, converted)
         deleteQuietly(converted)
-        val issues = when (stored) {
-            PlanStorage.Store.Full -> listOf(PlanIssue(KEY + "full", listOf(PlanLimits.QUOTA.toString())))
-            PlanStorage.Store.Failed -> listOf(PlanIssue(KEY + "save_failed"))
-            else -> check.issues
+        val refusal = when (stored) {
+            PlanStorage.Store.Full -> PlanRefusal.FULL
+            PlanStorage.Store.Failed -> PlanRefusal.FAILED
+            else -> null
         }
-        player?.let { PlanNetwork.sendResult(it, PlanUploadResult(stored.ref, issues)) }
+        player?.let { PlanNetwork.sendResult(it, PlanUploadResult(stored.ref, refusal, missingBlocks = stored is PlanStorage.Store.Stored && check.missingBlocks)) }
     }
 
     /** Worker thread: no level or player access, only the frozen registries and the data fixer. */
     private fun checkUpload(server: MinecraftServer, upload: Upload, converted: Path, scratch: Path, trusted: Boolean): PlanCheck {
-        if (!upload.stream.hashMatches()) return refusedPlan("hash_mismatch")
+        if (!upload.stream.hashMatches()) return refusedPlan(PlanRefusal.FAILED, "the content does not match its hash")
         return convertPlanFile(upload.stream.file, converted, scratch, server.fixerUpper, trusted) { upload.cancelled.get() }
     }
 
@@ -190,6 +195,6 @@ object PlanUploads {
         }
     }
 
-    private fun refuseUpload(player: ServerPlayer, reason: String, vararg args: Any) =
-        PlanNetwork.sendResult(player, PlanUploadResult(null, listOf(PlanIssue(KEY + reason, args.map(Any::toString)))))
+    private fun refuseUpload(player: ServerPlayer, refusal: PlanRefusal) =
+        PlanNetwork.sendResult(player, PlanUploadResult(null, refusal))
 }

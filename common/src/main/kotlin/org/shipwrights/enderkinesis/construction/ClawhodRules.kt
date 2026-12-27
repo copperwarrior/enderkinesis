@@ -2,6 +2,8 @@ package org.shipwrights.enderkinesis.construction
 
 import it.unimi.dsi.fastutil.HashCommon
 import net.minecraft.world.item.ItemStack
+import net.minecraft.world.level.levelgen.structure.BoundingBox
+import org.joml.Vector3dc
 
 /** The last fetch that gave a hand nothing. It holds while the supply epoch and what the hand holds stay the same,
  *  so a refused item waits for a real change instead of a new pick at once. */
@@ -124,3 +126,15 @@ internal fun zoneSlabStart(min: Int, span: Int, rank: Int, count: Int): Int {
     require(count > 0 && rank in 0..count) { "Slab $rank of $count" }
     return min + span * rank / count
 }
+
+/** No cell centre of [box] is within [reach] of [gem]; all three are in the plan's frame. */
+internal fun outOfPlanReach(gem: Vector3dc, box: BoundingBox, reach: Double): Boolean {
+    val dx = gem.x() - gem.x().coerceIn(box.minX() + 0.5, box.maxX() + 0.5)
+    val dy = gem.y() - gem.y().coerceIn(box.minY() + 0.5, box.maxY() + 0.5)
+    val dz = gem.z() - gem.z().coerceIn(box.minZ() + 0.5, box.maxZ() + 0.5)
+    return dx * dx + dy * dy + dz * dz > reach * reach
+}
+
+/** The Clawhod lets its claims go when its carrier falls out of the plan's reach. Once [lost], it stays so until the fall
+ *  ends: a body that falls past the plan again takes no work. */
+internal fun carrierLost(falling: Boolean, lost: Boolean, outOfReach: Boolean): Boolean = falling && (lost || outOfReach)

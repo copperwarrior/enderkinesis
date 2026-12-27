@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.client
 
 import dev.architectury.event.events.client.ClientPlayerEvent
-import dev.architectury.event.events.client.ClientTickEvent
 import dev.architectury.networking.NetworkManager
 import io.netty.buffer.Unpooled
 import net.minecraft.client.Minecraft
@@ -40,7 +39,7 @@ object StaffBuildClient {
             val size = Vec3i(buf.readVarInt(), buf.readVarInt(), buf.readVarInt())
             ctx.queue { Minecraft.getInstance().setScreen(CaptureNameScreen(size, ::saveCapture)) }
         }
-        ClientTickEvent.CLIENT_POST.register { tick() }
+        onClientPostTick { tick() }
         ClientPlayerEvent.CLIENT_PLAYER_QUIT.register {
             PlanGhostRenderer.clear()
             viewTag = null

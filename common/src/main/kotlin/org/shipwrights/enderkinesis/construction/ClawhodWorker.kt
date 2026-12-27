@@ -86,6 +86,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
 
     /** The gem's world velocity in blocks per tick, from VS2's body velocity: v + w x r. Zero off a ship. */
     private val gemVel = Vector3d()
+    private val gemRel = Vector3d()
 
     /** Work positions asked for since the last find, so the carrier is not sent back to one that gave nothing. */
     private val tried = LongArray(TRIED_MAX)
@@ -180,7 +181,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         var sig = 0L
         for (w in jobPeers) {
             val body = w.carrier(level) ?: continue
-            sig += HashCommon.mix(body.blockPosition().asLong())
+            sig += HashCommon.mix(deckCell(body, walkShip))
         }
         return sig
     }
@@ -307,18 +308,19 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     private var moveFails = 0
     /** Move checks in a row with the carrier in one place; the walker can stand still on a route and never fail it. */
     private var moveStill = 0
-    private var moveLastX = Double.NaN
-    private var moveLastY = Double.NaN
-    private var moveLastZ = Double.NaN
+    /** [deckPoint] of the carrier at the last move check; NaN for none. A world point never stands still on a moving ship. */
+    private val moveLast = Vector3d(Double.NaN)
     /** Move checks in a row with the carrier inside [MOVE_HOVER_SQ] of the anchor: a body that jitters on a dropped
      *  route passes the still test every check (r22 run1: 570 s on one deck cell). */
     private var moveHover = 0
-    private var moveAnchorX = Double.NaN
-    private var moveAnchorY = Double.NaN
-    private var moveAnchorZ = Double.NaN
+    private val moveAnchor = Vector3d(Double.NaN)
+    private val deckPt = Vector3d()
 
     private var carrierShip = NO_SHIP
     private var carrierId: UUID? = null
+
+    /** The carrier fell away from the plan: no claims and no work until something holds it again. */
+    private var carrierFell = false
     private val scratch = BlockPos.MutableBlockPos()
     private val handCell = BlockPos.MutableBlockPos()
 
@@ -404,8 +406,62 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         moveSpot = NO_POS
         val walker = carrier(level)
         if (walker == null || walker.moveClaim != be.workerId || walker.orderSettled()) return ""
-        walker.commandMoveTo(walker.position())
+        haltCarrier(walker)
         return "; the carrier stops its walk to ${BlockPos.of(spot).toShortString()}"
+    }
+
+    /** True while the carrier is lost to a fall (see [carrierLost]); its claims go back in the first such tick. */
+    private fun carrierFalls(job: BuildJob): Boolean {
+        val falling = carrier(level)?.isFallingFree() == true
+        val was = carrierFell
+        carrierFell = carrierLost(falling, was, falling && gemLeftPlan(job))
+        if (carrierFell && !was) letGo(job)
+        // The fall is no idle time, and the reach is new.
+        if (was && !carrierFell) {
+            lastActiveTick = level.gameTime
+            freshSearch()
+        }
+        return carrierFell
+    }
+
+    private fun gemLeftPlan(job: BuildJob): Boolean {
+        val ship = job.planShip(level)
+        framePt.set(gem)
+        ship?.worldToShip?.transformPosition(framePt)
+        return outOfPlanReach(framePt, job.planBox(), reachNow / (ship?.transform?.shipToWorldScaling?.x() ?: 1.0))
+    }
+
+    /** Gives back all that other carriers wait for. The job link stays, so the Clawhod works on once its carrier stands. */
+    private fun letGo(job: BuildJob) {
+        releaseAll(job)
+        endSupplyWalk(job)
+        breakLink("its carrier fell")
+        endWant()
+        closeBrigade()
+        leavePost()
+        // The walker keeps its go-to order: a stop order here would hold a point in the air.
+        moveSpot = NO_POS
+        blockedCell = NO_POS
+        tour.clear()
+        tourContext = Long.MIN_VALUE
+        for (h in hands) {
+            flyHome(h)
+            h.dropWork()
+            h.pick.clearFar()
+            h.farSince = Long.MAX_VALUE
+        }
+        freshSearch()
+        say(job, ClawhodWhy.CARRIER_FELL) {
+            "the carrier fell out of the plan's reach; its cells, supply turn and work spot are free until it stands"
+        }
+    }
+
+    /** Orders [walker] to stay where it stands: a world point would leave the spot on a deck that moves. */
+    private fun haltCarrier(walker: ConstriliarEntity) {
+        val deck = level.shipObjectWorld.loadedShips.getById(walker.deckShipId())
+            ?: return walker.commandMoveTo(walker.position())
+        deck.worldToShip.transformPosition(framePt.set(walker.x, walker.y, walker.z))
+        walker.commandMoveToShipPoint(deck.id, framePt, walker.position())
     }
 
     /** The block entity unloads or moves: the cells go back, the job stays for when it comes back. */
@@ -490,8 +546,10 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             jobId = null
             be.setChanged()
             for (h in hands) flyHome(h)
+            carrierFell = false
             return
         }
+        if (carrierFalls(job)) return
         // The user's rule: it builds while it moves. Picks use the gem where it will be when the hand gets there; a
         // cell that left the reach when the hand gets there goes back to the job.
         if (moveSpot != NO_POS) checkMove(level, job)
@@ -538,8 +596,8 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
                     "held=${it.heldCount()} unloadDue=${it.unloadDue} idleIn=${maxOf(0L, it.idleUntil - now)} " +
                     "chain=${it.cutChain} ends=${it.pick.passEndsSeen} looks=${it.pick.looks}"
             }
-            "no task and no carrier order for ${idle / TICKS_PER_SECOND} s: $handsNote; gem moves=${gemMoves()} " +
-                "speed=${"%.3f".format(gemVel.length())} b/t; move=${moveSpot != NO_POS}; tour planning=${tour.planning} " +
+            "no task and no carrier order for ${idle / TICKS_PER_SECOND} s: $handsNote; gem moves=${gemMoves(job)} " +
+                "speed=${"%.3f".format(gemVelIn(job.planShip(level)).length())} b/t (world ${"%.3f".format(gemVel.length())}); move=${moveSpot != NO_POS}; tour planning=${tour.planning} " +
                 "stops=${tour.stopCount}; stock=${stockItem?.let(BuildLog::itemName)}"
         }
     }
@@ -560,18 +618,15 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         }
         if (level.gameTime < moveCheckAt) return
         moveCheckAt = level.gameTime + IDLE_RETRY_TICKS
-        val still = walker.distanceToSqr(moveLastX, moveLastY, moveLastZ) < MOVE_STILL_SQ
-        moveLastX = walker.x
-        moveLastY = walker.y
-        moveLastZ = walker.z
+        deckPoint(walker, walkFrame(job, walker), deckPt)
+        val still = deckPt.distanceSquared(moveLast) < MOVE_STILL_SQ
+        moveLast.set(deckPt)
         moveStill = if (still) moveStill + 1 else 0
-        if (walker.distanceToSqr(moveAnchorX, moveAnchorY, moveAnchorZ) < MOVE_HOVER_SQ) {
+        if (deckPt.distanceSquared(moveAnchor) < MOVE_HOVER_SQ) {
             moveHover++
         } else {
             moveHover = 0
-            moveAnchorX = walker.x
-            moveAnchorY = walker.y
-            moveAnchorZ = walker.z
+            moveAnchor.set(deckPt)
         }
         val hovers = moveHover >= MOVE_HOVER_CHECKS
         val stalled = moveStill >= MOVE_STILL_CHECKS || hovers
@@ -587,7 +642,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             else -> "trapped or no route"
         }
         say(job, ClawhodWhy.CARRIER_STUCK, BlockPos.getX(spot) xor BlockPos.getZ(spot)) {
-            "the carrier cannot reach ${BlockPos.of(spot).toShortString()} ($why); the next spot is tried"
+            "the carrier cannot reach ${BlockPos.of(spot).toShortString()} ($why); the next spot is tried [${walker.routeState()}]"
         }
         moveSpot = NO_POS
         spotFailed = true
@@ -616,7 +671,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         if (level.gameTime < h.idleUntil && h.idleEpoch == job.supplyEpoch) return
         if (startLoose(h, idle = false)) return
         val p = h.pick
-        val moving = gemMoves()
+        val moving = gemMoves(job)
         // On a moving gem each look has a new reach: pass ends from the last look prove nothing.
         if (moving && h.noWork) p.restartMoving()
         shareStock(job, h)
@@ -682,7 +737,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         if (carrierId != null) {
             for (i in jobPeers.indices) {
                 val peer = jobPeers[i]
-                if (peer.carrierId == null) continue
+                if (peer.carrierId == null || peer.carrierFell) continue
                 count++
                 if (peer.id < id) rank++
             }
@@ -1444,6 +1499,12 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             h.pos.set(gem)
             return
         }
+        val item = h.looseItem
+        // A deck carries the item on from the world cell it lay in when the hand set out.
+        if (item != null && item.isAlive && jobShip() != null) {
+            h.pos.set(item.x, item.y, item.z)
+            return
+        }
         handCell.set(h.at)
         if (!level.isBlockInShipyard(handCell) || worldCentre(handCell, h.pos)) return
         // VS deletes a ship when its last block breaks: the hand keeps its last world point, and a hand with no task goes home.
@@ -1467,7 +1528,15 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         return worldCentre(scratch, target) && target.distanceSquared(gem) <= reachNow * reachNow
     }
 
-    private fun gemMoves(): Boolean = gemVel.lengthSquared() > MOVING_GEM_SPEED * MOVING_GEM_SPEED
+    /** The gem's velocity against [frame] (null: the world), in [gemRel]: the cells of a moving ship move with it. */
+    private fun gemVelIn(frame: Ship?): Vector3dc =
+        if (frame == null) gemVel
+        else gemRel.setDeckVelocity(gem, gemVel, frame.velocity, frame.angularVelocity, frame.transform.positionInWorld)
+
+    private fun moves(v: Vector3dc): Boolean = v.lengthSquared() > MOVING_GEM_SPEED * MOVING_GEM_SPEED
+
+    /** The gem moves against the plan: a carrier that stands on the deck of a moving plan ship does not. */
+    private fun gemMoves(job: BuildJob): Boolean = moves(gemVelIn(job.planShip(level)))
 
     /**
      * [reaches] for a pick by [h]. The user's rule: the hands work while the carrier walks, so on a moving gem the
@@ -1475,13 +1544,16 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
      * hand fetches first, and each task the pick already took comes before this one.
      */
     private fun reachesFor(h: Hand, packed: Long): Boolean {
-        if (!gemMoves()) return reaches(packed)
         scratch.set(packed)
-        if (!worldCentre(scratch, target)) return false
+        val frame = if (level.isBlockInShipyard(scratch)) level.getShipManagingPos(scratch) ?: return false else null
+        val v = gemVelIn(frame)
+        if (!moves(v)) return reaches(packed)
+        target.set(scratch.x + HALF, scratch.y + HALF, scratch.z + HALF)
+        frame?.shipToWorld?.transformPosition(target)
         var arrive = flightTicks(h.pos.distance(target)) + h.pick.tasks.size * PLACE_CLIP_TICKS.toInt()
         if (h.heldBlock() == null) arrive += flightTicks(reachNow) + LID_OPEN_TICKS.toInt()
         return reachesWhileMoving(
-            gem.x, gem.y, gem.z, gemVel.x, gemVel.y, gemVel.z, target.x, target.y, target.z, arrive, PLACE_CLIP_TICKS.toInt(), reachNow,
+            gem.x, gem.y, gem.z, v.x(), v.y(), v.z(), target.x, target.y, target.z, arrive, PLACE_CLIP_TICKS.toInt(), reachNow,
         )
     }
 
@@ -1754,8 +1826,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         stockSecond = kitExtra ?: secondStock(level, job, need, supplyPos, aim.far)
         // The base hand keeps a free slot for the extra it takes over at the cell.
         val farCost = aim.farCost
-        val kitBase = farCost != null && farCost.extra != null && need === farCost.item
-        stockFirstCap = if (kitBase && farCost != null) farCost.item.maxStackSize else Int.MAX_VALUE
+        stockFirstCap = if (farCost != null && farCost.extra != null && need === farCost.item) farCost.item.maxStackSize else Int.MAX_VALUE
     }
 
     private fun stockHere(job: BuildJob, far: Long, need: Item, supplyPos: BlockPos) {
@@ -2052,8 +2123,8 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         val walker = carrier(level) ?: return false
         clearFor(walker, job)
         val context = tourContextOf()
-        if (context != tourContext || walker.distanceToSqr(tourFrom.x, tourFrom.y, tourFrom.z) > TOUR_DRIFT_SQ) {
-            tourFrom.set(walker.x, walker.y, walker.z)
+        if (context != tourContext || deckPoint(walker, walkShip, deckPt).distanceSquared(tourFrom) > TOUR_DRIFT_SQ) {
+            deckPoint(walker, walkShip, tourFrom)
             return startTour(level, job, context)
         }
         if (tour.planning) return true
@@ -2326,7 +2397,8 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
      * only there, exact.
      */
     private fun sendCarrier(walker: ConstriliarEntity, spot: Long, faceId: Int = spotFace(spot)) {
-        idleMoves.record(walker.x, walker.y, walker.z, tasksSinceMove)
+        deckPoint(walker, walkShip, deckPt)
+        idleMoves.record(deckPt.x, deckPt.y, deckPt.z, tasksSinceMove)
         dropFailedStop()
         movesSent++
         lastActiveTick = level.gameTime
@@ -2338,9 +2410,9 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         moveSpot = spot
         moveFails = 0
         moveStill = 0
-        moveLastX = Double.NaN
+        moveLast.set(Double.NaN)
         moveHover = 0
-        moveAnchorX = Double.NaN
+        moveAnchor.set(Double.NaN)
         moveCheckAt = level.gameTime + IDLE_RETRY_TICKS
         val face = Direction.from3DDataValue(faceId)
         if (faceId == FLOOR_FACE) {
@@ -3039,6 +3111,20 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         return if (walkFrameOn) ship else null
     }
 
+    /** The ship that carries this Clawhod's plan, or null for a world job or none. */
+    private fun jobShip(): Ship? = jobId?.let { BuildJobs.get(level).job(it) }?.planShip(level)
+
+    /** Where [walker] stands in [frame] (null: the world), in world block sizes: a moving or turning deck keeps it still. */
+    private fun deckPoint(walker: ConstriliarEntity, frame: Ship?, out: Vector3d): Vector3d =
+        out.set(walker.x, walker.y, walker.z).toDeck(frame?.worldToShip, frame?.transform?.shipToWorldScaling?.x() ?: 1.0)
+
+    /** The cell of [frame] (null: the world) that [walker] stands in. */
+    private fun deckCell(walker: ConstriliarEntity, frame: Ship?): Long {
+        if (frame == null) return walker.blockPosition().asLong()
+        frame.worldToShip.transformPosition(deckPt.set(walker.x, walker.y, walker.z))
+        return BlockPos.asLong(Mth.floor(deckPt.x), Mth.floor(deckPt.y), Mth.floor(deckPt.z))
+    }
+
     private var walkFrameAt = Long.MIN_VALUE
     private var walkFrameWalker: UUID? = null
     private var walkFrameOn = false
@@ -3488,7 +3574,28 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             return
         }
         if (requestReverse(level, h)) return
-        mineSay(MineWhy.HANDS_FULL) { "the hands cannot take the next block's drops and no chest or chain takes them; mining waits" }
+        mineSay(MineWhy.HANDS_FULL) {
+            "the hands cannot take the next block's drops and no chest or chain takes them; mining waits " +
+                chestRefusals(level, actor, first)
+        }
+    }
+
+    /** Why each collected chest refused [stack], for the HANDS_FULL line; built only when the line logs. */
+    private fun chestRefusals(level: ServerLevel, actor: ServerPlayer, stack: ItemStack): String {
+        if (mineChests.isEmpty()) return "(no container in reach of ${be.blockPos.toShortString()} or the gem)"
+        val sb = StringBuilder("(${mineChests.size} in reach:")
+        for (at in mineChests.take(CHEST_REFUSALS_SHOWN)) {
+            val container = if (level.isLoaded(at)) HopperBlockEntity.getContainerAt(level, at) else null
+            val why = when {
+                !level.isLoaded(at) -> "not loaded"
+                !mayEdit(level, actor, at) -> "refused"
+                container == null -> "no container"
+                container.roomFor(stack) <= 0 -> "full"
+                else -> "takes it"
+            }
+            sb.append(' ').append(at.toShortString()).append('=').append(why).append(';')
+        }
+        return sb.append(')').toString()
     }
 
     /** The first chest in [chests] that already holds [stack] and has room, else the first with room; permission checked. */
@@ -3525,18 +3632,19 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     internal fun collectChests(level: ServerLevel, out: MutableList<BlockPos>) {
         out.clear()
         val own = be.blockPos
-        chestsAround(level, own.x + HALF, own.y + HALF, own.z + HALF, out)
-        if (level.isBlockInShipyard(own)) chestsAround(level, gem.x, gem.y, gem.z, out)
+        // The own frame is the carrier ship's shipyard when on a ship: its distances are unscaled, as [reaches] expects.
+        val ownReach = if (level.isBlockInShipyard(own)) CLAWHOD_REACH else reachNow
+        chestsAround(level, own.x + HALF, own.y + HALF, own.z + HALF, ownReach, out)
+        if (level.isBlockInShipyard(own)) chestsAround(level, gem.x, gem.y, gem.z, reachNow, out)
     }
 
-    private fun chestsAround(level: ServerLevel, x: Double, y: Double, z: Double, out: MutableList<BlockPos>) {
-        val r = reachNow
+    private fun chestsAround(level: ServerLevel, x: Double, y: Double, z: Double, r: Double, out: MutableList<BlockPos>) {
         for (cx in (Mth.floor(x - r) shr 4)..(Mth.floor(x + r) shr 4)) {
             for (cz in (Mth.floor(z - r) shr 4)..(Mth.floor(z + r) shr 4)) {
                 val chunk = level.chunkSource.getChunkNow(cx, cz) ?: continue
                 for ((pos, entity) in chunk.blockEntities) {
                     if (out.size >= MAX_CHAIN_CHESTS) return
-                    if (entity !is Container || !withinReach(x, y, z, pos.x, pos.y, pos.z, reachNow)) continue
+                    if (entity !is Container || !withinReach(x, y, z, pos.x, pos.y, pos.z, r)) continue
                     out.add(pos)
                 }
             }
@@ -3777,7 +3885,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
      * is backed off may serve (the user's rule).
      */
     internal fun relayIdle(): Boolean {
-        if (relay != null || relayReturn != null || relayWant != null || mining || moveSpot != NO_POS) return false
+        if (carrierFell || relay != null || relayReturn != null || relayWant != null || mining || moveSpot != NO_POS) return false
         // A brigade post is a link role: its hands do not search, so their noWork flags can be stale.
         if (!hands.all { it.stage == Stage.HOME && it.tasks.isEmpty() && (jobId == null || it.noWork || postFor != null) }) return false
         if (!hands.any { h -> h.tool().isEmpty && h.slots.any { it.isEmpty } }) return false
@@ -3790,7 +3898,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
      * no task, no tool and a free slot; the other hand keeps working. A walk of its carrier ends the link (linkEnds).
      */
     internal fun relayHelper(): Boolean {
-        if (relay != null || relayReturn != null || relayWant != null || mining || moveSpot != NO_POS) return false
+        if (carrierFell || relay != null || relayReturn != null || relayWant != null || mining || moveSpot != NO_POS) return false
         val walker = carrier(level) ?: return false
         if (carrierWalks(walker)) return false
         return hands.any { h -> h.stage == Stage.HOME && !h.relaying && h.tasks.isEmpty() && h.tool().isEmpty && h.slots.any { it.isEmpty } }
@@ -3901,11 +4009,12 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     /** Identity, place and work epoch of each link, the item and this Clawhod's gem and held count, hashed. */
     private fun chainSig(nodes: List<ClawhodWorker>, item: Item): Long {
         var sig = BuildLog.itemId(item).toLong() * SIG_PRIME + slotCountAll(item)
-        sig = sig * SIG_PRIME + cellOf(gem)
+        val frame = jobShip()
+        sig = sig * SIG_PRIME + cellOf(gem, frame)
         for (w in nodes) {
             sig = sig * SIG_PRIME + System.identityHashCode(w)
             sig = sig * SIG_PRIME + w.busyEpoch
-            sig = sig * SIG_PRIME + cellOf(w.gemWorld)
+            sig = sig * SIG_PRIME + cellOf(w.gemWorld, frame)
         }
         return if (sig == NO_SIG) NO_SIG + 1 else sig
     }
@@ -3915,12 +4024,18 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
      * new runner (its [chainSig] differs) failed the same way: m25 run5 sent 4 couriers to one mast top in 7000 ticks.
      */
     private fun courierSig(job: BuildJob?, item: Item): Long {
-        var sig = BuildLog.itemId(item).toLong() * SIG_PRIME + cellOf(gem)
+        var sig = BuildLog.itemId(item).toLong() * SIG_PRIME + cellOf(gem, job?.planShip(level))
         sig = sig * SIG_PRIME + (job?.progressStamp() ?: 0L)
         return if (sig == NO_SIG) NO_SIG + 1 else sig
     }
 
-    private fun cellOf(v: Vector3dc): Long = BlockPos.asLong(Mth.floor(v.x() * 2), Mth.floor(v.y() * 2), Mth.floor(v.z() * 2))
+    /** The half-block cell of world point [v] in [frame]: in the world, a moving ship would end each backoff at once. */
+    private fun cellOf(v: Vector3dc, frame: Ship?): Long {
+        cellPt.set(v).toDeck(frame?.worldToShip, frame?.transform?.shipToWorldScaling?.x() ?: 1.0)
+        return BlockPos.asLong(Mth.floor(cellPt.x * 2), Mth.floor(cellPt.y * 2), Mth.floor(cellPt.z * 2))
+    }
+
+    private val cellPt = Vector3d()
 
     private fun slotCountAll(item: Item): Int {
         var n = 0
@@ -3973,15 +4088,15 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         return true
     }
 
-    /** The idle Clawhod of the job on another body than [walker] nearest [supply], with no post: a courier; or null. */
-    private fun courierFor(level: ServerLevel, walker: ConstriliarEntity, supply: BlockPos): ClawhodWorker? {
+    /** The idle Clawhod of the job on another body than [walker] nearest world point [supply], with no post: a courier; or null. */
+    private fun courierFor(level: ServerLevel, walker: ConstriliarEntity, supply: Vector3dc): ClawhodWorker? {
         var courier: ClawhodWorker? = null
         var bestSq = Double.MAX_VALUE
         for (w in jobPeers) {
             if (w.postFor != null || !w.relayIdle()) continue
             val body = w.carrier(level) ?: continue
             if (body === walker) continue
-            val d = w.gemWorld.distanceSquared(supply.x + HALF, supply.y + HALF, supply.z + HALF)
+            val d = w.gemWorld.distanceSquared(supply)
             if (d < bestSq) {
                 bestSq = d
                 courier = w
@@ -4024,18 +4139,16 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
     private fun helpFromPeers(level: ServerLevel, job: BuildJob, walker: ConstriliarEntity, need: Item, supply: BlockPos, far: Long): Boolean {
         if (brigadeItem == need || relayCourier && relayWant == need) return true
         if (brigadeItem != null || relayWant != null || relay != null) return false
-        val sx = supply.x + HALF
-        val sy = supply.y + HALF
-        val sz = supply.z + HALF
-        val gemToSupply = gem.distance(sx, sy, sz)
-        val fx = BlockPos.getX(far) + HALF
-        val fy = BlockPos.getY(far) + HALF
-        val fz = BlockPos.getZ(far) + HALF
-        val toCell = if (far == NO_POS) 0.0 else gem.distance(fx, fy, fz)
-        val own = gemToSupply + if (far == NO_POS) 0.0 else Math.sqrt((sx - fx) * (sx - fx) + (sy - fy) * (sy - fy) + (sz - fz) * (sz - fz))
-        val runner = if (courierBackoff != NO_SIG && courierSig(job, need) == courierBackoff) null else courierFor(level, walker, supply)
-        val viaCourier = if (runner == null) Double.MAX_VALUE else runner.gemWorld.distance(sx, sy, sz) + gemToSupply + toCell
-        val postWalk = brigadeFor(level, walker, supply)
+        // The peers' gems are world points, so a supply or a cell on a ship is measured there too.
+        val supplyAt = Vector3d()
+        val farAt = Vector3d()
+        if (!worldCentre(supply, supplyAt) || far != NO_POS && !worldCentre(BlockPos.of(far), farAt)) return false
+        val gemToSupply = gem.distance(supplyAt)
+        val toCell = if (far == NO_POS) 0.0 else gem.distance(farAt)
+        val own = gemToSupply + if (far == NO_POS) 0.0 else supplyAt.distance(farAt)
+        val runner = if (courierBackoff != NO_SIG && courierSig(job, need) == courierBackoff) null else courierFor(level, walker, supplyAt)
+        val viaCourier = if (runner == null) Double.MAX_VALUE else runner.gemWorld.distance(supplyAt) + gemToSupply + toCell
+        val postWalk = brigadeFor(level, job, walker, supplyAt)
         val viaBrigade = if (postWalk.isNaN()) Double.MAX_VALUE else postWalk + BRIGADE_HOP_BLOCKS * (brigadePick.size + 1) + toCell
         if (runner == null && postWalk.isNaN()) return false
         val pick = when {
@@ -4064,14 +4177,14 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
 
     /**
      * Bucket brigade plan: idle Clawhods of the job on other bodies (one per body) for posts on the line from this gem to
-     * [supply], under a reach apart, into [brigadePick] and [brigadeAims]. Returns the longest walk to a post, or NaN.
+     * world point [supply], under a reach apart, into [brigadePick] and [brigadeAims]. Returns the longest walk to a post, or NaN.
      */
     @Suppress("ReturnCount") // One return per reason no brigade forms reads clearer than nested branches.
-    private fun brigadeFor(level: ServerLevel, walker: ConstriliarEntity, supply: BlockPos): Double {
+    private fun brigadeFor(level: ServerLevel, job: BuildJob, walker: ConstriliarEntity, supply: Vector3dc): Double {
         brigadePick.clear()
-        val dx = supply.x + HALF - gem.x
-        val dy = supply.y + HALF - gem.y
-        val dz = supply.z + HALF - gem.z
+        val dx = supply.x() - gem.x
+        val dy = supply.y() - gem.y
+        val dz = supply.z() - gem.z
         val links = Mth.ceil(Math.sqrt(dx * dx + dy * dy + dz * dz) / (reachNow * BRIGADE_SPAN)) - 1
         if (links !in 1..BRIGADE_MAX_LINKS) return Double.NaN
         val free = ArrayList<ClawhodWorker>()
@@ -4093,7 +4206,8 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             val w = free.minBy { it.gemWorld.distanceSquared(px, py, pz) }
             free.remove(w)
             brigadePick.add(w)
-            brigadeAims[i] = BlockPos.asLong(Mth.floor(px), Mth.floor(py), Mth.floor(pz))
+            // A post waits for its link's walk, so it is a cell of the plan's frame and rides with the ship.
+            brigadeAims[i] = job.toPlanFrame(level, px, py, pz)
             longest = maxOf(longest, w.gemWorld.distance(px, py, pz))
         }
         return longest
@@ -4106,7 +4220,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         if (relayBackoff != NO_SIG && chainSig(posted, need) == relayBackoff) return false
         // m17: a spot that only reached its own post left the gem past reach of the next link; each link aims at its
         // supply-side neighbour and also tries to reach the requester-side one.
-        val gemCell = BlockPos.asLong(Mth.floor(gem.x), Mth.floor(gem.y), Mth.floor(gem.z))
+        val gemCell = job.toPlanFrame(level, gem.x, gem.y, gem.z)
         for (i in posted.indices) {
             val supplySide = if (i + 1 < posted.size) brigadeAims[i + 1] else supply.asLong()
             val requesterSide = if (i > 0) brigadeAims[i - 1] else gemCell
@@ -5258,7 +5372,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
             pointInWallBody(spot, spotFace, shape, cellPoint.x, cellPoint.y, cellPoint.z, spotK)
         }
         if (inSpotBody) return true
-        return nearBody && ship != null && bodyIn(ship, shape, x, y, z, job.planShip(level))
+        return nearBody && bodyIn(ship, shape, x, y, z, job.planShip(level))
     }
 
     /** [cellPoint] (in the stand spot's frame) lies inside the box any body on [spot] can fill, scaled by [spotK]. */
@@ -5394,7 +5508,7 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         floodAt = level.gameTime
         // m8 spark: this flood ran every tick for each Clawhod (3 s of 29 s in tickWork) on a body and plan that had
         // not changed. A moved body, a new support face or shape, or job progress floods again.
-        val pos = walker.blockPosition().asLong()
+        val pos = deckCell(walker, floodJob?.let { walkFrame(it, walker) })
         val up = walker.serverUp()
         val face = Direction.getNearest(up.x, up.y, up.z).get3DDataValue()
         val height = walker.navShape().let { it.height * SHAPE_KEY_SPAN + it.radiusAt(0) }
@@ -6103,6 +6217,8 @@ internal class ClawhodWorker(private val be: ClawhodBlockEntity) {
         private const val EXITS_BUDGET = 2048
         private const val EXITS_PAD = 2
         private const val HOLD_MOVES = 3
+        /** Chests named in one HANDS_FULL line. */
+        private const val CHEST_REFUSALS_SHOWN = 6
         /** The navigator's frame id for a walk in the world. */
         private const val NO_SHIP_FRAME = -1L
         /** A support hold on a carrier that makes no moves ends after this long (30 s) while other carriers share the job. */

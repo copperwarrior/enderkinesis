@@ -7,6 +7,7 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.block.state.BlockState;
 import org.shipwrights.enderkinesis.client.PlanGhostRenderer;
+import org.shipwrights.enderkinesis.client.WyllandGripFx;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -23,6 +24,7 @@ public abstract class LevelChunkPlanGhostMixin {
     ) {
         if (cir.getReturnValue() != null && ((LevelChunk) (Object) this).getLevel().isClientSide) {
             PlanGhostRenderer.onBlockChanged(pos);
+            WyllandGripFx.onBlockChanged(pos);
         }
     }
 
@@ -32,5 +34,6 @@ public abstract class LevelChunkPlanGhostMixin {
     ) {
         LevelChunk chunk = (LevelChunk) (Object) this;
         PlanGhostRenderer.onChunkLoaded(chunk.getPos().x, chunk.getPos().z);
+        WyllandGripFx.onChunkLoaded(chunk.getPos().x, chunk.getPos().z);
     }
 }
