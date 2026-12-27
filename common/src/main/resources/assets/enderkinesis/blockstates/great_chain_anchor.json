@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "face=floor,facing=north": { "model": "enderkinesis:block/great_chain_anchor" },
+    "face=floor,facing=east": { "model": "enderkinesis:block/great_chain_anchor", "y": 90 },
+    "face=floor,facing=south": { "model": "enderkinesis:block/great_chain_anchor", "y": 180 },
+    "face=floor,facing=west": { "model": "enderkinesis:block/great_chain_anchor", "y": 270 },
+    "face=wall,facing=north": { "model": "enderkinesis:block/great_chain_anchor", "x": 90 },
+    "face=wall,facing=east": { "model": "enderkinesis:block/great_chain_anchor", "x": 90, "y": 90 },
+    "face=wall,facing=south": { "model": "enderkinesis:block/great_chain_anchor", "x": 90, "y": 180 },
+    "face=wall,facing=west": { "model": "enderkinesis:block/great_chain_anchor", "x": 90, "y": 270 },
+    "face=ceiling,facing=north": { "model": "enderkinesis:block/great_chain_anchor", "x": 180 },
+    "face=ceiling,facing=east": { "model": "enderkinesis:block/great_chain_anchor", "x": 180, "y": 90 },
+    "face=ceiling,facing=south": { "model": "enderkinesis:block/great_chain_anchor", "x": 180, "y": 180 },
+    "face=ceiling,facing=west": { "model": "enderkinesis:block/great_chain_anchor", "x": 180, "y": 270 }
+  }
+}

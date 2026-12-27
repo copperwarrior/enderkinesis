@@ -7,8 +7,11 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.shipwrights.enderkinesis.body.GamylanCageEntityCollision;
+import org.shipwrights.enderkinesis.body.GreatChainEntityCollision;
+import org.shipwrights.enderkinesis.body.GreatChainNativeEntityCollision;
 import org.shipwrights.enderkinesis.body.MundaneConcretionEntityCollision;
 import org.shipwrights.enderkinesis.body.OrbEntityCollision;
+import org.shipwrights.enderkinesis.dimension.tendril.TendrilEntityCollision;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
@@ -50,11 +53,15 @@ public abstract class EntityOrbCollisionMixin {
     private Vec3 enderkinesis$collideWithOrbBodies(
         Entity self, Vec3 movement, Operation<Vec3> collide
     ) {
-        // Worldgen concretions exist in most worlds, so cull them by distance.
+        // Each entity move goes through here on the two sides; worldgen concretions exist in most worlds, so cull by distance.
         final AABB box = self.getBoundingBox();
         final Level level = self.level();
-        if (!OrbEntityCollision.mayCollide(level) && !GamylanCageEntityCollision.mayCollide(level)
-            && !MundaneConcretionEntityCollision.INSTANCE.mayMeet(box, movement, level)) {
+        if (!GamylanCageEntityCollision.mayCollide(level)
+            && !OrbEntityCollision.INSTANCE.mayMeet(box, movement, level)
+            && !MundaneConcretionEntityCollision.INSTANCE.mayMeet(box, movement, level)
+            && !GreatChainEntityCollision.INSTANCE.mayMeet(box, movement, level)
+            && !GreatChainNativeEntityCollision.INSTANCE.mayMeet(box, movement, level)
+            && !TendrilEntityCollision.INSTANCE.mayMeet(box, movement, level)) {
             return collide.call(self, movement);
         }
         // Subdivide long sweeps so a high-speed entity can't tunnel
@@ -72,14 +79,23 @@ public abstract class EntityOrbCollisionMixin {
             // Chain orb collision → Ga'Mylan cage collision. Both
             // helpers use VS2's primitive-shape adjustment internally
             // and are no-ops when no body of their kind is near.
-            Vec3 partial = OrbEntityCollision.adjustMovement(
-                self, substep, sweptBox, self.level()
+            Vec3 partial = OrbEntityCollision.INSTANCE.adjustMovement(
+                self, substep, sweptBox, self.level(), movement
             );
             partial = GamylanCageEntityCollision.adjustMovement(
                 self, partial, sweptBox, self.level()
             );
             partial = MundaneConcretionEntityCollision.INSTANCE.adjustMovement(
                 self, partial, sweptBox, self.level(), movement
+            );
+            partial = GreatChainEntityCollision.INSTANCE.adjustMovement(
+                self, partial, sweptBox, self.level(), movement
+            );
+            partial = GreatChainNativeEntityCollision.INSTANCE.adjustMovement(
+                self, partial, sweptBox, self.level()
+            );
+            partial = TendrilEntityCollision.INSTANCE.adjustMovement(
+                self, partial, sweptBox, self.level()
             );
             if (partial.distanceToSqr(substep) > 1.0e-12) {
                 finalMovement = previousMovement.add(partial);
