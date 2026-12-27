@@ -19,9 +19,10 @@ import org.joml.Vector3d
  * survives a hit; it drains 1 per attack, breaks at 0.
  */
 data class GamylanCageData(
-    /** VS Body the cage anchors to. Body is static; the body's
-     *  world position is the cage's hover destination. */
-    val bodyId: Long,
+    /** Stable across reloads, unlike [bodyId]. Names the cage's body unit and its saved record. */
+    val key: String = UUID.randomUUID().toString(),
+    /** VS body of the cage. Changes each time the cage wakes from storage. */
+    @Volatile var bodyId: Long,
     /** Vanilla `Entity.saveAsPassenger` snapshot of the captured
      *  entity, including the `id` discriminator. Client rebuilds
      *  this for the frozen render. */

@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.body
 
-import com.mojang.logging.LogUtils
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import net.minecraft.core.BlockPos
 import net.minecraft.server.level.ServerLevel
@@ -11,6 +10,7 @@ import org.joml.Quaterniondc
 import org.joml.Vector3d
 import org.joml.primitives.AABBd
 import org.shipwrights.enderkinesis.registry.EKBlocks
+import org.shipwrights.enderkinesis.util.retireJoint
 import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.ships.Ship
 import org.valkyrienskies.core.api.util.GameTickOnly
@@ -50,8 +50,6 @@ import org.valkyrienskies.mod.common.shipObjectWorld
  *     next tick if the pedestal is still standing and unpowered.
  */
 object GamylanCagePedestals {
-
-    private val LOG = LogUtils.getLogger()
 
     /** Max vertical distance (blocks) between the live body position and
      *  the pedestal top face for the block to count as a home candidate. */
@@ -398,7 +396,7 @@ object GamylanCagePedestals {
                 val stillPedestal = state.`is`(EKBlocks.CRYSTAL_PEDESTAL.get()) &&
                     !state.getValue(BlockStateProperties.POWERED)
                 if (!stillTracked || !stillOverPedestal || !stillPedestal) {
-                    gtpa.removeJoint(id)
+                    level.retireJoint(id)
                     return@executeOrSchedule
                 }
                 data.jointId = id
@@ -466,11 +464,7 @@ object GamylanCagePedestals {
         val id = data.jointId ?: return
         data.jointId = null
         data.homePedestalPos?.let { setPedestalLit(level, it, false) }
-        try {
-            ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId).removeJoint(id)
-        } catch (t: Throwable) {
-            LOG.warn("[ga'mylan] removeJoint({}) failed for body {}", id, data.bodyId, t)
-        }
+        level.retireJoint(id)
     }
 
     /** One occupant per pedestal: true when any cage is homed to [pos] or

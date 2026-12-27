@@ -1,11 +1,11 @@
 package org.shipwrights.enderkinesis.body
 
-import dev.architectury.event.events.common.TickEvent
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.sounds.SoundSource
 import org.shipwrights.enderkinesis.registry.EKSounds
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.core.api.events.CollisionEvent
 import org.valkyrienskies.mod.api.vsApi
 import org.valkyrienskies.mod.common.dimensionId
@@ -36,7 +36,7 @@ object OrbCollisionSounds {
         registered = true
         @Suppress("OPT_IN_USAGE") // CollisionEvent is @VsBeta
         vsApi.collisionStartEvent.on { event, _ -> onCollisionStart(event) }
-        TickEvent.SERVER_LEVEL_POST.register(::drain)
+        onServerLevelPostTick(::drain)
     }
 
     @Suppress("OPT_IN_USAGE") // CollisionEvent is @VsBeta
@@ -51,8 +51,8 @@ object OrbCollisionSounds {
             if (contact.separation > SEPARATION_EPSILON) continue
             val v = contact.velocity
             val n = contact.normal
-            // VS2 does not fix which body is A, so the sign of v·n means nothing.
-            val approach = Math.abs(v.x() * n.x() + v.y() * n.y() + v.z() * n.z())
+            // Normal points B to A and velocity is vA - vB, so a positive value is approach.
+            val approach = -(v.x() * n.x() + v.y() * n.y() + v.z() * n.z())
             if (approach > peak) peak = approach
         }
         if (peak < MIN_SPEED) return

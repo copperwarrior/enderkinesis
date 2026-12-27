@@ -1,10 +1,8 @@
 package org.shipwrights.enderkinesis.item
 
-import com.mojang.logging.LogUtils
 import dev.architectury.event.EventResult
 import dev.architectury.event.events.common.InteractionEvent
 import dev.architectury.event.events.common.PlayerEvent
-import dev.architectury.event.events.common.TickEvent
 import dev.architectury.networking.NetworkManager
 import net.minecraft.core.SectionPos
 import net.minecraft.nbt.CompoundTag
@@ -16,7 +14,6 @@ import net.minecraft.world.entity.EntityType
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.phys.Vec3
-import org.joml.Matrix3d
 import org.joml.Quaterniond
 import org.joml.Vector3d
 import org.joml.Vector3dc
@@ -28,10 +25,13 @@ import org.shipwrights.enderkinesis.body.GamylanCagePedestals
 import org.shipwrights.enderkinesis.body.GamylanCagePersistence
 import org.shipwrights.enderkinesis.body.GamylanCageRegistry
 import org.shipwrights.enderkinesis.body.GamylanCageShape
+import org.shipwrights.enderkinesis.body.createCageBody
+import org.shipwrights.enderkinesis.body.discardGamylanCage
 import org.shipwrights.enderkinesis.body.SoderShape
-import org.valkyrienskies.core.api.bodies.VsBodyCreateData
+import org.shipwrights.enderkinesis.dimension.bodyKillY
+import org.shipwrights.enderkinesis.dimension.isBelowKillPlane
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.core.api.ships.Ship
-import org.valkyrienskies.core.api.world.ServerShipWorld
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.getEnclosingShip
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
@@ -39,10 +39,9 @@ import org.valkyrienskies.mod.common.getShipManagingPos
 import org.valkyrienskies.mod.common.getShipMountedTo
 import org.valkyrienskies.mod.common.toWorldCoordinates
 import org.valkyrienskies.mod.common.shipObjectWorld
-import org.valkyrienskies.mod.common.vsCore
 import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.core.api.VsBeta
-import org.shipwrights.enderkinesis.util.deleteStandaloneBody
+import org.shipwrights.enderkinesis.body.deleteBodyWhenLanded
 import org.shipwrights.enderkinesis.util.pointVelocity
 
 /**
@@ -54,12 +53,11 @@ import org.shipwrights.enderkinesis.util.pointVelocity
  * Persistence: per-dimension [GamylanCagePersistence] SavedData. VS
  * Core keeps body ids stable across restart, so we re-hook by id.
  * Records whose body didn't survive the VS side get swept by
- * [sweepStaleAfterLoad] on a delayed post-load tick.
+ * [sweepStaleAfterLoad] on the first level tick after the load.
  */
 @OptIn(GameTickOnly::class, VsBeta::class)
 object GamylanCageManager {
 
-    private val LOG = LogUtils.getLogger()
 
     /** Vertical offset from the captured entity's feet to the cage's
      *  hover destination — the body's actual world position. The fade
@@ -82,12 +80,6 @@ object GamylanCageManager {
     // Server thread only: the game time of each player's last cage hit, so a packet burst over many cages counts once.
     private val lastHitTick = HashMap<java.util.UUID, Long>()
 
-    /** Mass for the dynamic VS body. During the fade the body is
-     *  spring-locked at its hover position by [GamylanCageBodyForce]
-     *  (which also cancels gravity); once the fade completes the body
-     *  falls under VS2's gravity. */
-    private const val CAGE_BODY_MASS: Double = 1000.0
-
     /** Ticks between successive stage-degrade regens. The crystal
      *  regains [HP_REGEN_PER_STAGE] HP per interval — one damage stage
      *  (0..9) of the client crumble overlay every 3 s of quiet, rather
@@ -107,22 +99,10 @@ object GamylanCageManager {
      *  shell finishes appearing. */
     private const val FADE_TICKS: Long = 30L
 
-    /** Grace window between SERVER_LEVEL_LOAD and the stale-record
-     *  sweep. VS Core loads its bodies asynchronously — polling before
-     *  they're fully hydrated would nuke every persisted cage on
-     *  restart. 200 ticks (~10s) is well past the point VS reports
-     *  ready in practice. */
-    private const val STALE_SWEEP_GRACE_TICKS: Long = 200L
-
     /** Ticks a chunk stays loaded before its terrain counts as in physics. */
     private const val TERRAIN_SETTLE_TICKS: Long = 20L
 
-    /** Per-dimension deadline: at [gameTime] we sweep once, then clear
-     *  the entry. Populated by SERVER_LEVEL_LOAD, consumed by the
-     *  per-tick handler. */
-    private val staleSweepDeadlines: java.util.concurrent.ConcurrentHashMap<
-        net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level>, Long> =
-        java.util.concurrent.ConcurrentHashMap()
+    private val staleSweep = org.shipwrights.enderkinesis.util.PostLoadSweep()
 
     fun init() {
         // Intercept right-clicks on entities BEFORE entity.interact
@@ -155,12 +135,12 @@ object GamylanCageManager {
             GamylanCageNetwork.refreshViewer(player, player.serverLevel())
         }
         // Cages come into and go out of each player's view as they and the cages move.
-        TickEvent.SERVER_LEVEL_POST.register { level -> GamylanCageNetwork.tickViewers(level) }
+        onServerLevelPostTick { level -> GamylanCageNetwork.tickViewers(level) }
         dev.architectury.event.events.common.LifecycleEvent.SERVER_STOPPED.register { GamylanCageNetwork.clearViewers() }
         // Per-tick: flip cages past their fade-end into the fall state.
         // The phys-tick force loop reads `fadeComplete` to decide
         // whether to keep the body pinned or let gravity take over.
-        TickEvent.SERVER_LEVEL_POST.register(::tickCages)
+        onServerLevelPostTick(::tickCages)
         // Hydrate the in-memory registry from disk. VS Core bodies are
         // restored by VS itself with stable ids; we just need our
         // gameplay-state records back so the force loop, damage flow,
@@ -168,7 +148,7 @@ object GamylanCageManager {
         dev.architectury.event.events.common.LifecycleEvent.SERVER_LEVEL_LOAD.register { level ->
             val store = GamylanCagePersistence.forLevel(level)
             for (data in store.records.values) GamylanCageRegistry.restore(level, data)
-            staleSweepDeadlines[level.dimension()] = level.gameTime + STALE_SWEEP_GRACE_TICKS
+            staleSweep.schedule(level)
         }
         // VS2 phys-tick listener: counter-gravity + spring lock during
         // fade, then nothing once the fade completes.
@@ -217,7 +197,12 @@ object GamylanCageManager {
     private fun tickCages(level: ServerLevel) {
         val now = level.gameTime
         var dirty = false
+        val killY = level.bodyKillY()
         for (data in GamylanCageRegistry.snapshot(level)) {
+            if (cullFallen(level, data, killY)) {
+                dirty = true
+                continue
+            }
             // Impact damage accumulated on the phys thread since
             // the last drain. Applied here so HP mutation +
             // broadcastHp stay on the server thread.
@@ -256,7 +241,7 @@ object GamylanCageManager {
                 dirty = true
             }
         }
-        sweepStaleAfterLoad(level, now)
+        sweepStaleAfterLoad(level)
         if (GamylanCagePedestals.tick(level)) dirty = true
         if (dirty) GamylanCagePersistence.markDirty(level)
     }
@@ -573,7 +558,7 @@ object GamylanCageManager {
     /** Put the captured entity, the pedestal item and the held player items into the world at
      *  [at]. Shared by [breakCage] and the stale sweep, so no path removes a cage with its
      *  contents inside. */
-    private fun releaseContents(level: ServerLevel, data: GamylanCageData, at: Vector3d, velocity: Vector3dc) {
+    internal fun releaseContents(level: ServerLevel, data: GamylanCageData, at: Vector3d, velocity: Vector3dc) {
         val breakPos = at
         // m/s to blocks per tick. On a ship, VS2 takes the ship's motion out of this when the entity lands on it.
         val motion = Vec3(velocity.x() / 20.0, velocity.y() / 20.0, velocity.z() / 20.0)
@@ -625,12 +610,21 @@ object GamylanCageManager {
             net.minecraft.sounds.SoundSource.BLOCKS,
             1.0f, 1.0f,
         )
-        GamylanCagePedestals.forgetBody(level, data)
-        GamylanCageRegistry.remove(level, data.bodyId)
-        GamylanCageBodyForce.forgetBody(data.bodyId)
-        GamylanCageNetwork.broadcastRemoved(level, data.bodyId)
+        discardRecord(level, data)
         // Without this the invisible collision hull stays in physics and bumps entities off nothing.
-        level.deleteStandaloneBody(data.bodyId)
+        level.deleteBodyWhenLanded(data.bodyId)
+    }
+
+    private fun discardRecord(level: ServerLevel, data: GamylanCageData) = level.discardGamylanCage(data)
+
+    /** A cage under the Ygann kill plane leaves the game with its contents, like an item in the void.
+     *  Only live cages are in the registry, so a stored cage is never culled. */
+    private fun cullFallen(level: ServerLevel, data: GamylanCageData, killY: Double): Boolean {
+        val y = level.shipObjectWorld.loadedBodies.getById(data.bodyId)?.kinematics?.position?.y() ?: return false
+        if (!isBelowKillPlane(y, killY)) return false
+        discardRecord(level, data)
+        level.deleteBodyWhenLanded(data.bodyId)
+        return true
     }
 
     private fun snapshotAnimation(entity: LivingEntity): CompoundTag {
@@ -651,14 +645,6 @@ object GamylanCageManager {
         return tag
     }
 
-    /** Solid-box inertia of [CAGE_BODY_MASS] over the full extents of the crystal: width 2·rx, height 2·(midH + tipLen). */
-    private fun boxInertia(dims: Vector3d): Matrix3d {
-        val w = 2.0 * dims.x
-        val h = 2.0 * (dims.y + dims.z)
-        val k = CAGE_BODY_MASS / 12.0
-        return Matrix3d().identity().scale(k * (h * h + w * w), k * (w * w + w * w), k * (w * w + h * h))
-    }
-
     /** Create the cage's VS body as a DYNAMIC body. During the fade
      *  the [GamylanCageBodyForce] phys-tick listener counter-gravity +
      *  spring-locks it at [hoverPos] so it sits as if static; after
@@ -671,50 +657,17 @@ object GamylanCageManager {
     private fun tryCreateDynamicBody(
         level: ServerLevel, hoverPos: Vector3d, shapeDims: Vector3d,
         entityCullSize: Vector3d, isTribulla: Boolean, carrier: Ship?,
-    ): Long? {
-        return try {
-            val shipWorld = level.shipObjectWorld as? ServerShipWorld ?: return null
-            val body = shipWorld.createBody(
-                VsBodyCreateData(
-                    dimensionId = level.dimensionId,
-                    inertiaData = vsCore.newShipInertiaData(
-                        Vector3d(), CAGE_BODY_MASS,
-                        boxInertia(shapeDims),
-                    ),
-                    // A cage made on a ship moves with it from the first frame, as if fixed to it.
-                    kinematics = vsCore.newBodyKinematics(
-                        carrier?.pointVelocity(hoverPos, Vector3d()) ?: Vector3d(),
-                        carrier?.let { Vector3d(it.angularVelocity) } ?: Vector3d(),
-                        hoverPos, Quaterniond(), Vector3d(1.0), Vector3d(),
-                    ),
-                    collisionShape = if (isTribulla)
-                        SoderShape.newCompoundShape(entityCullSize)
-                    else
-                        GamylanCageShape.newCompoundShape(shapeDims),
-                    isStatic = false,
-                    collisionMask = -1,
-                    staticFrictionCoefficient = 0.3,
-                    dynamicFrictionCoefficient = 0.3,
-                    restitutionCoefficient = 0.1,
-                )
-            )
-            body.id
-        } catch (t: Throwable) {
-            LOG.warn("[ga'mylan] VS body creation failed at {}", hoverPos, t)
-            null
-        }
-    }
+    ): Long? = level.createCageBody(
+        shapeDims, entityCullSize, isTribulla, hoverPos, Quaterniond(),
+        // A cage made on a ship moves with it from the first frame, as if fixed to it.
+        carrier?.pointVelocity(hoverPos, Vector3d()) ?: Vector3d(),
+        carrier?.let { Vector3d(it.angularVelocity) } ?: Vector3d(),
+        Vector3d(1.0), isStatic = false,
+    )
 
-    /** Once per level, [STALE_SWEEP_GRACE_TICKS] after SERVER_LEVEL_LOAD:
-     *  drop any hydrated record whose VS body didn't survive the VS
-     *  side. Missing bodies would leave the record haunted — force loop
-     *  no-ops, damage packets no-op (no shape to raycast), the record
-     *  sits forever. */
-    private fun sweepStaleAfterLoad(level: ServerLevel, now: Long) {
-        val dim = level.dimension()
-        val deadline = staleSweepDeadlines[dim] ?: return
-        if (now < deadline) return
-        staleSweepDeadlines.remove(dim)
+    /** A record whose VS body did not survive would stay forever with no shape to hit or force to apply. */
+    private fun sweepStaleAfterLoad(level: ServerLevel) {
+        if (!staleSweep.isDue(level)) return
         val shipWorld = level.shipObjectWorld
         for (data in GamylanCageRegistry.snapshot(level)) {
             if (shipWorld.allBodies.getById(data.bodyId) == null) {
@@ -722,17 +675,14 @@ object GamylanCageManager {
                 // inventory or a pedestal item.
                 val at = carriedHover(level, data)
                 releaseContents(level, data, at, carrierVelocity(level, data, at))
-                GamylanCagePedestals.forgetBody(level, data)
-                GamylanCageRegistry.remove(level, data.bodyId)
-                GamylanCageBodyForce.forgetBody(data.bodyId)
-                GamylanCageNetwork.broadcastRemoved(level, data.bodyId)
+                discardRecord(level, data)
             }
         }
     }
 
     /** In singleplayer the JVM lives across worlds, and VS2 ids start again in each save. */
     fun clearSession() {
-        staleSweepDeadlines.clear()
+        staleSweep.clear()
         GamylanCageRegistry.clearSession()
         org.shipwrights.enderkinesis.body.GamylanCagePedestals.clearSession()
         org.shipwrights.enderkinesis.body.GamylanCageBodyForce.clearSession()

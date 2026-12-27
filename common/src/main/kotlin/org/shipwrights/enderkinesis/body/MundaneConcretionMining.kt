@@ -76,6 +76,8 @@ object MundaneConcretionMining {
         val local = body.kinematics.transform.toModel.transformPosition(Vector3d(eye.x, eye.y, eye.z))
         if (concretionDistance(local.x, local.y, local.z) * body.kinematics.scaling.x() > MAX_RANGE) return
         val cell = BlockPos.containing(centre.x(), centre.y(), centre.z())
+        // Vanilla's block-break gates: adventure mode (CanDestroy against the host block) and spawn protection.
+        if (player.blockActionRestricted(level, cell, player.gameMode.gameModeForPlayer) || !level.mayInteract(player, cell)) return
         if (player.abilities.instabuild) {
             breakApart(level, data, centre, cell, player, drops = false)
             return

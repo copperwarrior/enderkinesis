@@ -3,6 +3,8 @@ package org.shipwrights.enderkinesis.body
 import com.fasterxml.jackson.annotation.JsonCreator
 import com.fasterxml.jackson.annotation.JsonValue
 import com.fasterxml.jackson.databind.JsonNode
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
+import it.unimi.dsi.fastutil.longs.LongArrayList
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import java.io.ByteArrayInputStream
 import java.io.DataInput
@@ -10,10 +12,13 @@ import java.io.DataInputStream
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
+import net.minecraft.core.BlockPos
+import net.minecraft.core.SectionPos
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.Tag
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.saveddata.SavedData
 import org.joml.Quaterniond
 import org.joml.Vector3d
@@ -128,6 +133,9 @@ class MundaneConcretionData(val bodyId: Long, val dimId: String, val hold: Munda
 
     // Server thread only; transient, VS2 does not keep these joints across a reload.
     var jointId: Int? = null
+
+    /** The weld that VS carries through a jump. It becomes [jointId] when physics in the new dimension has it. */
+    var carriedJointId: Int? = null
     var jointPending = false
     var mined = 0f
     var lastHitTick = NEVER
@@ -183,8 +191,41 @@ class PendingConcretion(val originCell: Long, val x: Double, val y: Double, val 
 class MundaneConcretionSavedData : SavedData() {
     val pending: MutableList<PendingConcretion> = ArrayList()
 
-    /** A chunk that generates again after a crash must not give a second concretion. */
-    val usedCells = LongOpenHashSet()
+    /** A chunk that generates again after a crash must not give a second concretion. Only unsaved chunks need it. */
+    private val usedCells = LongOpenHashSet()
+
+    // Not saved: rebuilt from usedCells on load.
+    private val cellsByChunk = Long2ObjectOpenHashMap<LongArrayList>()
+
+    /** True when worldgen cell [cell] gave no concretion before; it then counts as used. */
+    fun useCell(cell: Long): Boolean {
+        if (!usedCells.add(cell)) return false
+        index(cell)
+        setDirty()
+        return true
+    }
+
+    /** Drops the used cells of [chunks] (ChunkPos longs): those chunks are on disk with their features, so they never generate again. */
+    fun pruneSaved(chunks: LongOpenHashSet) {
+        var pruned = false
+        val it = chunks.iterator()
+        while (it.hasNext()) {
+            val cells = cellsByChunk.remove(it.nextLong()) ?: continue
+            for (i in 0 until cells.size) usedCells.remove(cells.getLong(i))
+            pruned = true
+        }
+        if (pruned) setDirty()
+    }
+
+    private fun index(cell: Long) {
+        val chunk = ChunkPos.asLong(SectionPos.blockToSectionCoord(BlockPos.getX(cell)), SectionPos.blockToSectionCoord(BlockPos.getZ(cell)))
+        var cells = cellsByChunk.get(chunk)
+        if (cells == null) {
+            cells = LongArrayList(1)
+            cellsByChunk.put(chunk, cells)
+        }
+        cells.add(cell)
+    }
 
     override fun save(tag: CompoundTag): CompoundTag {
         tag.put(PENDING, ListTag().apply { for (spawn in pending) add(spawn.save()) })
@@ -206,7 +247,7 @@ class MundaneConcretionSavedData : SavedData() {
         private fun load(tag: CompoundTag): MundaneConcretionSavedData {
             val out = MundaneConcretionSavedData()
             for (node in tag.getList(PENDING, Tag.TAG_COMPOUND.toInt())) out.pending.add(PendingConcretion.load(node as CompoundTag))
-            for (cell in tag.getLongArray(USED)) out.usedCells.add(cell)
+            for (cell in tag.getLongArray(USED)) if (out.usedCells.add(cell)) out.index(cell)
             return out
         }
     }

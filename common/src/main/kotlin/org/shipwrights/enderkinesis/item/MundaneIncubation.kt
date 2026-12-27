@@ -31,6 +31,7 @@ import org.shipwrights.enderkinesis.spell.ElementalEnvironment
 import java.util.UUID
 import org.shipwrights.enderkinesis.registry.gemItem
 import org.shipwrights.enderkinesis.registry.shardItem
+import org.shipwrights.enderkinesis.util.onServerPostTick
 
 object MundaneIncubation {
     val S2C_STATE: ResourceLocation = EnderkinesisMod.id("mundane_incubation")
@@ -113,7 +114,7 @@ object MundaneIncubation {
     }
 
     fun init() {
-        TickEvent.SERVER_POST.register(TickEvent.Server { server ->
+        onServerPostTick(TickEvent.Server { server ->
             if (server.tickCount % STEP_TICKS != 0) return@Server
             val data = data(server)
             if (data.byPlayer.isEmpty()) return@Server

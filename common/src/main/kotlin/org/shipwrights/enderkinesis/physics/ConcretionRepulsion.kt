@@ -19,8 +19,8 @@ const val CONCRETION_REPEL_MAX_SHIPS = 512
 
 /**
  * N, the most push on one pair and on one ship. A 15-block village chain hangs at its 1.1 slack with a level pull of
- * about 66 kN (6.7 kN/m links), so 50 kN on its end only opens its sag a little: 1 cm stretch a link, 3 % of the break
- * force.
+ * about 66 kN (6.7 kN/m links), so 50 kN on its end only opens its sag a little: 1 mm stretch a link, 0.2 % of the
+ * break force.
  */
 const val CONCRETION_REPEL_MAX_FORCE = 5.0e4
 

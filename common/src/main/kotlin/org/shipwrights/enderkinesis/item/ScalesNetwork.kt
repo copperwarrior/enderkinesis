@@ -6,10 +6,15 @@ import net.minecraft.network.FriendlyByteBuf
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.level.ClipContext
+import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.HitResult
 import org.shipwrights.enderkinesis.EnderkinesisMod
 import org.shipwrights.enderkinesis.registry.EKItems
 import org.shipwrights.enderkinesis.body.GamylanCageRegistry
+import org.shipwrights.enderkinesis.body.MundaneConcretions
+import org.shipwrights.enderkinesis.body.concretionRayEnter
+import org.joml.Vector3d
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.core.api.bodies.ServerBaseVsBody
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
@@ -68,13 +73,45 @@ object ScalesNetwork {
     }
 
     private fun serverRaycastShip(player: ServerPlayer): LoadedServerShip? {
-        val level = player.level()
+        val hit = serverClip(player)
+        if (hit.type != HitResult.Type.BLOCK) return null
+        return player.level().getLoadedShipManagingPos(hit.blockPos) as? LoadedServerShip
+    }
+
+    private fun serverClip(player: ServerPlayer): BlockHitResult {
         val eye = player.getEyePosition(1f)
         val end = eye.add(player.getViewVector(1f).scale(REACH))
-        val ctx = ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player)
-        val hit = level.clip(ctx)
-        if (hit.type != HitResult.Type.BLOCK) return null
-        return level.getLoadedShipManagingPos(hit.blockPos) as? LoadedServerShip
+        return player.level().clip(ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
+    }
+
+    /**
+     * The nearest free Mundane Concretion on the crosshair ray nearer than [maxT]. A welded one is left out: its
+     * body takes the host's scale each tick and its weld is placed for that scale.
+     */
+    private fun serverRaycastConcretion(player: ServerPlayer, maxT: Double): ServerBaseVsBody? {
+        val level = player.level()
+        val concretions = MundaneConcretions.inVsDim(level.dimensionId) ?: return null
+        val eye = player.getEyePosition(1f)
+        val look = player.getViewVector(1f)
+        val bodies = level.shipObjectWorld.allBodies
+        val origin = Vector3d()
+        val dir = Vector3d()
+        var best: ServerBaseVsBody? = null
+        var bestT = maxT
+        for (data in concretions.values) {
+            if (!data.free) continue
+            val body = bodies.getById(data.bodyId) as? ServerBaseVsBody ?: continue
+            val toModel = body.kinematics.transform.toModel
+            // The body-frame ray keeps the world ray's parameter, so t stays a world distance at any scale.
+            toModel.transformPosition(origin.set(eye.x, eye.y, eye.z))
+            toModel.transformDirection(dir.set(look.x, look.y, look.z))
+            val t = concretionRayEnter(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z)
+            if (t in 0.0..bestT) {
+                bestT = t
+                best = body
+            }
+        }
+        return best
     }
 
     /** Server-side cage-body picker — ray-sphere test against every cage
@@ -124,14 +161,7 @@ object ScalesNetwork {
             clearActive(player)
             return
         }
-        if (ScalesManager.isDimensionBlacklisted(player)) {
-            player.displayClientMessage(
-                net.minecraft.network.chat.Component.translatable(
-                    "item.enderkinesis.staff_of_scales.blacklisted_dimension"
-                ), true,
-            )
-            return
-        }
+        if (ScalesManager.isDimensionBlacklisted(player)) return
         // Cage body picker runs FIRST — a cage in front of a
         // ship hull should win, same precedence rule the Wylland
         // Tome uses. The two cache maps are mutually exclusive
@@ -141,6 +171,15 @@ object ScalesNetwork {
             activeByPlayer.remove(player.uuid)
             activeBodyByPlayer[player.uuid] = body
             sendState(player, body.id, ScalesManager.getCurrentScale(body))
+            return
+        }
+        val clip = serverClip(player)
+        val shipT = if (clip.type == HitResult.Type.BLOCK) clip.location.distanceTo(player.getEyePosition(1f)) else REACH
+        val concretion = serverRaycastConcretion(player, shipT)
+        if (concretion != null) {
+            activeByPlayer.remove(player.uuid)
+            activeBodyByPlayer[player.uuid] = concretion
+            sendState(player, concretion.id, ScalesManager.getCurrentScale(concretion))
             return
         }
         val ship = serverRaycastShip(player)
@@ -211,7 +250,7 @@ object ScalesNetwork {
         // Advance any active reset tweens once per server-level tick. Runs
         // before COMMIT packets are processed in the same tick, so a held
         // right-click drag still wins last-write while the user is dragging.
-        TickEvent.SERVER_LEVEL_POST.register(
+        onServerLevelPostTick(
             TickEvent.ServerLevelTick { level -> ScalesManager.tickResetTweens(level) }
         )
     }

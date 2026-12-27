@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.client
 
-import dev.architectury.event.events.client.ClientTickEvent
 import net.minecraft.client.Minecraft
 import net.minecraft.sounds.SoundSource
 import org.shipwrights.enderkinesis.item.MundaneStoneItem
@@ -8,7 +7,7 @@ import org.shipwrights.enderkinesis.registry.EKSounds
 
 object MundaneStoneSounds {
     fun init() {
-        ClientTickEvent.CLIENT_POST.register { chokeSounds() }
+        onClientPostTick { chokeSounds() }
     }
 
     private fun chokeSounds() {

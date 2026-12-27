@@ -1,9 +1,11 @@
 package org.shipwrights.enderkinesis.body
 
 import com.mojang.logging.LogUtils
+import dev.architectury.event.events.common.ChunkEvent
 import dev.architectury.event.events.common.LifecycleEvent
 import dev.architectury.event.events.common.PlayerEvent
 import dev.architectury.networking.NetworkManager
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -17,6 +19,7 @@ import net.minecraft.tags.TagKey
 import net.minecraft.util.Mth
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.chunk.ChunkStatus
 import org.joml.Matrix3d
 import org.joml.Quaterniond
 import org.joml.Quaterniondc
@@ -28,11 +31,14 @@ import org.shipwrights.enderkinesis.dimension.isBelowKillPlane
 import org.shipwrights.enderkinesis.physics.ConcretionLift
 import org.shipwrights.enderkinesis.teleport.DimensionJump
 import org.shipwrights.enderkinesis.teleport.DimensionJumpListener
-import org.shipwrights.enderkinesis.util.PostLoadSweep
+import org.shipwrights.enderkinesis.util.RestoredBodies
+import org.shipwrights.enderkinesis.util.SavedJoints
 import org.shipwrights.enderkinesis.util.onServerLevelPostTick
+import org.shipwrights.enderkinesis.util.staticDebug // STATIC-DEBUG: strip
 import org.shipwrights.enderkinesis.util.TICKS_PER_SECOND
 import org.shipwrights.enderkinesis.util.ShipMoves
 import org.shipwrights.enderkinesis.util.hitboxMass
+import org.shipwrights.enderkinesis.util.retireJoint
 import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.bodies.ServerBaseVsBody
 import org.valkyrienskies.core.api.bodies.VsBodyCreateData
@@ -70,18 +76,34 @@ object MundaneConcretions {
     // Worldgen threads add; the server thread drains.
     private val spawnQueue = ConcurrentHashMap<ResourceKey<Level>, ConcurrentLinkedQueue<PendingConcretion>>()
 
+    // Any thread fires chunk saves (C2ME serializes off the server thread). ChunkPos longs, by level.
+    private val savedChunks = ConcurrentHashMap<ResourceKey<Level>, ConcurrentLinkedQueue<Long>>()
+
+    // Server thread only. Chunks saved before the last level save; pruned at the next one, so their write is on disk.
+    private val pruneDue = HashMap<ResourceKey<Level>, LongOpenHashSet>()
+
     // Server thread only.
     private val hosts = HostProbe()
     private val nearCaches = HashMap<String, OrbNear.Cache>()
     private val turn = Matrix3d()
     private val lastPushTick = HashMap<UUID, Long>()
 
-    private val bodyIndex = PostLoadSweep()
+    private val restored = RestoredBodies(MundaneConcretionHold::class.java)
 
     fun init() {
+        restored.init()
         LifecycleEvent.SERVER_LEVEL_LOAD.register { level -> restore(level) }
         // Fabric fires SERVER_LEVEL_SAVE after the SavedData write; SERVER_STOPPING runs before the final save.
-        LifecycleEvent.SERVER_LEVEL_SAVE.register { level -> parkSpawns(level) }
+        LifecycleEvent.SERVER_LEVEL_SAVE.register { level ->
+            parkSpawns(level)
+            pruneUsedCells(level)
+        }
+        ChunkEvent.SAVE_DATA.register(ChunkEvent.SaveData { chunk, level, _ ->
+            // From FEATURES on, the saved chunk holds its concretion feature and never generates it again.
+            if (chunk.status.isOrAfter(ChunkStatus.FEATURES)) {
+                savedChunks.computeIfAbsent(level.dimension()) { ConcurrentLinkedQueue() }.add(chunk.pos.toLong())
+            }
+        })
         LifecycleEvent.SERVER_STOPPING.register { server -> server.allLevels.forEach { parkSpawns(it) } }
         onServerLevelPostTick { level -> tick(level) }
         PlayerEvent.PLAYER_JOIN.register { player -> sendFullList(player) }
@@ -106,8 +128,10 @@ object MundaneConcretions {
         byDim.clear()
         anyHeld = false
         spawnQueue.clear()
+        savedChunks.clear()
+        pruneDue.clear()
         nearCaches.clear()
-        bodyIndex.clear()
+        restored.clear()
         lastPushTick.clear()
         hosts.level = null
         MundaneConcretionMining.clearSession()
@@ -165,16 +189,17 @@ object MundaneConcretions {
     private fun restore(level: ServerLevel) {
         byDim.computeIfAbsent(level.dimensionId) { ConcurrentHashMap() }.clear()
         refreshAnyHeld()
-        bodyIndex.schedule(level)
     }
 
     /** VS2 saves each concretion's [MundaneConcretionHold] with its body, so its own body list is the index. */
     private fun indexBodies(level: ServerLevel) {
-        if (!bodyIndex.isDue(level)) return
+        val bodies = restored.take(level)
+        if (bodies.isEmpty()) return
         val map = byDim.computeIfAbsent(level.dimensionId) { ConcurrentHashMap() }
-        for (body in level.shipObjectWorld.loadedBodies.getByDimension(level.dimensionId)) {
+        for (body in bodies) {
             val hold = body.getAttachment(MundaneConcretionHold::class.java) ?: continue
             if (hold.free && body.isStatic) {
+                staticDebug("Mundane.indexBodies free", body.id, false, level, body.dimension) // STATIC-DEBUG: strip
                 body.isStatic = false
             }
             val data = MundaneConcretionData(body.id, level.dimensionId, hold)
@@ -196,11 +221,24 @@ object MundaneConcretions {
         val queue = spawnQueue[level.dimension()] ?: return
         if (queue.isEmpty()) return
         val saved = MundaneConcretionSavedData.get(level)
-        while (true) {
-            val spawn = queue.poll() ?: break
-            if (saved.usedCells.add(spawn.originCell)) saved.pending.add(spawn)
+        // A size snapshot: worldgen threads keep adding while this drains; the rest park on the next tick.
+        repeat(queue.size) {
+            val spawn = queue.poll() ?: return
+            if (saved.useCell(spawn.originCell)) saved.pending.add(spawn)
             saved.setDirty()
         }
+    }
+
+    /** The double-spawn guard is for chunks that can generate again: a crash before their save. Saved chunks leave it. */
+    private fun pruneUsedCells(level: ServerLevel) {
+        val key = level.dimension()
+        val saved = MundaneConcretionSavedData.getIfPresent(level)
+        pruneDue.remove(key)?.let { saved?.pruneSaved(it) }
+        val queue = savedChunks[key] ?: return
+        val next = LongOpenHashSet()
+        // A size snapshot: chunk saves keep coming while this drains.
+        repeat(queue.size) { queue.poll()?.let { next.add(it) } }
+        if (saved != null && !next.isEmpty()) pruneDue[key] = next
     }
 
     private fun tick(level: ServerLevel) {
@@ -229,6 +267,7 @@ object MundaneConcretions {
             if (!data.free) {
                 tickHost(level, data, body, active)
             } else if (active && body.isStatic) {
+                staticDebug("Mundane.tick free", body.id, false, level, body.dimension) // STATIC-DEBUG: strip
                 body.isStatic = false
             }
         }
@@ -248,7 +287,7 @@ object MundaneConcretions {
             it.remove()
             made++
         }
-        saved.setDirty()
+        if (made > 0) saved.setDirty()
     }
 
     /** [join] is false for a unit wake, which joins the body itself. */
@@ -305,6 +344,7 @@ object MundaneConcretions {
         val data = get(level, bodyId) ?: return
         data.jointPending = false
         data.jointId = null
+        data.carriedJointId = null
         forget(level, data)
     }
 
@@ -359,6 +399,7 @@ object MundaneConcretions {
             level.deleteBodyWhenLanded(id)
             return null
         }
+        staticDebug("Mundane.createBody", id, true, level, body.dimension) // STATIC-DEBUG: strip
         body.setAttachment(hold)
         return id
     }
@@ -374,14 +415,16 @@ object MundaneConcretions {
         val p = data.inHost
         if (ship == null && !level.hasChunk(Mth.floor(p.x) shr 4, Mth.floor(p.z) shr 4)) return
         if (ship != null && active) ConcretionLift.hold(level, ship.id)
-        if (countTouchingHosts(p.x, p.y, p.z, turn.set(data.inHostRot), hosts) > 0) {
+        if (touchesHost(p.x, p.y, p.z, turn.set(data.inHostRot), hosts)) {
             if (ship == null) {
                 if (active && !body.isStatic) {
+                    staticDebug("Mundane.tickHost unhosted", body.id, true, level, body.dimension) // STATIC-DEBUG: strip
                     body.isStatic = true
                 }
             } else {
                 ensureJoint(level, data, body, ship, active)
                 if (active && data.jointId != null && body.isStatic) {
+                    staticDebug("Mundane.tickHost jointed host=${data.hostShipId} joint=${data.jointId}", body.id, false, level, body.dimension) // STATIC-DEBUG: strip
                     body.isStatic = false
                 }
             }
@@ -413,7 +456,7 @@ object MundaneConcretions {
         level: ServerLevel, data: MundaneConcretionData, body: ServerBaseVsBody, centre: Vector3dc, rotation: Quaterniondc, formerShip: Long,
     ) {
         hosts.anyHost = data.anyHost
-        if (formerShip != NO_SHIP && countTouchingHosts(centre.x(), centre.y(), centre.z(), turn.set(rotation), hosts) > 0) {
+        if (formerShip != NO_SHIP && touchesHost(centre.x(), centre.y(), centre.z(), turn.set(rotation), hosts)) {
             host(level, data, body, null, centre, rotation)
             return
         }
@@ -423,12 +466,13 @@ object MundaneConcretions {
             if (other.id == formerShip) continue
             val local = other.transform.worldToShip.transformPosition(centre, Vector3d())
             val localRotation = Quaterniond(other.transform.shipToWorldRotation).conjugate().mul(rotation)
-            if (countTouchingHosts(local.x, local.y, local.z, turn.set(localRotation), hosts) == 0) continue
+            if (!touchesHost(local.x, local.y, local.z, turn.set(localRotation), hosts)) continue
             host(level, data, body, other, local, localRotation)
             return
         }
         data.free = true
         data.hostShipId = NO_SHIP
+        staticDebug("Mundane.onHostShipMissing", body.id, false, level, body.dimension) // STATIC-DEBUG: strip
         body.isStatic = false
         rekey(level, data)
     }
@@ -441,6 +485,7 @@ object MundaneConcretions {
         data.inHost.set(inHost)
         data.inHostRot.set(inHostRot)
         data.clearPush()
+        staticDebug("Mundane.host newHost=${ship?.id}", body.id, ship == null, level, body.dimension) // STATIC-DEBUG: strip
         body.isStatic = ship == null
         rekey(level, data)
     }
@@ -456,17 +501,20 @@ object MundaneConcretions {
 
     /** Snaps the body to its place in the ship, then welds it there, as the cage does on its pedestal. */
     private fun ensureJoint(level: ServerLevel, data: MundaneConcretionData, body: ServerBaseVsBody, ship: Ship, active: Boolean) {
+        val carried = data.carriedJointId
+        if (carried != null) {
+            awaitCarried(level, data, body, ship, carried)
+            return
+        }
         if (data.jointId != null || data.jointPending) return
         // A joint to a body that physics has not seen yet fails in VS2, and a delete in between strands it.
         if (!level.isBodyLanded(data.bodyId)) return
-        val worldPos = ship.transform.shipToWorld.transformPosition(data.inHost, Vector3d())
-        val worldRot = Quaterniond(ship.transform.shipToWorldRotation).mul(data.inHostRot)
         // A waking body stays static; the release makes it dynamic with the weld already in place.
         if (active) {
+            staticDebug("Mundane.ensureJoint", body.id, false, level, body.dimension) // STATIC-DEBUG: strip
             body.isStatic = false
         }
-        // As the Shulker Strut lid: the body takes the host's scale, so it fills the same shipyard cells.
-        body.setTransform(worldPos, worldRot, Vector3d(ship.transform.shipToWorldScaling))
+        snapToHost(data, body, ship)
         val joint = VSFixedJoint(
             shipId0 = data.bodyId,
             pose0 = VSJointPose(Vector3d(), Quaterniond()),
@@ -486,21 +534,40 @@ object MundaneConcretions {
                 if (wanted && get(level, data.bodyId) === data && !data.free && data.hostShipId == shipId) {
                     data.jointId = id
                 } else {
-                    gtpa.removeJoint(id)
+                    level.retireJoint(id)
                 }
             }
         }
     }
 
+    // As the Shulker Strut lid: the body takes the host's scale, so it fills the same shipyard cells.
+    private fun snapToHost(data: MundaneConcretionData, body: ServerBaseVsBody, ship: Ship) = body.setTransform(
+        ship.transform.shipToWorld.transformPosition(data.inHost, Vector3d()),
+        Quaterniond(ship.transform.shipToWorldRotation).mul(data.inHostRot),
+        Vector3d(ship.transform.shipToWorldScaling),
+    )
+
+    /**
+     * VS restores a carried weld only when the ship's blocks are loaded, and nothing else holds the lump until then.
+     * A static hold would stop the moving ship at the moment the weld is back.
+     */
+    private fun awaitCarried(level: ServerLevel, data: MundaneConcretionData, body: ServerBaseVsBody, ship: Ship, id: Int) {
+        if (ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId).getJointById(id) != null) {
+            data.carriedJointId = null
+            data.jointId = id
+        } else if (SavedJoints.reclaim(level, id, data.bodyId, ship.id) < 0) {
+            data.carriedJointId = null
+        } else {
+            snapToHost(data, body, ship)
+        }
+    }
+
     private fun releaseJoint(level: ServerLevel, data: MundaneConcretionData) {
         data.jointPending = false
-        val id = data.jointId ?: return
+        val id = data.jointId ?: data.carriedJointId ?: return
         data.jointId = null
-        try {
-            ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId).removeJoint(id)
-        } catch (t: Throwable) {
-            LOG.warn("removeJoint({}) failed for mundane concretion {}", id, data.bodyId, t)
-        }
+        data.carriedJointId = null
+        level.retireJoint(id)
     }
 
     /** Server thread. Only a free lump moves; one in stone stays fixed. */
@@ -558,8 +625,7 @@ object MundaneConcretions {
     }
 
     /**
-     * Moves the records of jumping concretions to the new dimension, where the host tick welds each to the same
-     * ship again. A lump whose host jumps without it is set free where it stays.
+     * Moves the records of jumping concretions to the new dimension, with the weld that VS carries. A lump whose host jumps without it is set free where it stays.
      */
     object JumpCarry : DimensionJumpListener {
         override fun beforeJump(jump: DimensionJump) {
@@ -579,9 +645,11 @@ object MundaneConcretions {
     }
 
     private fun carry(jump: DimensionJump, map: MutableMap<Long, MundaneConcretionData>, data: MundaneConcretionData, free: Boolean) {
-        // VS drops every joint of a jumping group, so the weld id is stale; a pending weld drops itself in its callback.
+        // A pending weld drops itself in its callback. VS drops the weld to a host that stays.
+        val joint = if (free) null else data.jointId ?: data.carriedJointId
         data.jointPending = false
         data.jointId = null
+        data.carriedJointId = null
         map.remove(data.bodyId)
         MundaneConcretionNetwork.broadcastRemoved(jump.source, data.bodyId)
         if (free) {
@@ -590,11 +658,17 @@ object MundaneConcretions {
         }
         val bodyId = data.bodyId
         val hold = data.hold
-        jump.onArrival { dest -> arriveFromJump(dest, bodyId, hold) }
+        val hostShipId = data.hostShipId
+        val inHost = Vector3d(data.inHost)
+        jump.onArrival { dest ->
+            // From the saved copy, as the arrival can run more than once.
+            hold.inHost.set(jump.shifts.mapPoint(hostShipId, inHost))
+            arriveFromJump(dest, bodyId, hold, joint)
+        }
     }
 
-    /** False until the body is loaded in [dest]; the host tick there makes the weld. */
-    private fun arriveFromJump(dest: ServerLevel, bodyId: Long, hold: MundaneConcretionHold): Boolean {
+    /** False until the body is loaded in [dest]; the host tick there takes [joint] back, or welds again. */
+    private fun arriveFromJump(dest: ServerLevel, bodyId: Long, hold: MundaneConcretionHold, joint: Int?): Boolean {
         val world = dest.shipObjectWorld
         if (world.allBodies.getById(bodyId)?.dimension != dest.dimensionId) {
             LOG.warn("Mundane concretion {} left {} before its jump settled", bodyId, dest.dimensionId)
@@ -602,6 +676,7 @@ object MundaneConcretions {
         }
         if (world.loadedBodies.getById(bodyId) == null) return false
         val data = MundaneConcretionData(bodyId, dest.dimensionId, hold)
+        data.carriedJointId = joint
         data.unitKey = unitKeyFor(dest, data)
         add(dest, data)
         return true

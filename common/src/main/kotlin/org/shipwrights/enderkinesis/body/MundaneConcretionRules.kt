@@ -35,9 +35,13 @@ fun interface CellProbe {
 fun countTouchingHosts(cx: Double, cy: Double, cz: Double, rotation: Matrix3dc, host: CellProbe): Int =
     countCellsTouching(cx, cy, cz, rotation, CONCRETION_TOUCH_MARGIN, host)
 
+/** [countTouchingHosts] > 0, but stops at the first host cell. */
+fun touchesHost(cx: Double, cy: Double, cz: Double, rotation: Matrix3dc, host: CellProbe): Boolean =
+    anyCellTouching(cx, cy, cz, rotation, CONCRETION_TOUCH_MARGIN, host)
+
 /** True when every cell that the lump overlaps is a host, so worldgen hides it fully. */
 fun isEnclosed(cx: Double, cy: Double, cz: Double, rotation: Matrix3dc, host: CellProbe): Boolean =
-    countCellsTouching(cx, cy, cz, rotation, 0.0) { x, y, z -> !host.test(x, y, z) } == 0
+    !anyCellTouching(cx, cy, cz, rotation, 0.0) { x, y, z -> !host.test(x, y, z) }
 
 /** The lump goes with the moved host cells when they hold it at least as much as the cells that stay. */
 fun followsMovedHost(movedTouching: Int, stayingHosts: Int): Boolean =

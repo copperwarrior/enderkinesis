@@ -159,9 +159,8 @@ object GamylanCageBodyForce {
                     else -> return@forEachInVsDim   // free fall
                 }
 
-                // `applyBodyForce` expects a body-frame vector.
-                body.kinematics.rotation.transformInverse(force)
-                body.applyBodyForce(Vector3d(force), Vector3d())
+                // The mass is world mass; the Body variants would add s³ (force) and s⁵ (torque), so apply world vectors.
+                body.applyWorldForceToBodyPos(Vector3d(force), Vector3d())
 
                 // Rotation PD. Two flavours:
                 //   • **Tome grab** — full-3D PD toward the tome's
@@ -186,8 +185,7 @@ object GamylanCageBodyForce {
                         torque.y -= TOME_ROT_DAMPING * angVel.y()
                         torque.z -= TOME_ROT_DAMPING * angVel.z()
                         torque.mul(mass)
-                        curRot.transformInverse(torque)
-                        body.applyBodyTorque(Vector3d(torque))
+                        body.applyWorldTorque(Vector3d(torque))
                     }
                     pedestalActive && !jointed -> {
                         // Target's world-up = target.rotation * (0,1,0).
@@ -215,8 +213,7 @@ object GamylanCageBodyForce {
                         torque.y -= PEDESTAL_ROT_DAMPING * swingY
                         torque.z -= PEDESTAL_ROT_DAMPING * swingZ
                         torque.mul(mass)
-                        curRot.transformInverse(torque)
-                        body.applyBodyTorque(Vector3d(torque))
+                        body.applyWorldTorque(Vector3d(torque))
                     }
                 }
             }
@@ -224,25 +221,26 @@ object GamylanCageBodyForce {
     }
 
     /** Physics thread: queue damage only; the server tick drains it, so NBT and broadcasts stay on the MC thread.
-     *  Take `|v·n|`: VS2 does not fix which body is A. Speed is checked first, so resting contacts cost no lookups. */
+     *  The cage check comes first: PERSIST events of every resting pair arrive each step, with many substep points. */
     @Suppress("OPT_IN_USAGE") // CollisionEvent is @VsBeta
     private fun onCollision(event: CollisionEvent) {
-        var peakApproach = 0.0
-        for (contact in event.contactPoints) {
-            if (contact.separation > IMPACT_SEPARATION_EPSILON) continue
-            val v = contact.velocity
-            val n = contact.normal
-            val approach = Math.abs(v.x() * n.x() + v.y() * n.y() + v.z() * n.z())
-            if (approach < IMPACT_APPROACH_MIN_MPS) continue
-            if (approach > peakApproach) peakApproach = approach
-        }
-        if (peakApproach < IMPACT_SAFETY_SPEED_MPS) return
-
         val a = event.shipIdA
         val b = event.shipIdB
         val aIsCage = GamylanCageRegistry.isCageIn(event.dimensionId, a)
         val bIsCage = GamylanCageRegistry.isCageIn(event.dimensionId, b)
         if (!aIsCage && !bIsCage) return
+
+        var peakApproach = 0.0
+        for (contact in event.contactPoints) {
+            if (contact.separation > IMPACT_SEPARATION_EPSILON) continue
+            val v = contact.velocity
+            val n = contact.normal
+            // Normal points B to A and velocity is vA - vB, so a positive value is approach.
+            val approach = -(v.x() * n.x() + v.y() * n.y() + v.z() * n.z())
+            if (approach < IMPACT_APPROACH_MIN_MPS) continue
+            if (approach > peakApproach) peakApproach = approach
+        }
+        if (peakApproach < IMPACT_SAFETY_SPEED_MPS) return
 
         val effMass = reducedMass(event.physLevel.movableMass(a), event.physLevel.movableMass(b))
         val peakImpulse = effMass * peakApproach

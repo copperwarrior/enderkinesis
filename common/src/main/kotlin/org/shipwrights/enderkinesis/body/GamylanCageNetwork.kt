@@ -65,9 +65,9 @@ object GamylanCageNetwork {
         }
     }
 
-    /** The cage broke or went: clients that hold it show the shatter. */
-    fun broadcastRemoved(level: ServerLevel, bodyId: Long) {
-        val buf = encodeRemoved(bodyId, shatter = true)
+    /** The cage broke or went: clients that hold it show the shatter, unless [shatter] is false (a cage that went to storage). */
+    fun broadcastRemoved(level: ServerLevel, bodyId: Long, shatter: Boolean = true) {
+        val buf = encodeRemoved(bodyId, shatter)
         for (player in level.players()) {
             if (known[player.uuid]?.takeIf { it.dimension == level.dimension() }?.ids?.remove(bodyId) != true) continue
             NetworkManager.sendToPlayer(player, CAGE_REMOVED, FriendlyByteBuf(buf.copy()))

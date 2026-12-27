@@ -41,7 +41,7 @@ class StaffOfScalesItem(properties: Properties) : Item(properties) {
             // whichever hit.
             val shipId = clientRaycastShip(level, player)
             val cageBodyId = if (shipId == null) clientRaycastCageBody(player) else null
-            val handleId = shipId ?: cageBodyId
+            val handleId = clientRaycastConcretion(level, player) ?: shipId ?: cageBodyId
             if (handleId == null) return InteractionResultHolder.pass(stack)
             org.shipwrights.enderkinesis.client.ScalesClient.beginSession(handleId)
             val buf = FriendlyByteBuf(Unpooled.buffer())
@@ -61,6 +61,17 @@ class StaffOfScalesItem(properties: Properties) : Item(properties) {
         val entry = org.shipwrights.enderkinesis.client.GamylanCageRaytrace
             .findCageOnRay(eye, look, REACH) ?: return null
         return entry.bodyId
+    }
+
+    /** A Mundane Concretion nearer than any block on the crosshair ray; the server takes only a free one. */
+    private fun clientRaycastConcretion(level: Level, player: Player): Long? {
+        val clientLevel = level as? net.minecraft.client.multiplayer.ClientLevel ?: return null
+        val eye = player.getEyePosition(1f)
+        val look = player.getViewVector(1f)
+        val hit = level.clip(ClipContext(eye, eye.add(look.scale(REACH)), ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
+        val maxT = if (hit.type == HitResult.Type.BLOCK) hit.location.distanceTo(eye) else REACH
+        val client = org.shipwrights.enderkinesis.client.MundaneConcretionClient
+        return client.nearestOnRay(clientLevel, eye, look, maxT).takeIf { it != client.NONE }
     }
 
     override fun getUseDuration(stack: ItemStack): Int = Int.MAX_VALUE

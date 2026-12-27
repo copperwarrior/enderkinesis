@@ -1,13 +1,19 @@
 package org.shipwrights.enderkinesis.body
 
+import dev.architectury.event.events.common.TickEvent
+import it.unimi.dsi.fastutil.longs.LongArrayList
 import net.minecraft.server.level.ServerLevel
 import org.joml.Quaterniond
 import org.joml.Vector3d
 import org.joml.Vector3dc
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.mod.api.vsApi
 import org.valkyrienskies.mod.common.dimensionId
 import java.util.concurrent.ConcurrentHashMap
+import org.shipwrights.enderkinesis.dimension.bodyKillY
+import org.shipwrights.enderkinesis.dimension.isBelowKillPlane
 import org.shipwrights.enderkinesis.util.gravity
+import org.valkyrienskies.mod.common.shipObjectWorld
 import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.util.PhysTickOnly
 
@@ -37,6 +43,7 @@ object OrbBodyRegistry {
         OrbWorldData.get(level).put(bodyId, anchor)
         memMirror(level.dimensionId)[bodyId] = Vector3d(anchor)
         version++
+        level.bodyUnits.join(orbUnitKey(anchor), bodyId, OrbCodec, ownStatic = false)
         OrbBodyNetwork.broadcastAdded(level, bodyId, anchor)
     }
 
@@ -45,6 +52,7 @@ object OrbBodyRegistry {
         OrbWorldData.get(level).remove(bodyId)
         byDimension[level.dimensionId]?.remove(bodyId)
         version++
+        level.bodyUnits.leave(bodyId)
         OrbBodyNetwork.broadcastRemoved(level, bodyId)
     }
 
@@ -52,11 +60,15 @@ object OrbBodyRegistry {
         val data = OrbWorldData.get(level)
         val mirror = memMirror(level.dimensionId)
         mirror.clear()
+        val units = level.bodyUnits
         for ((id, anchor) in data.snapshot()) {
             mirror[id] = Vector3d(anchor)
+            units.join(orbUnitKey(anchor), id, OrbCodec, ownStatic = false)
         }
         version++
     }
+
+    fun anchorOf(level: ServerLevel, bodyId: Long): Vector3dc? = byDimension[level.dimensionId]?.get(bodyId)
 
     fun forEachIn(dimensionId: String, action: (Long, Vector3dc) -> Unit) {
         byDimension[dimensionId]?.forEach { (id, anchor) -> action(id, anchor) }
@@ -82,6 +94,30 @@ object OrbBodyRegistry {
 
     fun contains(level: ServerLevel, bodyId: Long): Boolean =
         OrbWorldData.get(level).contains(bodyId)
+
+    // Server thread only.
+    private val fallen = LongArrayList()
+
+    /** An orb pushed past its anchor pull range drifts without gravity, so it can cross the kill plane. Server thread. */
+    fun cullFallen(level: ServerLevel) {
+        val killY = level.bodyKillY()
+        if (killY == Double.NEGATIVE_INFINITY || level.gameTime % CULL_TICKS != 0L) return
+        val orbs = byDimension[level.dimensionId] ?: return
+        val bodies = level.shipObjectWorld.loadedBodies
+        fallen.clear()
+        for (id in orbs.keys) {
+            val y = bodies.getById(id)?.kinematics?.position?.y() ?: continue
+            if (isBelowKillPlane(y, killY)) fallen.add(id)
+        }
+        for (i in 0 until fallen.size) {
+            val id = fallen.getLong(i)
+            remove(level, id)
+            level.deleteBodyWhenLanded(id)
+        }
+        fallen.clear()
+    }
+
+    private const val CULL_TICKS = 20L
 
     private fun memMirror(dimensionId: String): MutableMap<Long, Vector3d> =
         byDimension.computeIfAbsent(dimensionId) { ConcurrentHashMap() }
@@ -130,7 +166,7 @@ object OrbGravityCanceller {
     /** The orbs that VS2 simulates now. The orb table has no upper limit (orbs are
      *  permanent), and most of its bodies are not loaded; a full pass at 60 Hz is the cost. */
     private class ActiveOrbs {
-        val ids = it.unimi.dsi.fastutil.longs.LongArrayList()
+        val ids = LongArrayList()
         val anchors = ArrayList<Vector3dc>()
         var framesToScan = 0
         var seenVersion = -1
@@ -147,6 +183,7 @@ object OrbGravityCanceller {
     fun register() {
         if (registered) return
         registered = true
+        onServerLevelPostTick(TickEvent.ServerLevelTick(OrbBodyRegistry::cullFallen))
         vsApi.physTickEvent.on { event, _ ->
             val physLevel = event.world
             val dim = physLevel.dimension
@@ -205,21 +242,17 @@ object OrbGravityCanceller {
                     }
                 }
 
-                // Only the *Body variants of the force API actually
-                // move our sphere bodies in this VS2 build, so we
-                // rotate world-frame force into body frame before
-                // applying.
-                body.kinematics.rotation.transformInverse(forceScratch)
-                body.applyBodyForce(forceScratch, Vector3d())
+                // The mass is world mass; Body variants would add s³ (force) and s⁵ (torque) on a scaled orb.
+                // VS2 queues the vector by reference, so pass a copy of the scratch.
+                body.applyWorldForceToBodyPos(Vector3d(forceScratch), Vector3d())
 
                 // Rotational PD control while the Tome holds the orb.
                 // Same algorithm as [WyllandTomeForceInducer]'s
                 // rotation branch but adapted to body API: compute the
                 // shortest-arc small-angle vector between the body's
                 // current rotation and the grab's ideal rotation, add
-                // PD damping against angular velocity, rotate the
-                // result into body frame, and apply via
-                // `applyBodyTorque`.
+                // PD damping against angular velocity, and apply the
+                // result as a world torque.
                 val idealRot = OrbGrabState.idealRotationFor(bodyId)
                 if (idealRot != null) {
                     val curRot = body.kinematics.rotation
@@ -237,8 +270,7 @@ object OrbGravityCanceller {
                     // the `R · I · R⁻¹` sandwich the ship inducer uses
                     // collapses to a scalar multiply).
                     torqueScratch.mul(mass)
-                    curRot.transformInverse(torqueScratch)
-                    body.applyBodyTorque(torqueScratch)
+                    body.applyWorldTorque(Vector3d(torqueScratch))
                 }
             }
         }

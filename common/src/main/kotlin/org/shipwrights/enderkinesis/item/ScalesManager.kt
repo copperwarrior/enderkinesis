@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.item
 
-import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
@@ -96,12 +95,7 @@ object ScalesManager {
      *  by-id lookup entirely (it returns null in some configurations even
      *  when `getLoadedShipManagingPos` resolves the same ship). */
     fun commitScaleOnShip(player: ServerPlayer, ship: LoadedServerShip, requestedScale: Double) {
-        if (isDimensionBlacklisted(player)) {
-            player.displayClientMessage(
-                Component.translatable("item.enderkinesis.staff_of_scales.blacklisted_dimension"), true,
-            )
-            return
-        }
+        if (isDimensionBlacklisted(player)) return
         if (!isReachable(player, ship)) {
             return
         }
@@ -115,12 +109,7 @@ object ScalesManager {
      *  1.0 (within ε), the dimension is blacklisted, or the ship is out of
      *  reach. */
     fun startResetTween(player: ServerPlayer, ship: LoadedServerShip) {
-        if (isDimensionBlacklisted(player)) {
-            player.displayClientMessage(
-                Component.translatable("item.enderkinesis.staff_of_scales.blacklisted_dimension"), true,
-            )
-            return
-        }
+        if (isDimensionBlacklisted(player)) return
         if (!isReachable(player, ship)) {
             return
         }
@@ -181,12 +170,7 @@ object ScalesManager {
      *  scaling in one call. Position / rotation are preserved; only
      *  scaling changes. */
     fun commitScaleOnBody(player: ServerPlayer, body: ServerBaseVsBody, requestedScale: Double) {
-        if (isDimensionBlacklisted(player)) {
-            player.displayClientMessage(
-                Component.translatable("item.enderkinesis.staff_of_scales.blacklisted_dimension"), true,
-            )
-            return
-        }
+        if (isDimensionBlacklisted(player)) return
         val newScale = requestedScale.coerceIn(MIN_SCALE, MAX_SCALE)
         val tf = body.kinematics.transform
         body.setTransform(tf.position, tf.rotation, Vector3d(newScale, newScale, newScale))

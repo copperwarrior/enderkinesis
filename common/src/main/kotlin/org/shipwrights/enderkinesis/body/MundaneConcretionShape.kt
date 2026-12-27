@@ -151,7 +151,17 @@ val concretionBodyShape: CompoundBodyShapeData by lazy {
  * Counts the cells within [margin] of any box of the lump that pass [probe]. [rotation] turns body axes into the
  * frame of the centre. At most 125 cells, since the bounding radius plus margin is under 2.
  */
-fun countCellsTouching(cx: Double, cy: Double, cz: Double, rotation: Matrix3dc, margin: Double, probe: CellProbe): Int {
+fun countCellsTouching(cx: Double, cy: Double, cz: Double, rotation: Matrix3dc, margin: Double, probe: CellProbe): Int =
+    cellsTouching(cx, cy, cz, rotation, margin, probe, firstOnly = false)
+
+/** [countCellsTouching] > 0, but stops at the first cell. */
+fun anyCellTouching(cx: Double, cy: Double, cz: Double, rotation: Matrix3dc, margin: Double, probe: CellProbe): Boolean =
+    cellsTouching(cx, cy, cz, rotation, margin, probe, firstOnly = true) > 0
+
+@Suppress("LongParameterList") // The lump pose, the margin, the probe and the stop rule.
+private fun cellsTouching(
+    cx: Double, cy: Double, cz: Double, rotation: Matrix3dc, margin: Double, probe: CellProbe, firstOnly: Boolean,
+): Int {
     require(margin in 0.0..0.5) { "margin must be in 0..0.5, was $margin" }
     val reach = CONCRETION.boundingRadius + margin
     var count = 0
@@ -161,7 +171,10 @@ fun countCellsTouching(cx: Double, cy: Double, cz: Double, rotation: Matrix3dc, 
     for (x in floor(cx - reach).toInt()..floor(cx + reach).toInt()) {
         for (y in floor(cy - reach).toInt()..floor(cy + reach).toInt()) {
             for (z in floor(cz - reach).toInt()..floor(cz + reach).toInt()) {
-                if (boxesOverlapCell(cx, cy, cz, rotation, turns, x, y, z, margin) && probe.test(x, y, z)) count++
+                if (boxesOverlapCell(cx, cy, cz, rotation, turns, x, y, z, margin) && probe.test(x, y, z)) {
+                    count++
+                    if (firstOnly) return count
+                }
             }
         }
     }

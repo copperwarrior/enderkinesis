@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.client
 
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.VertexConsumer
-import dev.architectury.event.events.client.ClientTickEvent
 import java.util.concurrent.CopyOnWriteArrayList
 import net.minecraft.client.Camera
 import net.minecraft.client.Minecraft
@@ -106,7 +105,7 @@ object GamylanCageShatter {
     fun init() {
         if (ticking) return
         ticking = true
-        ClientTickEvent.CLIENT_LEVEL_POST.register { level -> tick(level) }
+        onClientLevelPostTick { level -> tick(level) }
     }
 
     fun isEmpty(): Boolean = states.isEmpty()

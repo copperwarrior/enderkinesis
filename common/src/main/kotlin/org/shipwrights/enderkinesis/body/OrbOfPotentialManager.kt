@@ -4,7 +4,9 @@ import net.minecraft.core.BlockPos
 import net.minecraft.server.level.ServerLevel
 import org.joml.Matrix3d
 import org.joml.Quaterniond
+import org.joml.Quaterniondc
 import org.joml.Vector3d
+import org.joml.Vector3dc
 import org.valkyrienskies.core.api.bodies.VsBodyCreateData
 import org.valkyrienskies.core.api.world.ServerShipWorld
 import org.valkyrienskies.mod.common.dimensionId
@@ -42,9 +44,18 @@ object OrbOfPotentialManager {
     /** Create a non-ship [VsBody] with sphere collision centred on
      *  [pos] (block-centre offset). Returns the new body id, or null
      *  if VS2's ship world wasn't available (very early load). */
-    fun spawnAt(level: ServerLevel, pos: BlockPos): Long? {
+    fun spawnAt(level: ServerLevel, pos: BlockPos): Long? =
+        createBody(level, Vector3d(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5), Quaterniond(), Vector3d(), Vector3d(), isStatic = false)
+
+    fun createBody(
+        level: ServerLevel,
+        position: Vector3dc,
+        rotation: Quaterniondc,
+        velocity: Vector3dc,
+        angularVelocity: Vector3dc,
+        isStatic: Boolean,
+    ): Long? {
         val shipWorld = level.shipObjectWorld as? ServerShipWorld ?: return null
-        val centre = Vector3d(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5)
         val body = shipWorld.createBody(
             VsBodyCreateData(
                 // VS2's `Level.dimensionId` is `registry:namespace:path` —
@@ -61,21 +72,21 @@ object OrbOfPotentialManager {
                     Matrix3d().identity().scale(MASS) // diagonal MOI
                 ),
                 kinematics = vsCore.newBodyKinematics(
-                    Vector3d(),                       // velocity
-                    Vector3d(),                       // angular velocity
-                    centre,                           // world position
-                    Quaterniond(),                    // identity rotation
+                    Vector3d(velocity),
+                    Vector3d(angularVelocity),
+                    Vector3d(position),
+                    Quaterniond(rotation),
                     Vector3d(1.0),                    // unit scale
                     Vector3d(),                       // positionInModel
                 ),
                 collisionShape = vsCore.newSphereBodyShape(SPHERE_RADIUS),
-                // Dynamic body. Gravity gets cancelled per phys tick by
+                // Gravity gets cancelled per phys tick by
                 // [OrbGravityCanceller], which subscribes to
                 // `vsApi.physTickEvent` and applies an upward force of
                 // `mass * gravity` to every body in [OrbBodyRegistry].
                 // The body still responds to other forces (collisions,
                 // future interactions) — only gravity is suppressed.
-                isStatic = false,
+                isStatic = isStatic,
                 collisionMask = -1,                   // collide with everything
                 staticFrictionCoefficient = 0.3,
                 dynamicFrictionCoefficient = 0.3,

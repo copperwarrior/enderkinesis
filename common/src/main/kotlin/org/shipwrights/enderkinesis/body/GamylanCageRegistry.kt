@@ -1,13 +1,14 @@
 package org.shipwrights.enderkinesis.body
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.resources.ResourceKey
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.Level
 
 /**
- * Server-side per-dimension registry of Wand-of-Ga'Mylan cages keyed by
- * their VS body ID. Live cache; [GamylanCagePersistence] is the on-disk
+ * Server-side per-dimension registry of the LIVE Wand-of-Ga'Mylan cages keyed by
+ * their VS body ID. A stored cage is in no registry. Live cache; [GamylanCagePersistence] is the on-disk
  * source of truth. Mutations that need to survive a restart go through
  * [add] / [remove] (which mark the SavedData dirty) — record fields
  * that mutate in place (hp, fadeComplete, lastDamageTick, droppedItems)
@@ -25,19 +26,36 @@ object GamylanCageRegistry {
     private val byDimension: ConcurrentHashMap<ResourceKey<Level>, ConcurrentHashMap<Long, GamylanCageData>> =
         ConcurrentHashMap()
 
+    // The physics thread asks for every collision event: no Long boxing. Rebuilt whole on each change, read lock-free.
+    @Volatile
+    private var idsByVsDim: Map<String, LongOpenHashSet> = emptyMap()
+
+    @Synchronized
+    private fun publishIds() {
+        val out = HashMap<String, LongOpenHashSet>()
+        for (map in byDimension.values) {
+            for ((id, data) in map) out.getOrPut(data.dimId) { LongOpenHashSet() }.add(id)
+        }
+        idsByVsDim = out
+    }
+
     fun add(level: ServerLevel, data: GamylanCageData) {
         byDimension.computeIfAbsent(level.dimension()) { ConcurrentHashMap() }[data.bodyId] = data
+        publishIds()
         val store = GamylanCagePersistence.forLevel(level)
-        store.records[data.bodyId] = data
+        store.records[data.key] = data
         store.setDirty()
+        level.bodyUnits.join(gamylanUnitKey(data.key), data.bodyId, GamylanCageCodec)
     }
 
     fun remove(level: ServerLevel, bodyId: Long): GamylanCageData? {
         val removed = byDimension[level.dimension()]?.remove(bodyId)
         if (removed != null) {
+            publishIds()
             val store = GamylanCagePersistence.forLevel(level)
-            store.records.remove(bodyId)
+            store.records.remove(removed.key)
             store.setDirty()
+            level.bodyUnits.leave(bodyId)
         }
         return removed
     }
@@ -47,6 +65,8 @@ object GamylanCageRegistry {
      *  store — the records were just read from disk. */
     fun restore(level: ServerLevel, data: GamylanCageData) {
         byDimension.computeIfAbsent(level.dimension()) { ConcurrentHashMap() }[data.bodyId] = data
+        publishIds()
+        level.bodyUnits.join(gamylanUnitKey(data.key), data.bodyId, GamylanCageCodec)
     }
 
     fun get(level: ServerLevel, bodyId: Long): GamylanCageData? {
@@ -66,12 +86,7 @@ object GamylanCageRegistry {
     }
 
     /** Off-thread safe: the VS2 physics thread calls it and holds no MC locks. */
-    fun isCageIn(vsDimId: String, bodyId: Long): Boolean {
-        for (map in byDimension.values) {
-            if (map[bodyId]?.dimId == vsDimId) return true
-        }
-        return false
-    }
+    fun isCageIn(vsDimId: String, bodyId: Long): Boolean = idsByVsDim[vsDimId]?.contains(bodyId) == true
 
     /** Off-thread safe: the VS2 physics thread calls it and holds no MC locks. */
     fun forEachInVsDim(vsDimId: String, action: (GamylanCageData) -> Unit) {
@@ -85,5 +100,6 @@ object GamylanCageRegistry {
     /** In singleplayer the JVM lives across worlds, and VS2 ids start again in each save. */
     fun clearSession() {
         byDimension.clear()
+        publishIds()
     }
 }

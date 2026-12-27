@@ -46,6 +46,13 @@ object MundaneConcretionRenderer {
     private val turn = Quaternionf()
     private val lightCache = Long2LongOpenHashMap().apply { defaultReturnValue(NO_LIGHT) }
 
+    /** Client thread, which is the render thread: the cache must not outlive the client id set. */
+    fun forgetLight(id: Long) {
+        lightCache.remove(id)
+    }
+
+    fun clearLight() = lightCache.clear()
+
     /** Called from the Ga'Mylan cage hook, after the translucent pass; the hook flushes the buffers after. */
     fun render(poseStack: PoseStack, camera: Camera) {
         if (MundaneConcretionClient.ids.isEmpty()) return

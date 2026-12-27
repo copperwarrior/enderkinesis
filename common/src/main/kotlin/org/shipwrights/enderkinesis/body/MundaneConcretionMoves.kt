@@ -1,5 +1,6 @@
 package org.shipwrights.enderkinesis.body
 
+import org.shipwrights.enderkinesis.util.staticDebug // STATIC-DEBUG: strip
 import net.minecraft.core.BlockPos
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.server.level.ServerLevel
@@ -76,6 +77,7 @@ fun registerMundaneConcretionAssembly() {
             MundaneConcretions.moveToShip(event.level, data, ship.id, inShip, Quaterniond(data.inHostRot))
             // Static bodies do not follow a joint; the weld comes on the next tick.
             (event.level.shipObjectWorld.allBodies.getById(id) as? ServerBaseVsBody)?.let {
+                staticDebug("MundaneMoves.paste shipId=${ship.id}", id, false, event.level, it.dimension) // STATIC-DEBUG: strip
                 it.isStatic = false
             }
         }

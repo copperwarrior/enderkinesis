@@ -4,6 +4,8 @@ import dev.architectury.networking.NetworkManager
 import io.netty.buffer.Unpooled
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import net.minecraft.client.Minecraft
+import net.minecraft.client.multiplayer.ClientLevel
+import net.minecraft.core.BlockPos
 import net.minecraft.network.FriendlyByteBuf
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.level.Level
@@ -43,6 +45,7 @@ object MundaneConcretionClient {
             val id = buf.readLong()
             Minecraft.getInstance().execute {
                 ids.remove(id)
+                MundaneConcretionRenderer.forgetLight(id)
                 nearCache.invalidate()
             }
         }
@@ -50,6 +53,7 @@ object MundaneConcretionClient {
             val list = LongArray(buf.readVarInt()) { buf.readLong() }
             Minecraft.getInstance().execute {
                 ids.clear()
+                MundaneConcretionRenderer.clearLight()
                 for (id in list) ids.add(id)
                 nearCache.invalidate()
             }
@@ -65,11 +69,30 @@ object MundaneConcretionClient {
      */
     @JvmStatic
     fun tryMine(eye: Vec3, look: Vec3, vanillaHit: HitResult?): Boolean {
-        if (ids.isEmpty()) return false
         val level = Minecraft.getInstance().level ?: return false
+        val best = nearestOnRay(level, eye, look, MAX_REACH)
+        if (best == NONE) return false
+        val bestT = hitT
+        // A Great Chain hit is a MISS that still hides what is behind it.
+        val blocker = vanillaHit?.takeIf { it.type != HitResult.Type.MISS || it is GreatChainHitResult }
+        if (blocker != null && eye.distanceTo(blocker.location) < bestT) return false
+        // The same gate as the server: a refused hit still takes the attack, so the block behind the lump is not hit.
+        if (mineRestricted(level, best)) return true
+        val buf = FriendlyByteBuf(Unpooled.buffer())
+        buf.writeLong(best)
+        NetworkManager.sendToServer(MundaneConcretionNetwork.MINE, buf)
+        return true
+    }
+
+    // Ray parameter of the last [nearestOnRay] hit; client thread only.
+    private var hitT = 0.0
+
+    /** The id of the nearest concretion near a player that the ray meets within [maxT], or [NONE]. Client thread only. */
+    fun nearestOnRay(level: ClientLevel, eye: Vec3, look: Vec3, maxT: Double): Long {
+        if (ids.isEmpty()) return NONE
         val bodies = level.shipObjectWorld.allBodies
         var best = NONE
-        var bestT = MAX_REACH
+        var bestT = maxT
         for (id in near(level)) {
             val toModel = bodies.getById(id)?.renderTransform?.toModel ?: continue
             // The body-frame ray keeps the world ray's parameter, so t stays a world distance at any scale.
@@ -81,14 +104,17 @@ object MundaneConcretionClient {
                 best = id
             }
         }
-        if (best == NONE) return false
-        // A Great Chain hit is a MISS that still hides what is behind it.
-        val blocker = vanillaHit?.takeIf { it.type != HitResult.Type.MISS || it is GreatChainHitResult }
-        if (blocker != null && eye.distanceTo(blocker.location) < bestT) return false
-        val buf = FriendlyByteBuf(Unpooled.buffer())
-        buf.writeLong(best)
-        NetworkManager.sendToServer(MundaneConcretionNetwork.MINE, buf)
-        return true
+        hitT = bestT
+        return best
+    }
+
+    private fun mineRestricted(level: ClientLevel, id: Long): Boolean {
+        val mc = Minecraft.getInstance()
+        val player = mc.player ?: return true
+        val mode = mc.gameMode?.playerMode ?: return true
+        val toWorld = level.shipObjectWorld.allBodies.getById(id)?.renderTransform?.toWorld ?: return true
+        val centre = toWorld.transformPosition(rayOrigin.set(0.0, 0.0, 0.0))
+        return player.blockActionRestricted(level, BlockPos.containing(centre.x, centre.y, centre.z), mode)
     }
 
     /** For the local player only, at most once for each client tick; the server checks that the lump is free and near. */
@@ -106,5 +132,5 @@ object MundaneConcretionClient {
         NetworkManager.sendToServer(MundaneConcretionNetwork.PUSH, buf)
     }
 
-    private const val NONE = Long.MIN_VALUE
+    const val NONE = Long.MIN_VALUE
 }
