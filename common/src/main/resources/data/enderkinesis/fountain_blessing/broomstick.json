@@ -1,0 +1,6 @@
+{
+  "ingredient": { "item": "enderkinesis:broomstick" },
+  "outcomes": [
+    { "type": "enchant", "enchantments": { "enderkinesis:love_of_the_mother": 1 } }
+  ]
+}

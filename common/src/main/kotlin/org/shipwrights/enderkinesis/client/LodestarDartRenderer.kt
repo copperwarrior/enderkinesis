@@ -38,6 +38,8 @@ class LodestarDartRenderer(ctx: EntityRendererProvider.Context) :
     ) {
         pose.pushPose()
         val f2 = entity.tickCount.toFloat() + partialTick
+        val scale = entity.dartScale
+        pose.scale(scale, scale, scale)
         pose.translate(0f, 0.15f, 0f)
         pose.mulPose(Axis.YP.rotationDegrees(Mth.sin(f2 * 0.1f) * 180.0f))
         pose.mulPose(Axis.XP.rotationDegrees(Mth.cos(f2 * 0.1f) * 180.0f))

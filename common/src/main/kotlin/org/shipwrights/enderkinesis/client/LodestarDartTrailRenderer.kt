@@ -12,6 +12,7 @@ import net.minecraft.world.phys.Vec3
 import org.joml.Matrix3f
 import org.joml.Matrix4f
 import org.shipwrights.enderkinesis.entity.LodestarDartEntity
+import org.shipwrights.enderkinesis.entity.dartTrailSpacing
 import org.valkyrienskies.mod.common.getShipManagingPos
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -42,7 +43,6 @@ object LodestarDartTrailRenderer {
      *  flew through the world. */
     private data class Drop(val pos: Vec3, val createdAtTick: Long)
 
-    private const val DROP_SPACING: Double = 0.4
     private const val LIFETIME_TICKS: Long = 12
     private const val BOX_HALF_EXTENT: Double = 0.06
 
@@ -67,7 +67,7 @@ object LodestarDartTrailRenderer {
      *  spars stay the visual lead and the glow reads as a soft interior fill. */
     private const val FACE_GLOW_ALPHA_SCALE: Float = 0.25f
 
-    private const val MAX_DROPS: Int = 80
+    private const val MAX_DROPS: Int = 256
 
     private var scratchRightX = DoubleArray(MAX_DROPS)
     private var scratchRightY = DoubleArray(MAX_DROPS)
@@ -133,13 +133,14 @@ object LodestarDartTrailRenderer {
         val oldBlockPos = BlockPos.containing(entity.xOld, entity.yOld, entity.zOld)
         val oldShip = level.getShipManagingPos(oldBlockPos)
 
+        val lift = 0.15 * entity.dartScale
         val rawCur = if (oldShip != null) {
             // xOld is shipyard — drop the lerp, take the current world frame as-is.
-            Vec3(entity.x, entity.y + 0.15, entity.z)
+            Vec3(entity.x, entity.y + lift, entity.z)
         } else {
             Vec3(
                 Mth.lerp(partialTicks.toDouble(), entity.xOld, entity.x),
-                Mth.lerp(partialTicks.toDouble(), entity.yOld, entity.y) + 0.15,
+                Mth.lerp(partialTicks.toDouble(), entity.yOld, entity.y) + lift,
                 Mth.lerp(partialTicks.toDouble(), entity.zOld, entity.z),
             )
         }
@@ -147,7 +148,7 @@ object LodestarDartTrailRenderer {
 
         val trail = trails.getOrPut(entity.id) { ArrayDeque() }
         val lastDrop = trail.lastOrNull()
-        if (lastDrop == null || lastDrop.pos.distanceTo(rawCur) >= DROP_SPACING) {
+        if (lastDrop == null || lastDrop.pos.distanceTo(rawCur) >= dartTrailSpacing(entity.dartScale)) {
             trail.addLast(drop)
             while (trail.size > MAX_DROPS) trail.removeFirst()
         }
@@ -210,7 +211,7 @@ object LodestarDartTrailRenderer {
             }
         }
 
-        val he = BOX_HALF_EXTENT
+        val he = BOX_HALF_EXTENT * entity.dartScale
 
         // **Pass 1 — face glow.** All face glow writes finish before any line write
         // begins, so the buffer-source's fallback BufferBuilder stays in FACE_GLOW

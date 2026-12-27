@@ -5,7 +5,7 @@ import net.minecraft.client.particle.Particle
 import net.minecraft.client.particle.ParticleProvider
 import net.minecraft.client.particle.SimpleAnimatedParticle
 import net.minecraft.client.particle.SpriteSet
-import net.minecraft.core.particles.SimpleParticleType
+import org.shipwrights.enderkinesis.entity.MissileBurstOptions
 
 /**
  * 1:1 port of vanilla `FireworkParticles$SparkParticle` minus the trail/twinkle
@@ -32,11 +32,12 @@ class MissileBurstSparkParticle(
     x: Double, y: Double, z: Double,
     vx: Double, vy: Double, vz: Double,
     sprites: SpriteSet,
-) : SimpleAnimatedParticle(level, x, y, z, sprites, SPARK_GRAVITY) {
+    burstScale: Float,
+) : SimpleAnimatedParticle(level, x, y, z, sprites, SPARK_GRAVITY * burstScale) {
 
     init {
         xd = vx; yd = vy; zd = vz
-        scale(0.75f)
+        scale(0.75f * burstScale)
         lifetime = LIFETIME_BASE + random.nextInt(LIFETIME_JITTER)
         setSpriteFromAge(sprites)
         setColor(OUTLINE_COLOR)
@@ -44,12 +45,12 @@ class MissileBurstSparkParticle(
         alpha = 0.99f
     }
 
-    class Provider(private val sprites: SpriteSet) : ParticleProvider<SimpleParticleType> {
+    class Provider(private val sprites: SpriteSet) : ParticleProvider<MissileBurstOptions> {
         override fun createParticle(
-            type: SimpleParticleType, level: ClientLevel,
+            options: MissileBurstOptions, level: ClientLevel,
             x: Double, y: Double, z: Double,
             vx: Double, vy: Double, vz: Double,
-        ): Particle = MissileBurstSparkParticle(level, x, y, z, vx, vy, vz, sprites)
+        ): Particle = MissileBurstSparkParticle(level, x, y, z, vx, vy, vz, sprites, options.scale)
     }
 
     companion object {

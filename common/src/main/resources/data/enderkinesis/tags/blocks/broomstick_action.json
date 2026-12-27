@@ -1,0 +1,24 @@
+{
+  "replace": false,
+  "values": [
+    "#minecraft:cauldrons",
+    "#minecraft:candles",
+    "#minecraft:candle_cakes",
+    "#minecraft:redstone_ores",
+    "minecraft:cake",
+    "minecraft:cave_vines",
+    "minecraft:cave_vines_plant",
+    "minecraft:composter",
+    "minecraft:note_block",
+    "minecraft:pumpkin",
+    "minecraft:redstone_wire",
+    "minecraft:repeater",
+    "minecraft:respawn_anchor",
+    "minecraft:sweet_berry_bush",
+    "minecraft:tnt",
+    "enderkinesis:crystal_pedestal",
+    "enderkinesis:ichaeric_ink_jar",
+    "enderkinesis:jar_receptacle",
+    "enderkinesis:sselith_bookshelf"
+  ]
+}

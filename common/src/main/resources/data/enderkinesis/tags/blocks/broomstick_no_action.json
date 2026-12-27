@@ -1,0 +1,22 @@
+{
+  "replace": false,
+  "values": [
+    "#enderkinesis:broomstick_lamps",
+    "#enderkinesis:broomstick_seats",
+    "#enderkinesis:broomstick_brush",
+    "#minecraft:banners",
+    "minecraft:calibrated_sculk_sensor",
+    "minecraft:conduit",
+    "minecraft:decorated_pot",
+    "minecraft:sculk_catalyst",
+    "minecraft:sculk_sensor",
+    "minecraft:sculk_shrieker",
+    "minecraft:spawner",
+    "minecraft:suspicious_gravel",
+    "minecraft:suspicious_sand",
+    "enderkinesis:aether_pad",
+    "enderkinesis:void_harness",
+    "enderkinesis:willfaer_lantern",
+    "enderkinesis:willfaer_torch"
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "layout": "enderkinesis:rituals/broomstick",
+  "center": {
+    "block": "enderkinesis:heart_candle"
+  },
+  "trigger": {
+    "type": "enderkinesis:light"
+  },
+  "effect": {
+    "type": "enderkinesis:broomstick",
+    "lamp": "#enderkinesis:broomstick_lamps",
+    "tail": "#enderkinesis:broomstick_brush",
+    "min_length": 5,
+    "max_length": 15.0,
+    "max_width": 3.0,
+    "shrink_length": 3.0
+  }
+}

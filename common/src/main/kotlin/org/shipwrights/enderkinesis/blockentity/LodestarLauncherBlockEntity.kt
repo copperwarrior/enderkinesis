@@ -30,11 +30,14 @@ import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
 import org.shipwrights.enderkinesis.block.LodestarLauncherBlock
 import org.shipwrights.enderkinesis.entity.LodestarDartEntity
+import org.shipwrights.enderkinesis.entity.dartRecoilImpulse
+import org.shipwrights.enderkinesis.entity.lodestarDartScale
 import org.shipwrights.enderkinesis.registry.EKBlockEntities
 import org.shipwrights.enderkinesis.registry.EKItems
 import org.valkyrienskies.core.api.ships.Ship
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.core.api.util.GameTickOnly
+import org.shipwrights.enderkinesis.util.clipPastRiddenBroomstick
 import org.shipwrights.enderkinesis.util.loadedRayRange
 
 /**
@@ -152,6 +155,7 @@ class LodestarLauncherBlockEntity(pos: BlockPos, state: BlockState) :
         // axis velocity, and the trail / hit detection don't have to round-trip
         // through shipyard frames downstream.
         val ship = level.getLoadedShipManagingPos(pos)
+        val dartScale = lodestarDartScale(ship?.transform?.shipToWorldScaling?.x() ?: 1.0)
         if (ship != null) {
             val transform = ship.transform
             val posV = Vector3d(spawnX, spawnY, spawnZ)
@@ -169,11 +173,12 @@ class LodestarLauncherBlockEntity(pos: BlockPos, state: BlockState) :
                 }
                 ?.enqueue(
                     Vector3d(spawnX, spawnY, spawnZ),
-                    Vector3d(vx, vy, vz).normalize().mul(-RECOIL_IMPULSE),
+                    Vector3d(vx, vy, vz).normalize().mul(-dartRecoilImpulse(dartScale)),
                 )
         }
 
         val missile = LodestarDartEntity(level, spawnX, spawnY, spawnZ)
+        missile.dartScale = dartScale
         missile.homeShipId = ship?.id ?: LodestarDartEntity.NO_SHIP
         missile.deltaMovement = Vec3(vx, vy, vz).normalize().scale(LodestarDartEntity.SPEED)
         if (owner != null) missile.owner = owner
@@ -337,8 +342,8 @@ class LodestarLauncherBlockEntity(pos: BlockPos, state: BlockState) :
         val eye = player.getEyePosition(1f)
         val look = player.getViewVector(1f)
         val end = eye.add(look.scale(server.loadedRayRange(eye, look, STAFF_GAZE_REACH)))
-        val blockHit = server.clip(
-            ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player),
+        val blockHit = server.clipPastRiddenBroomstick(
+            ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player), player,
         )
         val rayEnd = blockHit.location
         val entityHit = ProjectileUtil.getEntityHitResult(
@@ -447,10 +452,6 @@ class LodestarLauncherBlockEntity(pos: BlockPos, state: BlockState) :
          *  enough that the missile entity clears the launcher's own hull on its first
          *  tick instead of self-colliding. */
         private const val SPAWN_OUTWARD_OFFSET: Double = 0.1
-
-        /** Recoil impulse (N·s) against the host ship per shot — ~1 m/s on a 2 t
-         *  skiff, a gentle nudge on a heavy hull. */
-        private const val RECOIL_IMPULSE: Double = 2000.0
 
         /** How far the staff's gaze raycast reaches on a [executeStaffCommand]
          *  dispatch. Matches the staff's beam reach so the visual + the missile

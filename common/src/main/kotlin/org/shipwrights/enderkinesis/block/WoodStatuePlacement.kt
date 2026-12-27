@@ -8,6 +8,7 @@ import net.minecraft.world.level.GameRules
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
 import org.joml.Vector3d
+import org.shipwrights.enderkinesis.broomstick.BroomstickGuard
 import org.shipwrights.enderkinesis.blockentity.WoodStatueBlockEntity
 import org.shipwrights.enderkinesis.registry.EKBlocks
 import org.valkyrienskies.core.api.ships.Ship
@@ -80,4 +81,4 @@ private fun fits(level: ServerLevel, lower: BlockPos): Boolean {
 }
 
 private fun isFree(level: ServerLevel, pos: BlockPos): Boolean =
-    level.getBlockState(pos).canBeReplaced() && level.getBlockEntity(pos) == null
+    level.getBlockState(pos).canBeReplaced() && level.getBlockEntity(pos) == null && !BroomstickGuard.refuses(level, pos)

@@ -11,9 +11,11 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.sounds.SoundSource
 import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.Entity
+import net.minecraft.world.entity.EntityDimensions
 import net.minecraft.world.entity.EntityType
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.MoverType
+import net.minecraft.world.entity.Pose
 import net.minecraft.world.entity.boss.EnderDragonPart
 import net.minecraft.world.entity.monster.Enemy
 import net.minecraft.world.entity.player.Player
@@ -42,12 +44,13 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import org.valkyrienskies.core.api.util.GameTickOnly
 import org.shipwrights.enderkinesis.util.solidAnchor
 import org.shipwrights.enderkinesis.util.blockLoaded
+import org.shipwrights.enderkinesis.util.riddenShip
 
 /**
  * Lodestar Dart — homing projectile fired by the Lodestar Launcher block. Locks onto
  * the nearest hostile mob or player that *isn't* currently being dragged by [homeShipId]
  * (so a turret on your ship doesn't shoot your gunners). On contact it fires a small
- * explosion ([EXPLOSION_RADIUS] = 1.0, no fire) — the visual and audio of that explosion
+ * explosion ([dartExplosionRadius], no fire) — the visual and audio of that explosion
  * is the trail's pink firework burst, layered over vanilla's explosion damage and block
  * effects. Sword-breakable like a vanilla shulker bullet. Flies straight at firework
  * speed — no cardinal-axis snap.
@@ -131,6 +134,21 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
 
     override fun defineSynchedData() {
         entityData.define(HOME_SHIP_DATA, Long.MIN_VALUE)
+        entityData.define(DART_SCALE_DATA, 1f)
+    }
+
+    /** The scale of the ship that fired this dart; 1 in the world. */
+    var dartScale: Float
+        get() = entityData.get(DART_SCALE_DATA)
+        set(value) {
+            entityData.set(DART_SCALE_DATA, value)
+        }
+
+    override fun getDimensions(pose: Pose): EntityDimensions = super.getDimensions(pose).scale(dartScale)
+
+    override fun onSyncedDataUpdated(key: EntityDataAccessor<*>) {
+        super.onSyncedDataUpdated(key)
+        if (key == DART_SCALE_DATA) refreshDimensions()
     }
 
     /** Home ship id — entities dragged by this ship are ignored for targeting. `Long.MIN_VALUE`
@@ -145,6 +163,7 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
 
     override fun addAdditionalSaveData(tag: CompoundTag) {
         super.addAdditionalSaveData(tag)
+        tag.putFloat(NBT_DART_SCALE, dartScale)
         if (homeShipId != NO_SHIP) tag.putLong(NBT_HOME_SHIP, homeShipId)
         if (detonateAtPoint) tag.putBoolean(NBT_DETONATE_AT_POINT, true)
         targetPos?.let {
@@ -158,6 +177,7 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
 
     override fun readAdditionalSaveData(tag: CompoundTag) {
         super.readAdditionalSaveData(tag)
+        dartScale = lodestarDartScale(tag.getDouble(NBT_DART_SCALE))
         homeShipId = if (tag.contains(NBT_HOME_SHIP)) tag.getLong(NBT_HOME_SHIP) else NO_SHIP
         detonateAtPoint = tag.getBoolean(NBT_DETONATE_AT_POINT)
         targetPos = if (tag.contains(NBT_TARGET_X)) {
@@ -414,7 +434,7 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
         // A target that's currently being dragged by our home ship counts as "on the home
         // ship" — a friendly gunner standing on the deck, a passenger in a cabin. Friendly
         // fire shouldn't blow them up; fizzle and discard instead.
-        if (homeShipId != NO_SHIP && isDraggedByHomeShip(hit.entity)) {
+        if (isAboardHomeShip(hit.entity)) {
             fizzle()
             return
         }
@@ -509,7 +529,8 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
         // 1-block-radius missile that ends up launching entities much further than the
         // damage justifies. Snapshot pre-explosion velocities, run the explosion, then
         // scale the knockback delta down to [EXPLOSION_KNOCKBACK_SCALE].
-        val damageHalfExtent = EXPLOSION_RADIUS * 2.0
+        val radius = dartExplosionRadius(dartScale)
+        val damageHalfExtent = radius * 2.0
         val damageBox = AABB(
             worldPos.x - damageHalfExtent, worldPos.y - damageHalfExtent, worldPos.z - damageHalfExtent,
             worldPos.x + damageHalfExtent, worldPos.y + damageHalfExtent, worldPos.z + damageHalfExtent,
@@ -519,7 +540,7 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
         val explosion = Explosion(
             server, this, null, null,
             worldPos.x, worldPos.y, worldPos.z,
-            EXPLOSION_RADIUS, false, interaction,
+            radius, false, interaction,
         )
         if (org.shipwrights.enderkinesis.platform.ExplosionHooks.startCancelled(server, explosion)) return
         explosion.explode()
@@ -565,12 +586,13 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
         server.playSound(
             null, x, y, z,
             EKSounds.MISSILE_BURST_BLAST.get(), SoundSource.AMBIENT,
-            BURST_SOUND_VOLUME, pitch,
+            dartBurstVolume(dartScale), pitch,
         )
 
         // Vanilla `FireworkParticles.Starter` always spawns a single FLASH at the
         // burst centre alongside the sparks (`colors[0]` tint). Match that.
-        server.sendParticles(EKParticles.missileBurstFlash(), x, y, z, 1, 0.0, 0.0, 0.0, 0.0)
+        val burstScale = dartBurstScale(dartScale)
+        server.sendParticles(MissileBurstOptions(EKParticles.missileBurstFlash(), burstScale), x, y, z, 1, 0.0, 0.0, 0.0, 0.0)
 
         val delta = deltaMovement
         // Bias axis = unit delta. Fall back to +Y if the missile is somehow
@@ -584,7 +606,7 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
 
         val sharedScatter1 = rng.nextGaussian() * BURST_SHARED_OFFSET_SIGMA
         val sharedScatter2 = rng.nextGaussian() * BURST_SHARED_OFFSET_SIGMA
-        val sparkType = EKParticles.missileBurstSpark()
+        val spark = MissileBurstOptions(EKParticles.missileBurstSpark(), burstScale)
         repeat(BURST_SPARK_COUNT) {
             val along = rng.nextDouble() * BURST_DIR_BIAS
             val s1 = rng.nextGaussian() * BURST_SPREAD_SIGMA + sharedScatter1
@@ -592,7 +614,7 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
             val vx = delta.x * BURST_DELTA_FACTOR + axis.x * along + perp1.x * s1 + perp2.x * s2
             val vy = delta.y * BURST_DELTA_FACTOR + axis.y * along + perp1.y * s1 + perp2.y * s2
             val vz = delta.z * BURST_DELTA_FACTOR + axis.z * along + perp1.z * s1 + perp2.z * s2
-            server.sendParticles(sparkType, x, y, z, 0, vx, vy, vz, BURST_VELOCITY_SCALE)
+            server.sendParticles(spark, x, y, z, 0, vx, vy, vz, BURST_VELOCITY_SCALE * burstScale)
         }
     }
 
@@ -776,7 +798,7 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
         if (!entity.isAlive) return false
         return when (entity) {
             is LodestarDartEntity -> !isFriendlyMissile(entity)
-            is Enemy, is Player -> entity is LivingEntity && !isDraggedByHomeShip(entity)
+            is Enemy, is Player -> entity is LivingEntity && !isAboardHomeShip(entity)
             else -> false
         }
     }
@@ -796,13 +818,15 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
         return false
     }
 
-    /** True if [entity]'s VS2 dragging-ship is [homeShipId]. **World-context short-circuit:**
-     *  if [homeShipId] is [NO_SHIP] (missile spawned from a world-mounted dispenser or a
-     *  player firing it while not standing on a ship), the IEntityDraggingInformationProvider
-     *  lookup is skipped entirely and the answer is always `false` — i.e. every nearby
-     *  player + hostile mob is a valid target with no ship-membership filtering. */
-    private fun isDraggedByHomeShip(entity: Entity): Boolean {
+    /** True if [entity] stands on a home ship, or rides a seat or vehicle on one. Always false with [NO_SHIP]. */
+    private fun isAboardHomeShip(entity: Entity): Boolean {
         if (homeShipId == NO_SHIP) return false
+        val ridden = entity.riddenShip()
+        if (ridden != null && isHomeShip(ridden.id)) return true
+        return isDraggedByHomeShip(entity) || (entity.isPassenger && isDraggedByHomeShip(entity.rootVehicle))
+    }
+
+    private fun isDraggedByHomeShip(entity: Entity): Boolean {
         val info = (entity as? IEntityDraggingInformationProvider)?.draggingInformation
         // `lastShipStoodOn` stays set after the entity leaves the ship.
         if (info == null || !info.isEntityBeingDraggedByAShip()) return false
@@ -831,6 +855,7 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
         const val NO_SHIP: Long = Long.MIN_VALUE
 
         private const val NBT_HOME_SHIP = "HomeShipId"
+        private const val NBT_DART_SCALE = "DartScale"
         private const val NBT_DETONATE_AT_POINT = "EkDetonateAtPoint"
         private const val NBT_TARGET_X = "TargetX"
         private const val NBT_TARGET_Y = "TargetY"
@@ -859,11 +884,6 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
         /** How often to re-pick the target. Once every half-second keeps the swarm-vs-strafe
          *  behaviour stable without thrashing the entity scan. */
         private const val TARGET_REFRESH_TICKS: Int = 10
-
-        /** Explosion radius. Still well below TNT (4.0) and creeper (3.0) — the missile
-         *  reads as a precise dart, not an area weapon — but enough to chip nearby blocks
-         *  and stagger an adjacent mob alongside the direct-hit damage. */
-        private const val EXPLOSION_RADIUS: Float = 1.5f
 
         /** Multiplier applied to the explosion-induced velocity delta on each affected
          *  entity. Vanilla's knockback formula is calibrated for TNT-sized blasts and
@@ -900,12 +920,6 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
          *  vanilla this axis is hardcoded `+Y`; we rotate it to ride the missile's
          *  movement direction. */
         private const val BURST_DIR_BIAS: Double = 0.5
-
-        /** Volume passed to [EKSounds.MISSILE_BURST_BLAST]. Matches vanilla `Explosion`'s
-         *  volume of 4.0 — variable-range × 4 ≈ 64-block audible radius, identical to
-         *  the falloff of `entity.generic.explode`. (Vanilla `FireworkParticles$Starter`
-         *  uses 20 to read at server-wide range; we want a localised explosion feel.) */
-        private const val BURST_SOUND_VOLUME: Float = 4.0f
 
         /** Per-tick heading-blend split. `KEEP` weight on the current direction, `TOWARD`
          *  weight on the desired-to-target direction. ~7-tick half-life on heading change. */
@@ -988,5 +1002,7 @@ class LodestarDartEntity(type: EntityType<out LodestarDartEntity>, level: Level)
 
         private val HOME_SHIP_DATA: EntityDataAccessor<Long> =
             SynchedEntityData.defineId(LodestarDartEntity::class.java, EntityDataSerializers.LONG)
+        private val DART_SCALE_DATA: EntityDataAccessor<Float> =
+            SynchedEntityData.defineId(LodestarDartEntity::class.java, EntityDataSerializers.FLOAT)
     }
 }

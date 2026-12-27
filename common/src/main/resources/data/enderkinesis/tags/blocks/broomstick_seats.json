@@ -1,0 +1,12 @@
+{
+  "replace": false,
+  "values": [
+    "#minecraft:stairs",
+    "#minecraft:wool_carpets",
+    "minecraft:moss_carpet",
+    {
+      "id": "#create:seats",
+      "required": false
+    }
+  ]
+}

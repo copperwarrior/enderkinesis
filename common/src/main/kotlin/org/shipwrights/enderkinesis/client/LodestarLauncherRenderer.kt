@@ -15,6 +15,9 @@ import net.minecraft.resources.ResourceLocation
 import net.minecraft.world.inventory.InventoryMenu
 import org.shipwrights.enderkinesis.block.LodestarLauncherBlock
 import org.shipwrights.enderkinesis.blockentity.LodestarLauncherBlockEntity
+import org.shipwrights.enderkinesis.entity.lodestarDartScale
+import org.valkyrienskies.core.api.ships.ClientShip
+import org.valkyrienskies.mod.common.getShipManagingPos
 
 /**
  * Per-slot missile overlays drawn as runtime quads instead of blockstate variants —
@@ -80,10 +83,14 @@ class LodestarLauncherRenderer(@Suppress("UNUSED_PARAMETER") ctx: BlockEntityRen
         val consumer = buffers.getBuffer(RenderType.cutout())
         val matrix = pose.last().pose()
         val normal = pose.last().normal()
+        // On a shrunk ship the offset shrinks too, and the quads then z-fight with the block face.
+        val ship = be.level?.getShipManagingPos(be.blockPos) as? ClientShip
+        val shipScale = lodestarDartScale(ship?.renderTransform?.shipToWorldScaling?.x() ?: 1.0)
+        val z = -(OVERLAY_Z_OFFSET / shipScale).coerceIn(OVERLAY_Z_OFFSET, MAX_OVERLAY_Z_OFFSET)
 
         for (slot in 0 until LodestarLauncherBlockEntity.SLOT_COUNT) {
             if (be.getItem(slot).isEmpty) continue
-            emitSlotQuad(consumer, matrix, normal, slot, sprite, packedLight, packedOverlay)
+            emitSlotQuad(consumer, matrix, normal, slot, z, sprite, packedLight, packedOverlay)
         }
 
         pose.popPose()
@@ -100,6 +107,7 @@ class LodestarLauncherRenderer(@Suppress("UNUSED_PARAMETER") ctx: BlockEntityRen
         matrix: org.joml.Matrix4f,
         normal: org.joml.Matrix3f,
         slot: Int,
+        z: Float,
         sprite: TextureAtlasSprite,
         packedLight: Int,
         packedOverlay: Int,
@@ -113,7 +121,6 @@ class LodestarLauncherRenderer(@Suppress("UNUSED_PARAMETER") ctx: BlockEntityRen
         val fy = (cy - 2) / 16.0f
         val tx = (cx + 2) / 16.0f
         val ty = (cy + 2) / 16.0f
-        val z = -OVERLAY_Z_OFFSET
 
         // North-face X-flip: model x range (cx-2, cx+2) → texture u range
         // (16 − (cx+2), 16 − (cx-2)) = (14 − cx, 18 − cx). Y is not flipped.
@@ -150,5 +157,6 @@ class LodestarLauncherRenderer(@Suppress("UNUSED_PARAMETER") ctx: BlockEntityRen
          *  block; far enough to win depth test, close enough that AO and chunk culling
          *  treat the quad as part of this block. */
         private const val OVERLAY_Z_OFFSET = 0.0005f
+        private const val MAX_OVERLAY_Z_OFFSET = 1f / 32f
     }
 }
