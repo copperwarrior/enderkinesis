@@ -2,6 +2,7 @@ package org.shipwrights.enderkinesis.mixin;
 
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
+import org.shipwrights.enderkinesis.entity.EatenPlayerNamesKt;
 import org.shipwrights.enderkinesis.item.CrownOfTheDarkStar;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -28,6 +29,8 @@ public abstract class ServerPlayerDarkStarCrownMixin {
     @Inject(method = "getTabListDisplayName", at = @At("HEAD"), cancellable = true)
     private void enderkinesis$crownTabName(CallbackInfoReturnable<Component> cir) {
         ServerPlayer self = (ServerPlayer) (Object) this;
-        if (CrownOfTheDarkStar.isWorn(self)) cir.setReturnValue(CrownOfTheDarkStar.obfuscatedName(self));
+        Component eaten = EatenPlayerNamesKt.eatenDisplayName(self);
+        if (eaten != null) cir.setReturnValue(eaten);
+        else if (CrownOfTheDarkStar.isWorn(self)) cir.setReturnValue(CrownOfTheDarkStar.obfuscatedName(self));
     }
 }

@@ -1,0 +1,22 @@
+{
+  "type": "enderkinesis:ygann_fragment",
+  "biomes": "#enderkinesis:has_structure/ygann_fragment",
+  "step": "surface_structures",
+  "spawn_overrides": {},
+  "terrain_adaptation": "none",
+  "height": {
+    "type": "minecraft:uniform",
+    "min_inclusive": { "absolute": 40 },
+    "max_inclusive": { "absolute": 220 }
+  },
+  "radius": {
+    "type": "minecraft:biased_to_bottom",
+    "value": { "min_inclusive": 3, "max_inclusive": 9 }
+  },
+  "cluster_chance": 0.35,
+  "cluster_size": {
+    "type": "minecraft:uniform",
+    "value": { "min_inclusive": 3, "max_inclusive": 7 }
+  },
+  "cluster_spread": 72
+}

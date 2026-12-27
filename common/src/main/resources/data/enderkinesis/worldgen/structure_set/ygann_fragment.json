@@ -1,0 +1,12 @@
+{
+  "structures": [
+    { "structure": "enderkinesis:ygann_fragment", "weight": 1 }
+  ],
+  "placement": {
+    "type": "minecraft:random_spread",
+    "salt": 1876301157,
+    "spacing": 20,
+    "separation": 7,
+    "exclusion_zone": { "other_set": "enderkinesis:name_eater_village", "chunk_count": 10 }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "type": "enderkinesis:name_eater_village",
+  "biomes": "#enderkinesis:has_structure/name_eater_village",
+  "step": "surface_structures",
+  "spawn_overrides": {},
+  "terrain_adaptation": "none",
+  "height": {
+    "type": "minecraft:uniform",
+    "min_inclusive": {
+      "absolute": 80
+    },
+    "max_inclusive": {
+      "absolute": 200
+    }
+  },
+  "houses": {
+    "type": "minecraft:clamped_normal",
+    "value": {
+      "mean": 7.0,
+      "deviation": 1.5,
+      "min_inclusive": 4,
+      "max_inclusive": 10
+    }
+  }
+}

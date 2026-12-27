@@ -23,6 +23,10 @@ internal class YgannStructureShips : SavedData() {
         if (kinds.put(shipId, kind) != kind) setDirty()
     }
 
+    fun forget(shipId: Long) {
+        if (kinds.remove(shipId) != null) setDirty()
+    }
+
     override fun save(tag: CompoundTag): CompoundTag {
         val list = ListTag()
         for (entry in kinds.long2ObjectEntrySet()) {

@@ -1,5 +1,6 @@
 package org.shipwrights.enderkinesis.worldgen
 
+import org.shipwrights.enderkinesis.util.staticDebug // STATIC-DEBUG: strip
 import org.shipwrights.enderkinesis.compat.distanthorizons.DistantHorizonsCompat
 import dev.architectury.event.events.common.LifecycleEvent
 import org.shipwrights.enderkinesis.util.ServerTicks
@@ -8,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.core.BlockPos
 import net.minecraft.server.TickTask
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.server.level.TicketType
 import net.minecraft.util.Mth
 import net.minecraft.util.RandomSource
 import net.minecraft.world.level.ChunkPos
@@ -114,9 +116,11 @@ object YgannAnchorShipifyProcessor : StructureProcessor(), CapturesCrew {
     ) {
         val ms = server.server
         ms.tell(TickTask(ms.tickCount + ASSEMBLY_DELAY_TICKS) {
-            val chunksContainingBlocks = blocks.mapTo(HashSet()) { ChunkPos(it) }
-            for (cp in chunksContainingBlocks) server.getChunk(cp.x, cp.z)
-            if (!blocks.all { server.isLoaded(it) }) {
+            val chunks = blocks.mapTo(HashSet()) { ChunkPos(it) }
+            // Tickets load the chunks over later ticks; a sync getChunk here generated them all in one task.
+            for (cp in chunks) server.chunkSource.addRegionTicket(LOAD_TICKET, cp, TICKING_DISTANCE, cp)
+            // VS2's assembly waits for its chunks to tick, and times out on chunks that only load.
+            if (!chunks.all { server.isPositionEntityTicking(it.worldPosition) }) {
                 if (attemptsLeft > 1) {
                     // A TickTask is not a delay, so the retry waits real ticks first.
                     ServerTicks.runAfter(ms, ASSEMBLY_DELAY_TICKS) {
@@ -125,6 +129,7 @@ object YgannAnchorShipifyProcessor : StructureProcessor(), CapturesCrew {
                         )
                     }
                 } else {
+                    releaseChunks(server, chunks)
                     pendingAssemblies.remove(dedupeKey)
                     ShipCrew.takeCaptured(dedupeKey).forEach { it.discard() }
                 }
@@ -136,6 +141,7 @@ object YgannAnchorShipifyProcessor : StructureProcessor(), CapturesCrew {
                 val ship = assembled.ship
                 // VS2 assembly ends dynamic and returns the ship before it is loaded; hold it
                 // static until its anchors have joints.
+                staticDebug("YgannAnchorShipify.assemble", ship.id, true, null, ship.chunkClaimDimension) // STATIC-DEBUG: strip
                 ship.isStatic = true
                 val offset = ShipCrew.assemblyOffset(blocks, assembled.toCenter)
                 // Compose Y(yaw) · X(pitch) · Z(roll) — standard aerospace order. JOML's
@@ -149,9 +155,14 @@ object YgannAnchorShipifyProcessor : StructureProcessor(), CapturesCrew {
             } catch (t: Throwable) {
                 LOG.error("[EK] ygann anchor assembly threw at {}", anchor, t)
             } finally {
+                releaseChunks(server, chunks)
                 pendingAssemblies.remove(dedupeKey)
             }
         })
+    }
+
+    private fun releaseChunks(server: ServerLevel, chunks: Set<ChunkPos>) {
+        for (cp in chunks) server.chunkSource.removeRegionTicket(LOAD_TICKET, cp, TICKING_DISTANCE, cp)
     }
 
     fun init() {
@@ -233,6 +244,7 @@ object YgannAnchorShipifyProcessor : StructureProcessor(), CapturesCrew {
                 releaseWhenAnchored(server, shipId, anchors, attemptsLeft - 1)
                 return@runAfter
             }
+            staticDebug("YgannAnchorShipify.releaseWhenAnchored attemptsLeft=$attemptsLeft", ship.id, false, server, ship.chunkClaimDimension) // STATIC-DEBUG: strip
             ship.isStatic = false
         }
     }
@@ -246,7 +258,12 @@ object YgannAnchorShipifyProcessor : StructureProcessor(), CapturesCrew {
 
     private val LOG = com.mojang.logging.LogUtils.getLogger()
     private const val ASSEMBLY_DELAY_TICKS = 10
-    private const val ASSEMBLY_ATTEMPTS = 20
+    // The chunks now load off-thread while the attempts wait: 60 x 10 ticks = 30 s.
+    private const val ASSEMBLY_ATTEMPTS = 60
+    private val LOAD_TICKET: TicketType<ChunkPos> = TicketType.create("enderkinesis_anchor_shipify", Comparator.comparingLong(ChunkPos::toLong))
+
+    // Ticket level 33 - 2 = 31: entity ticking, as a player's view gives.
+    private const val TICKING_DISTANCE = 2
     private const val CREW_PLACE_DELAY_TICKS = 10
     private const val LOAD_RETRY_TICKS = 5
     private const val LOAD_ATTEMPTS = 40

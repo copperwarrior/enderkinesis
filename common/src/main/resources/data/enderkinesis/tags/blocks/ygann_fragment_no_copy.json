@@ -1,0 +1,22 @@
+{
+  "replace": false,
+  "values": [
+    "minecraft:spawner",
+    "minecraft:chest",
+    "minecraft:trapped_chest",
+    "minecraft:barrel",
+    "#minecraft:shulker_boxes",
+    "minecraft:hopper",
+    "minecraft:dispenser",
+    "minecraft:dropper",
+    "minecraft:decorated_pot",
+    "minecraft:suspicious_sand",
+    "minecraft:suspicious_gravel",
+    "minecraft:beehive",
+    "minecraft:bee_nest",
+    "minecraft:sculk_shrieker",
+    "minecraft:turtle_egg",
+    "minecraft:frogspawn",
+    "minecraft:sniffer_egg"
+  ]
+}

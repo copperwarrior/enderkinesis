@@ -2,6 +2,7 @@ package org.shipwrights.enderkinesis.mixin;
 
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Player;
+import org.shipwrights.enderkinesis.entity.EatenPlayerNamesKt;
 import org.shipwrights.enderkinesis.item.CrownOfTheDarkStar;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -20,6 +21,9 @@ public abstract class PlayerDarkStarCrownMixin {
     @Inject(method = "getDisplayName", at = @At("HEAD"), cancellable = true)
     private void enderkinesis$crownName(CallbackInfoReturnable<Component> cir) {
         Player self = (Player) (Object) this;
-        if (CrownOfTheDarkStar.isWorn(self)) cir.setReturnValue(CrownOfTheDarkStar.obfuscatedName(self));
+        // One injector for both, so an eaten name wins over the crown in every load order.
+        Component eaten = EatenPlayerNamesKt.eatenDisplayName(self);
+        if (eaten != null) cir.setReturnValue(eaten);
+        else if (CrownOfTheDarkStar.isWorn(self)) cir.setReturnValue(CrownOfTheDarkStar.obfuscatedName(self));
     }
 }

@@ -4,11 +4,15 @@ import dev.architectury.registry.registries.DeferredRegister
 import dev.architectury.registry.registries.RegistrySupplier
 import net.minecraft.core.registries.Registries
 import net.minecraft.world.level.levelgen.structure.StructureType
+import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceType
 import org.shipwrights.enderkinesis.EnderkinesisMod
 import org.shipwrights.enderkinesis.worldgen.EndCultTempleStructure
 import org.shipwrights.enderkinesis.worldgen.OpenAirJigsawStructure
 import org.shipwrights.enderkinesis.worldgen.SselithRuinStructure
 import org.shipwrights.enderkinesis.worldgen.WohlonFlatGroundStructure
+import org.shipwrights.enderkinesis.worldgen.fragment.NameEaterVillageStructure
+import org.shipwrights.enderkinesis.worldgen.fragment.YgannFragmentPiece
+import org.shipwrights.enderkinesis.worldgen.fragment.YgannFragmentStructure
 
 /**
  * Custom structure types. Data-pack `worldgen/structure/...` files reference
@@ -41,5 +45,24 @@ object EKStructures {
             StructureType<OpenAirJigsawStructure> { OpenAirJigsawStructure.CODEC }
         }
 
-    fun register() = STRUCTURES.register()
+    val PIECES: DeferredRegister<StructurePieceType> =
+        DeferredRegister.create(EnderkinesisMod.MOD_ID, Registries.STRUCTURE_PIECE)
+
+    val YGANN_FRAGMENT: RegistrySupplier<StructureType<YgannFragmentStructure>> =
+        STRUCTURES.register("ygann_fragment") {
+            StructureType<YgannFragmentStructure> { YgannFragmentStructure.CODEC }
+        }
+
+    val NAME_EATER_VILLAGE: RegistrySupplier<StructureType<NameEaterVillageStructure>> =
+        STRUCTURES.register("name_eater_village") {
+            StructureType<NameEaterVillageStructure> { NameEaterVillageStructure.CODEC }
+        }
+
+    val YGANN_FRAGMENT_PIECE: RegistrySupplier<StructurePieceType> =
+        PIECES.register("ygann_fragment") { StructurePieceType { _, tag -> YgannFragmentPiece(tag) } }
+
+    fun register() {
+        STRUCTURES.register()
+        PIECES.register()
+    }
 }
