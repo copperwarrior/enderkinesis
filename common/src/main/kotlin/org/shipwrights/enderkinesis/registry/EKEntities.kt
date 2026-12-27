@@ -1,5 +1,6 @@
 package org.shipwrights.enderkinesis.registry
 
+import org.shipwrights.enderkinesis.broomstick.BroomstickSeat
 import dev.architectury.registry.level.entity.EntityAttributeRegistry
 import dev.architectury.registry.registries.DeferredRegister
 import dev.architectury.registry.registries.RegistrySupplier
@@ -32,6 +33,7 @@ import org.shipwrights.enderkinesis.entity.SselithMothEntity
 import org.shipwrights.enderkinesis.entity.SwarmFlyEntity
 import org.shipwrights.enderkinesis.entity.VoidDrakeEntity
 import org.shipwrights.enderkinesis.entity.RaisedSkeletonEntity
+import org.shipwrights.enderkinesis.entity.NameEaterEntity
 import org.shipwrights.enderkinesis.entity.ShilleagkDeerEntity
 import org.shipwrights.enderkinesis.entity.ShulkonautEntity
 import org.shipwrights.enderkinesis.entity.WeheloStoneCreature
@@ -123,6 +125,16 @@ object EKEntities {
                 .clientTrackingRange(8)
                 .updateInterval(3)
                 .build(ArchiveEntity.ID.toString())
+        }
+
+    val BROOMSTICK_SEAT: RegistrySupplier<EntityType<BroomstickSeat>> =
+        ENTITIES.register(BroomstickSeat.ID_PATH) {
+            EntityType.Builder.of(::BroomstickSeat, MobCategory.MISC)
+                .sized(0.1f, 0.1f)
+                .noSummon()
+                .clientTrackingRange(10)
+                .updateInterval(20)
+                .build(BroomstickSeat.ID_PATH)
         }
 
     val WOHLON_RITE_PEDESTAL: RegistrySupplier<EntityType<WohlonRitePedestal>> =
@@ -314,6 +326,14 @@ object EKEntities {
                 .build(VoidDrakeEntity.ID_PATH)
         }
 
+    val NAME_EATER: RegistrySupplier<EntityType<NameEaterEntity>> =
+        ENTITIES.register(NameEaterEntity.ID_PATH) {
+            EntityType.Builder.of(::NameEaterEntity, MobCategory.CREATURE)
+                .sized(NameEaterEntity.WIDTH, NameEaterEntity.HEIGHT)
+                .clientTrackingRange(10)
+                .build(NameEaterEntity.ID_PATH)
+        }
+
     val WOGOR_BOAT: RegistrySupplier<EntityType<WogorBoat>> =
         ENTITIES.register("wogor_boat") {
             EntityType.Builder.of({ type, level -> WogorBoat(type, level) }, MobCategory.MISC)
@@ -355,6 +375,7 @@ object EKEntities {
         EntityAttributeRegistry.register(WEHELO_STONE_CREATURE) { WeheloStoneCreature.createAttributes() }
         EntityAttributeRegistry.register(BLESSED_GOAT) { BlessedGoatEntity.createAttributes() }
         EntityAttributeRegistry.register(VOID_DRAKE) { VoidDrakeEntity.createAttributes() }
+        EntityAttributeRegistry.register(NAME_EATER) { NameEaterEntity.createAttributes() }
         // Spawn placement — only spawns on top of solid ground. Light-independent
         // (Sselith's dim ambient would otherwise suppress every spawn), and not
         // tied to Animal because the cataloger isn't one.

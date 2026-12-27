@@ -2325,6 +2325,108 @@
       }
     ]
   },
+  "ambient.ygann_abyss.madness.song": {
+    "category": "ambient",
+    "subtitle": "subtitles.ambient.ygann_abyss.madness.song",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/song1"
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/song2"
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/song3"
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/song4"
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/song5"
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/song6"
+      }
+    ]
+  },
+  "ambient.ygann_abyss.madness.laugh": {
+    "category": "ambient",
+    "subtitle": "subtitles.ambient.ygann_abyss.madness.laugh",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/laugh1"
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/laugh2"
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/laugh3"
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/laugh4"
+      }
+    ]
+  },
+  "ambient.ygann_abyss.madness.lost_time": {
+    "category": "ambient",
+    "subtitle": "subtitles.ambient.ygann_abyss.madness.lost_time",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/lost_time1"
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/lost_time2"
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/lost_time3"
+      }
+    ]
+  },
+  "ambient.ygann_abyss.madness.wrong_thunder": {
+    "category": "ambient",
+    "subtitle": "subtitles.ambient.ygann_abyss.madness.wrong_thunder",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/wrong_thunder1"
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/wrong_thunder2"
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/wrong_thunder3"
+      }
+    ]
+  },
+  "ambient.ygann_abyss.madness.door_pounding": {
+    "category": "ambient",
+    "subtitle": "subtitles.ambient.ygann_abyss.madness.door_pounding",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/door_pounding1",
+        "attenuation_distance": 16
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/door_pounding2",
+        "attenuation_distance": 16
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/door_pounding3",
+        "attenuation_distance": 16
+      }
+    ]
+  },
+  "ambient.ygann_abyss.madness.headache": {
+    "category": "ambient",
+    "subtitle": "subtitles.ambient.ygann_abyss.madness.headache",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/headache1"
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_abyss/madness/headache2"
+      }
+    ]
+  },
   "ambient.ygann_abyss.loop": {
     "category": "ambient",
     "sounds": [
@@ -12676,6 +12778,445 @@
       },
       {
         "name": "enderkinesis:block/willfaer/flame4",
+        "stream": false
+      }
+    ]
+  },
+  "ambient.ygann_sea.passing": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.passing",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/passing",
+        "stream": true
+      }
+    ]
+  },
+  "ambient.ygann_sea.rise": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.rise",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/rise",
+        "stream": true
+      }
+    ]
+  },
+  "ambient.ygann_sea.rise_cry1": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.rise_cry",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/rise_cry1",
+        "stream": false
+      }
+    ]
+  },
+  "ambient.ygann_sea.rise_cry2": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.rise_cry",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/rise_cry2",
+        "stream": false
+      }
+    ]
+  },
+  "ambient.ygann_sea.rise_cry3": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.rise_cry",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/rise_cry3",
+        "stream": false
+      }
+    ]
+  },
+  "ambient.ygann_sea.rise_cry4": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.rise_cry",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/rise_cry4",
+        "stream": false
+      }
+    ]
+  },
+  "ambient.ygann_sea.drum_impact1": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.drum_impact",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/drum_impact1",
+        "stream": false
+      }
+    ]
+  },
+  "ambient.ygann_sea.drum_impact2": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.drum_impact",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/drum_impact2",
+        "stream": false
+      }
+    ]
+  },
+  "ambient.ygann_sea.drum_impact3": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.drum_impact",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/drum_impact3",
+        "stream": false
+      }
+    ]
+  },
+  "ambient.ygann_sea.drum_roll1": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.drum_roll",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/drum_roll1",
+        "stream": false
+      }
+    ]
+  },
+  "ambient.ygann_sea.drum_roll2": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.drum_roll",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/drum_roll2",
+        "stream": false
+      }
+    ]
+  },
+  "ambient.ygann_sea.drum_roll3": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.drum_roll",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/drum_roll3",
+        "stream": false
+      }
+    ]
+  },
+  "ambient.ygann_sea.tendril_rise.warning_drone": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.tendril_rise.warning_drone",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/tendril_rise/warning_drone",
+        "stream": true
+      }
+    ]
+  },
+  "ambient.ygann_sea.tendril_rise.warning_bubbles": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.tendril_rise.warning_bubbles",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/tendril_rise/warning_bubbles",
+        "stream": true,
+        "attenuation_distance": 128
+      }
+    ]
+  },
+  "ambient.ygann_sea.tendril_rise.rise": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.tendril_rise.rise",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/tendril_rise/rise1",
+        "stream": true,
+        "attenuation_distance": 480
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_sea/tendril_rise/rise2",
+        "stream": true,
+        "attenuation_distance": 480
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_sea/tendril_rise/rise3",
+        "stream": true,
+        "attenuation_distance": 480
+      }
+    ]
+  },
+  "ambient.ygann_sea.tendril_rise.sweep_loop": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.tendril_rise.sweep_loop",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/tendril_rise/sweep_loop",
+        "stream": true,
+        "attenuation_distance": 480
+      }
+    ]
+  },
+  "ambient.ygann_sea.tendril_rise.leave": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.tendril_rise.leave",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/tendril_rise/leave1",
+        "stream": true,
+        "attenuation_distance": 480
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_sea/tendril_rise/leave2",
+        "stream": true,
+        "attenuation_distance": 480
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_sea/tendril_rise/leave3",
+        "stream": true,
+        "attenuation_distance": 480
+      }
+    ]
+  },
+  "ambient.ygann_sea.tendril_rise.contact": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.tendril_rise.contact",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/tendril_rise/contact1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_sea/tendril_rise/contact2",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_sea/tendril_rise/contact3",
+        "stream": false
+      }
+    ]
+  },
+  "ambient.ygann_sea.lantern_rise.release": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.lantern_rise.release",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/lantern_rise/release1",
+        "stream": false,
+        "attenuation_distance": 96
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_sea/lantern_rise/release2",
+        "stream": false,
+        "attenuation_distance": 96
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_sea/lantern_rise/release3",
+        "stream": false,
+        "attenuation_distance": 96
+      }
+    ]
+  },
+  "ambient.ygann_sea.lantern_rise.pop": {
+    "category": "ambient",
+    "subtitle": "subtitles.enderkinesis.ygann_sea.lantern_rise.pop",
+    "sounds": [
+      {
+        "name": "enderkinesis:ambient/ygann_sea/lantern_rise/pop1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_sea/lantern_rise/pop2",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_sea/lantern_rise/pop3",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_sea/lantern_rise/pop4",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_sea/lantern_rise/pop5",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:ambient/ygann_sea/lantern_rise/pop6",
+        "stream": false
+      }
+    ]
+  },
+  "block.great_chain.snap": {
+    "category": "block",
+    "subtitle": "subtitles.enderkinesis.block.great_chain.snap",
+    "sounds": [
+      {
+        "name": "enderkinesis:block/great_chain/snap1",
+        "attenuation_distance": 128,
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:block/great_chain/snap2",
+        "attenuation_distance": 128,
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:block/great_chain/snap3",
+        "attenuation_distance": 128,
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:block/great_chain/snap4",
+        "attenuation_distance": 128,
+        "stream": false
+      }
+    ]
+  },
+  "block.broomstick.region_show": {
+    "category": "block",
+    "subtitle": "subtitles.enderkinesis.block.broomstick.region_show",
+    "sounds": [
+      {
+        "name": "enderkinesis:block/broomstick/region_show",
+        "stream": false
+      }
+    ]
+  },
+  "block.broomstick.fizzle": {
+    "category": "block",
+    "subtitle": "subtitles.enderkinesis.block.broomstick.fizzle",
+    "sounds": [
+      {
+        "name": "enderkinesis:block/broomstick/fizzle1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:block/broomstick/fizzle2",
+        "stream": false
+      }
+    ]
+  },
+  "block.broomstick.shrink": {
+    "category": "block",
+    "subtitle": "subtitles.enderkinesis.block.broomstick.shrink",
+    "sounds": [
+      {
+        "name": "enderkinesis:block/broomstick/shrink",
+        "stream": false
+      }
+    ]
+  },
+  "block.broomstick.complete": {
+    "category": "block",
+    "subtitle": "subtitles.enderkinesis.block.broomstick.complete",
+    "sounds": [
+      {
+        "name": "enderkinesis:block/broomstick/complete",
+        "stream": false
+      }
+    ]
+  },
+  "entity.broomstick.mount": {
+    "category": "neutral",
+    "subtitle": "subtitles.enderkinesis.entity.broomstick.mount",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/broomstick/mount1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/broomstick/mount2",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/broomstick/mount3",
+        "stream": false
+      }
+    ]
+  },
+  "entity.broomstick.dismount": {
+    "category": "neutral",
+    "subtitle": "subtitles.enderkinesis.entity.broomstick.dismount",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/broomstick/dismount1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/broomstick/dismount2",
+        "stream": false
+      }
+    ]
+  },
+  "entity.broomstick.fly_loop": {
+    "category": "neutral",
+    "subtitle": "subtitles.enderkinesis.entity.broomstick.fly_loop",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/broomstick/fly_loop",
+        "stream": false
+      }
+    ]
+  },
+  "entity.broomstick.hover_loop": {
+    "category": "neutral",
+    "subtitle": "subtitles.enderkinesis.entity.broomstick.hover_loop",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/broomstick/hover_loop",
+        "stream": false
+      }
+    ]
+  },
+  "entity.broomstick.pickup": {
+    "category": "neutral",
+    "subtitle": "subtitles.enderkinesis.entity.broomstick.pickup",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/broomstick/pickup1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/broomstick/pickup2",
+        "stream": false
+      }
+    ]
+  },
+  "entity.broomstick.place": {
+    "category": "neutral",
+    "subtitle": "subtitles.enderkinesis.entity.broomstick.place",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/broomstick/place1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/broomstick/place2",
+        "stream": false
+      }
+    ]
+  },
+  "entity.broomstick.reflect": {
+    "category": "neutral",
+    "subtitle": "subtitles.enderkinesis.entity.broomstick.reflect",
+    "sounds": [
+      {
+        "name": "enderkinesis:entity/broomstick/reflect1",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/broomstick/reflect2",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/broomstick/reflect3",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/broomstick/reflect4",
+        "stream": false
+      },
+      {
+        "name": "enderkinesis:entity/broomstick/reflect5",
         "stream": false
       }
     ]

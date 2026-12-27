@@ -14,6 +14,7 @@
     "HumanoidArmorLayerAntleredCrownForgeMixin",
     "ParticleEngineCloakingForgeMixin",
     "ItemForgeLodestarDartMixin",
+    "ItemForgeBroomstickMixin",
     "ItemForgeStatueMixin",
     "ItemForgeWyllandTomeMixin",
     "ItemForgeParallelographMixin",

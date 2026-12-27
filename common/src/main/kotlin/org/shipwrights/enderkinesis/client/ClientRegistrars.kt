@@ -18,10 +18,11 @@ import org.shipwrights.enderkinesis.client.model.HornedFrogModel
 import org.shipwrights.enderkinesis.client.model.HeartOfTheWildModel
 import org.shipwrights.enderkinesis.client.model.KekhekhModel
 import org.shipwrights.enderkinesis.client.model.MoskuoModel
-import org.shipwrights.enderkinesis.client.model.MundaneClumpModel
+import org.shipwrights.enderkinesis.client.model.NameEaterModel
 import org.shipwrights.enderkinesis.client.model.ShilleagkDeerModel
 import org.shipwrights.enderkinesis.client.model.ShulkonautModel
 import org.shipwrights.enderkinesis.client.model.SselithMothModel
+import org.shipwrights.enderkinesis.client.model.MundaneClumpModel
 import org.shipwrights.enderkinesis.client.model.VoidDrakeModel
 import org.shipwrights.enderkinesis.client.model.StatueBlackGoatModel
 import org.shipwrights.enderkinesis.client.model.StatueCatalogerModel
@@ -46,6 +47,7 @@ fun registerModelLayers(register: (ModelLayerLocation, () -> LayerDefinition) ->
     register(HeartOfTheWildModel.LAYER_LOCATION, HeartOfTheWildModel::createBodyLayer)
     register(BlessedGoatModel.LAYER_LOCATION, BlessedGoatModel::createBodyLayer)
     register(ShilleagkDeerModel.LAYER_LOCATION, ShilleagkDeerModel::createBodyLayer)
+    register(NameEaterModel.LAYER_LOCATION, NameEaterModel::createBodyLayer)
     register(KekhekhModel.LAYER_LOCATION, KekhekhModel::createBodyLayer)
     register(WeheloStoneCreatureModel.LAYER_LOCATION, WeheloStoneCreatureModel::createBodyLayer)
     register(MoskuoModel.LAYER_LOCATION, MoskuoModel::createBodyLayer)
@@ -81,6 +83,8 @@ fun additionalModels(): List<ResourceLocation> = listOf(
     ParallelographBEWLR.BASE_MODEL_LOC,
     ParallelographBEWLR.ARM_MODEL_LOC,
     VoidHookRenderer.CRYSTAL_MODEL_LOCATION,
+    GreatChainRenderer.MODEL_LOCATION,
+    GreatChainRenderer.BRIGHT_MODEL_LOCATION,
 )
 
 /** Keeps the baked form of an [additionalModels] entry where its renderer reads it. */
@@ -97,6 +101,8 @@ fun captureAdditionalModel(id: ResourceLocation, model: BakedModel?) {
         ParallelographBEWLR.BASE_MODEL_LOC -> ParallelographBEWLR.baseModel = model
         ParallelographBEWLR.ARM_MODEL_LOC -> ParallelographBEWLR.armModel = model
         VoidHookRenderer.CRYSTAL_MODEL_LOCATION -> VoidHookRenderer.crystalModel = model
+        GreatChainRenderer.MODEL_LOCATION -> GreatChainRenderer.model = model
+        GreatChainRenderer.BRIGHT_MODEL_LOCATION -> GreatChainRenderer.brightModel = model
     }
 }
 

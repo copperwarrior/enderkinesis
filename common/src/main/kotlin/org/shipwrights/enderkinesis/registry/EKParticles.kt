@@ -6,6 +6,8 @@ import net.minecraft.core.particles.ParticleType
 import net.minecraft.core.particles.SimpleParticleType
 import net.minecraft.core.registries.Registries
 import org.shipwrights.enderkinesis.EnderkinesisMod
+import org.shipwrights.enderkinesis.entity.MissileBurstOptions
+import org.shipwrights.enderkinesis.spell.GasKind
 import org.shipwrights.enderkinesis.spell.SpellGlyphOptions
 import org.shipwrights.enderkinesis.spell.SpellMote
 
@@ -223,7 +225,7 @@ object EKParticles {
      *  pink palette so the burst reads as the same beam that produced the
      *  streak. See [org.shipwrights.enderkinesis.client.MissileBurstSparkParticle]. */
     val MISSILE_BURST_SPARK: RegistrySupplier<ParticleType<*>> =
-        PARTICLES.register("missile_burst_spark") { EKOceanParticleType() }
+        PARTICLES.register("missile_burst_spark") { MissileBurstOptions.Type() }
 
     /** Lodestar Dart detonation flash. Verbatim port of vanilla
      *  `FireworkParticles.OverlayParticle` (4-tick life, size grows then shrinks on a
@@ -232,7 +234,7 @@ object EKParticles {
      *  through a `SimpleParticleType`, so we register our own. See
      *  [org.shipwrights.enderkinesis.client.MissileBurstFlashParticle]. */
     val MISSILE_BURST_FLASH: RegistrySupplier<ParticleType<*>> =
-        PARTICLES.register("missile_burst_flash") { EKOceanParticleType() }
+        PARTICLES.register("missile_burst_flash") { MissileBurstOptions.Type() }
 
     val OARSCRIBE_GLYPH: RegistrySupplier<ParticleType<*>> =
         PARTICLES.register("oarscribe_glyph") { EKOceanParticleType() }
@@ -311,9 +313,11 @@ object EKParticles {
 
     fun sunderingGlyphParticle(): EKOceanParticleType = SUNDERING_GLYPH_PARTICLE.get() as EKOceanParticleType
 
-    fun missileBurstSpark(): EKOceanParticleType = MISSILE_BURST_SPARK.get() as EKOceanParticleType
+    @Suppress("UNCHECKED_CAST") // The registry holds the type with an erased generic.
+    fun missileBurstSpark(): ParticleType<MissileBurstOptions> = MISSILE_BURST_SPARK.get() as ParticleType<MissileBurstOptions>
 
-    fun missileBurstFlash(): EKOceanParticleType = MISSILE_BURST_FLASH.get() as EKOceanParticleType
+    @Suppress("UNCHECKED_CAST") // The registry holds the type with an erased generic.
+    fun missileBurstFlash(): ParticleType<MissileBurstOptions> = MISSILE_BURST_FLASH.get() as ParticleType<MissileBurstOptions>
 
     fun oarscribeGlyph(): EKOceanParticleType = OARSCRIBE_GLYPH.get() as EKOceanParticleType
 
@@ -366,6 +370,12 @@ object EKParticles {
     fun bloodDrip(): EKOceanParticleType = mote(SpellMote.BLOOD_DRIP)
 
     fun voidMote(): EKOceanParticleType = mote(SpellMote.VOID_MOTE)
+
+    /** Kelvin duct particles of each gas kind, by ordinal. */
+    val GAS_FLOW: List<RegistrySupplier<ParticleType<*>>> =
+        GasKind.entries.map { kind -> PARTICLES.register("gas_flow_${kind.name.lowercase()}") { EKOceanParticleType() } }
+
+    fun gasFlow(kind: GasKind): EKOceanParticleType = GAS_FLOW[kind.ordinal].get() as EKOceanParticleType
 
     fun register() = PARTICLES.register()
 }

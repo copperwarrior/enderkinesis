@@ -29,6 +29,29 @@ object EKSounds {
     val YGANN_CHANT: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_abyss.chant")
     val YGANN_REJECT: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_abyss.reject")
     val YGANN_MADNESS_WHISPERS: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_abyss.madness_whispers")
+    val YGANN_MADNESS_SONG: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_abyss.madness.song")
+    val YGANN_MADNESS_LAUGH: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_abyss.madness.laugh")
+    val YGANN_MADNESS_LOST_TIME: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_abyss.madness.lost_time")
+    val YGANN_MADNESS_WRONG_THUNDER: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_abyss.madness.wrong_thunder")
+    val YGANN_MADNESS_DOOR_POUNDING: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_abyss.madness.door_pounding")
+    val YGANN_MADNESS_HEADACHE: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_abyss.madness.headache")
+
+    /** Rare Ygann sea events (see `YgannSeaEventSounds`). */
+    val YGANN_SEA_PASSING: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_sea.passing")
+    val YGANN_SEA_RISE: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_sea.rise")
+    val YGANN_SEA_RISE_CRIES: List<RegistrySupplier<SoundEvent>> = (1..4).map { ambient("ambient.ygann_sea.rise_cry$it") }
+    val YGANN_SEA_DRUM_IMPACTS: List<RegistrySupplier<SoundEvent>> = (1..3).map { ambient("ambient.ygann_sea.drum_impact$it") }
+    val YGANN_SEA_DRUM_ROLLS: List<RegistrySupplier<SoundEvent>> = (1..3).map { ambient("ambient.ygann_sea.drum_roll$it") }
+    val YGANN_SEA_TEAR_RELEASE: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_sea.lantern_rise.release")
+    val YGANN_SEA_TEAR_POP: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_sea.lantern_rise.pop")
+
+    /** Tendril Rise (see `YgannTendrilClient`, `YgannTendrilRise`). The rise, leave and contact events hold 3 variants. */
+    val YGANN_TENDRIL_WARNING_DRONE: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_sea.tendril_rise.warning_drone")
+    val YGANN_TENDRIL_WARNING_BUBBLES: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_sea.tendril_rise.warning_bubbles")
+    val YGANN_TENDRIL_RISE: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_sea.tendril_rise.rise")
+    val YGANN_TENDRIL_SWEEP_LOOP: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_sea.tendril_rise.sweep_loop")
+    val YGANN_TENDRIL_LEAVE: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_sea.tendril_rise.leave")
+    val YGANN_TENDRIL_CONTACT: RegistrySupplier<SoundEvent> = ambient("ambient.ygann_sea.tendril_rise.contact")
 
     /** Sureibjin dream-coast ambience — continuous looping track played at the
      *  coastline and over the ocean. Cuts out when the player walks deep into
@@ -1107,6 +1130,20 @@ object EKSounds {
         SOUNDS.register(name) { event }
         return event
     }
+
+    val GREAT_CHAIN_SNAP: RegistrySupplier<SoundEvent> = ambient("block.great_chain.snap")
+
+    val BROOMSTICK_REGION_SHOW: RegistrySupplier<SoundEvent> = ambient("block.broomstick.region_show")
+    val BROOMSTICK_FIZZLE: RegistrySupplier<SoundEvent> = ambient("block.broomstick.fizzle")
+    val BROOMSTICK_SHRINK: RegistrySupplier<SoundEvent> = ambient("block.broomstick.shrink")
+    val BROOMSTICK_COMPLETE: RegistrySupplier<SoundEvent> = ambient("block.broomstick.complete")
+    val BROOMSTICK_MOUNT: RegistrySupplier<SoundEvent> = ambient("entity.broomstick.mount")
+    val BROOMSTICK_DISMOUNT: RegistrySupplier<SoundEvent> = ambient("entity.broomstick.dismount")
+    val BROOMSTICK_FLY_LOOP: RegistrySupplier<SoundEvent> = ambient("entity.broomstick.fly_loop")
+    val BROOMSTICK_HOVER_LOOP: RegistrySupplier<SoundEvent> = ambient("entity.broomstick.hover_loop")
+    val BROOMSTICK_PICKUP: RegistrySupplier<SoundEvent> = ambient("entity.broomstick.pickup")
+    val BROOMSTICK_PLACE: RegistrySupplier<SoundEvent> = ambient("entity.broomstick.place")
+    val BROOMSTICK_REFLECT: RegistrySupplier<SoundEvent> = ambient("entity.broomstick.reflect")
 
     private fun ambient(name: String): RegistrySupplier<SoundEvent> =
         SOUNDS.register(name) { SoundEvent.createVariableRangeEvent(EnderkinesisMod.id(name)) }

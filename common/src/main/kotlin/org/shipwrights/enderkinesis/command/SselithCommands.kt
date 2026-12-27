@@ -47,8 +47,7 @@ object SselithCommands {
     fun init() {
         CommandRegistrationEvent.EVENT.register { dispatcher, _, _ ->
             dispatcher.register(
-                Commands.literal("enderkinesis")
-                    .requires { it.hasPermission(2) }
+                enderkinesisRoot()
                     .then(
                         Commands.literal("sselith")
                             .then(parallelNode())

@@ -35,6 +35,7 @@ import org.shipwrights.enderkinesis.dimension.YgannAbyssBlockSweeper
 import org.shipwrights.enderkinesis.dimension.YgannAbyssGuard
 import org.shipwrights.enderkinesis.dimension.YgannAbyssVoidFade
 import org.shipwrights.enderkinesis.dimension.YgannMadnessBehavior
+import org.shipwrights.enderkinesis.dimension.YgannMadnessVisible
 import org.shipwrights.enderkinesis.dimension.YgannMadnessOnExit
 import org.shipwrights.enderkinesis.physics.CrepusculiteLatticeForceInducer
 import org.shipwrights.enderkinesis.physics.WyllandTomeForceInducer
@@ -68,6 +69,8 @@ object EnderkinesisMod {
 
         // Fluids before blocks: on Fabric, ArchitecturyLiquidBlock reads its fluid in the constructor.
         org.shipwrights.enderkinesis.registry.EKFluids.register()
+        // Before blocks: the Gas Vent block picks its Kelvin form from it.
+        org.shipwrights.enderkinesis.compat.kelvin.KelvinCompat.init()
         EKBlocks.register()
         EKBlockEntities.register()
         // The Sselith lectern and wogor signs share vanilla BE types. Without their blocks in
@@ -137,6 +140,13 @@ object EnderkinesisMod {
         vsCore.registerAttachment(org.shipwrights.enderkinesis.physics.ShipGravityHold::class.java)
         // Saved: the multiplier must survive a reload. VS2 throws on setAttachment for a class that is not registered.
         vsCore.registerAttachment(org.shipwrights.enderkinesis.item.DensityAttachment::class.java)
+        vsCore.registerAttachment(org.shipwrights.enderkinesis.broomstick.BroomstickShip::class.java)
+        // Transient: BroomstickShips makes it again from the saved BroomstickShip mark, and refreshes its input each tick.
+        vsCore.registerAttachment(
+            vsCore.newAttachmentRegistrationBuilder(org.shipwrights.enderkinesis.broomstick.BroomstickFlight::class.java)
+                .useTransientSerializer()
+                .build()
+        )
         // Transient: BindingRootsMerger overwrites the force each server tick from the live
         // pair set; stale state across reload is harmless because the merger re-scans anyway.
         vsCore.registerAttachment(
@@ -193,7 +203,26 @@ object EnderkinesisMod {
                 .useJacksonSerializer()
                 .build()
         )
+        // Saved: a tendril body left by a crash carries it, so the post-load sweep finds and deletes it.
+        vsCore.registerAttachment(
+            vsCore.newAttachmentRegistrationBuilder(org.shipwrights.enderkinesis.dimension.tendril.YgannTendrilMark::class.java)
+                .useJacksonSerializer()
+                .build()
+        )
+        // Transient: the event deletes its bodies when it ends.
+        vsCore.registerAttachment(
+            vsCore.newAttachmentRegistrationBuilder(org.shipwrights.enderkinesis.dimension.tendril.TendrilBodyDriver::class.java)
+                .useTransientSerializer()
+                .build()
+        )
+        // Saved with each link body: VS2's body list is the only Great Chain record.
+        vsCore.registerAttachment(
+            vsCore.newAttachmentRegistrationBuilder(org.shipwrights.enderkinesis.body.GreatChainLinkHold::class.java)
+                .useJacksonSerializer()
+                .build()
+        )
         org.shipwrights.enderkinesis.body.OrbGravityCanceller.register()
+        org.shipwrights.enderkinesis.body.registerBodyUnits()
         org.shipwrights.enderkinesis.physics.BodyForceQueue.register()
         org.shipwrights.enderkinesis.physics.HeldPushes.register()
         org.shipwrights.enderkinesis.physics.BodyBuoyancy.register()
@@ -222,6 +251,9 @@ object EnderkinesisMod {
         ReloadListenerRegistry.register(PackType.SERVER_DATA, org.shipwrights.enderkinesis.item.Scraps, id("scraps"))
         ReloadListenerRegistry.register(PackType.SERVER_DATA, org.shipwrights.enderkinesis.block.WohlonStaffRites, id("wohlon_staff_rites"))
         ReloadListenerRegistry.register(PackType.SERVER_DATA, org.shipwrights.enderkinesis.ritual.Rituals, id("rituals"))
+        ReloadListenerRegistry.register(PackType.SERVER_DATA, org.shipwrights.enderkinesis.entity.NameEaterTrades, id("name_eater_trades"))
+        org.shipwrights.enderkinesis.entity.registerNameEaterRestores()
+        org.shipwrights.enderkinesis.entity.registerEatenPlayerNames()
         ReloadListenerRegistry.register(
             PackType.SERVER_DATA, org.shipwrights.enderkinesis.block.InegricRetortRates, id("inegric_retort"),
         )
@@ -270,12 +302,16 @@ object EnderkinesisMod {
         org.shipwrights.enderkinesis.block.WohlonRollingWaters.init()
         org.shipwrights.enderkinesis.block.WohlonReachingRoot.init()
         org.shipwrights.enderkinesis.util.ShipMoves.init()
+        org.shipwrights.enderkinesis.util.ShipDeletes.init()
+        org.shipwrights.enderkinesis.teleport.DimensionJumps.init()
         org.shipwrights.enderkinesis.body.MundaneConcretions.init()
+        org.shipwrights.enderkinesis.body.GreatChains.init()
         org.shipwrights.enderkinesis.physics.WindGales.init()
         org.shipwrights.enderkinesis.worldgen.YgannAnchorShipifyProcessor.init()
+        org.shipwrights.enderkinesis.worldgen.fragment.YgannFragments.init()
         org.shipwrights.enderkinesis.worldgen.RoamingEndShipShipifyProcessor.init()
         org.shipwrights.enderkinesis.util.ServerTicks.init()
-        org.shipwrights.enderkinesis.entity.ConstriliarCargo.init()
+        org.shipwrights.enderkinesis.util.RetiredJoints.init()
         // Before the other death redirects, so a death in a pocket always returns the player.
         org.shipwrights.enderkinesis.dimension.WeheloPocket.init()
         org.shipwrights.enderkinesis.entity.WikLakDeathRedirect.init()
@@ -290,13 +326,22 @@ object EnderkinesisMod {
         org.shipwrights.enderkinesis.entity.registerVoidDrakeDimensionFollow()
         YgannMadnessOnExit.init()
         YgannMadnessBehavior.init()
+        YgannMadnessVisible.init()
         org.shipwrights.enderkinesis.dimension.WohlonDeathWisp.init()
         org.shipwrights.enderkinesis.ritual.Rituals.init()
+        org.shipwrights.enderkinesis.broomstick.BroomstickCircles.init()
+        org.shipwrights.enderkinesis.broomstick.BroomstickShips.init()
 
         SselithVoidWrap.init()
         org.shipwrights.enderkinesis.dimension.SselithParallel.init()
         org.shipwrights.enderkinesis.command.SselithCommands.init()
         org.shipwrights.enderkinesis.command.ElementCommands.init()
+        org.shipwrights.enderkinesis.command.registerNameEaterCommand()
+        org.shipwrights.enderkinesis.command.YgannSeaEventCommand.init()
+        org.shipwrights.enderkinesis.command.registerYgannMadnessCommand()
+        org.shipwrights.enderkinesis.dimension.YgannSeaEventServer.init()
+        org.shipwrights.enderkinesis.dimension.tendril.YgannTendrilRise.init()
+        org.shipwrights.enderkinesis.command.GreatChainLinksCommand.init()
         org.shipwrights.enderkinesis.block.ScribesDeskNetwork.init()
         org.shipwrights.enderkinesis.block.QuiescentCradleNetwork.init()
         org.shipwrights.enderkinesis.item.SatchelOfShelvingNetwork.init()
@@ -393,6 +438,10 @@ object EnderkinesisMod {
             org.shipwrights.enderkinesis.physics.BodyBuoyancy.clearSession()
             org.shipwrights.enderkinesis.physics.ConcretionLift.clearSession()
             org.shipwrights.enderkinesis.body.MundaneConcretions.clearSession()
+            org.shipwrights.enderkinesis.teleport.DimensionJumps.clearSession()
+            org.shipwrights.enderkinesis.util.RetiredJoints.clearSession()
+            org.shipwrights.enderkinesis.body.GreatChains.clearSession()
+            org.shipwrights.enderkinesis.worldgen.fragment.YgannFragments.clearSession()
             org.shipwrights.enderkinesis.item.CrepusculiteCharmManager.clearSession()
             org.shipwrights.enderkinesis.item.ScalesManager.clearSession()
             org.shipwrights.enderkinesis.dimension.MothClothShipRegistry.clearSession()

@@ -23,6 +23,7 @@ class EnderkinesisModFabric : ModInitializer {
         EnderkinesisMod.init()
         IchaericInkStorageFabric.init()
         OarscribeInkStorageFabric.init()
+        registerBodyChunkEventsFabric()
 
         // Wire accessory-mod compat (no-op if the mod isn't loaded).
         TrinketsCompat.init()

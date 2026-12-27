@@ -2,7 +2,6 @@ package org.shipwrights.enderkinesis.client
 
 import dev.architectury.networking.NetworkManager
 import dev.architectury.event.events.client.ClientPlayerEvent
-import dev.architectury.event.events.client.ClientTickEvent
 import dev.architectury.registry.client.level.entity.EntityRendererRegistry
 import dev.architectury.registry.client.particle.ParticleProviderRegistry
 import dev.architectury.registry.client.rendering.BlockEntityRendererRegistry
@@ -15,6 +14,7 @@ import net.minecraft.client.renderer.RenderType
 import net.minecraft.client.renderer.Sheets
 import net.minecraft.client.resources.model.Material
 import net.minecraft.resources.ResourceLocation
+import org.shipwrights.enderkinesis.client.profile.initGpuProfile
 import org.shipwrights.enderkinesis.sselith.SselithEclipse
 import org.shipwrights.enderkinesis.block.AncriteChainBlock
 import org.shipwrights.enderkinesis.dimension.SselithRepertory
@@ -47,6 +47,9 @@ object EnderkinesisModClient {
         earlyDone = true
         WyllandTomeKeys.init()
         SpellKeys.init()
+        BroomstickFreeLook.init()
+        LatticeAssemblyHullFx.registerEarly()
+        WyllandGripFx.registerEarly()
         SatchelOfShelvingClient.initKeys()
 
         // The Cataloger uses a custom HumanoidModel-based geometry (robed humanoid;
@@ -74,6 +77,7 @@ object EnderkinesisModClient {
         EntityRendererRegistry.register(EKEntities.WILL_O_THE_WISP) { ctx -> WillOTheWispRenderer(ctx) }
         EntityRendererRegistry.register(EKEntities.WEHELO_STONE_CREATURE) { ctx -> WeheloStoneCreatureRenderer(ctx) }
         EntityRendererRegistry.register(EKEntities.VOID_DRAKE) { ctx -> VoidDrakeRenderer(ctx) }
+        EntityRendererRegistry.register(EKEntities.NAME_EATER) { ctx -> NameEaterRenderer(ctx) }
 
         // Archive — paper / book whirlwind. Renderer draws orbiting item models
         // sampled from a fixed generic mix (paper + book); the actual loot list
@@ -83,6 +87,7 @@ object EnderkinesisModClient {
         }
 
         EntityRendererRegistry.register(EKEntities.WOHLON_RITE_PEDESTAL) { ctx -> WohlonRitePedestalRenderer(ctx) }
+        EntityRendererRegistry.register(EKEntities.BROOMSTICK_SEAT) { ctx -> net.minecraft.client.renderer.entity.NoopRenderer(ctx) }
         EntityRendererRegistry.register(EKEntities.WOGOR_BOAT) { ctx -> WogorBoatRenderer(ctx, chest = false) }
         EntityRendererRegistry.register(EKEntities.WOGOR_CHEST_BOAT) { ctx -> WogorBoatRenderer(ctx, chest = true) }
 
@@ -152,6 +157,7 @@ object EnderkinesisModClient {
         initClientEarly()
         // Forge throws if Sheets loads during mod construction, so this stays out of initClientEarly.
         registerWogorSignMaterials()
+        initGpuProfile()
         org.shipwrights.enderkinesis.compat.distanthorizons.DistantHorizonsCompat.initClient()
         // Orb of Potential client-side packet receivers — keep the
         // server-bound classes out of the client environment.
@@ -173,6 +179,8 @@ object EnderkinesisModClient {
         // Wand of Ga'Mylan cage S2C receivers (added / removed / hp).
         org.shipwrights.enderkinesis.client.GamylanCageNetworkClient.init()
         MundaneConcretionClient.init()
+        GreatChainClient.init()
+        CrepusculightChainsClient.init()
         SpellNetworkClient.init()
         ConcealmentNetworkClient.init()
         FramedSketches.init()
@@ -203,8 +211,9 @@ object EnderkinesisModClient {
         // tick the driver picks the N closest orbs to the camera and
         // tells the block-light engine to emit from their positions.
         // Cooperates with [BlockLightEngineOrbDynamicLightMixin].
-        ClientTickEvent.CLIENT_POST.register { mc ->
+        onClientPostTick { mc ->
             org.shipwrights.enderkinesis.client.OrbDynamicLightDriver.tick(mc)
+            GasGlowDriver.tick(mc)
             OwlsMarkClient.tick(mc)
             // Incantation of Winds — rising dust from any hand holding it.
             org.shipwrights.enderkinesis.client.IncantationOfWindsClient.tick(mc)
@@ -228,6 +237,8 @@ object EnderkinesisModClient {
         // this the transparent texture columns render opaque.
         RenderTypeRegistry.register(RenderType.cutoutMipped(), EKBlocks.ANCRITE_CHAIN.get())
         RenderTypeRegistry.register(RenderType.translucent(), EKBlocks.CLAWHOD.get())
+        // The glass shell is alpha 172 over the inner core.
+        RenderTypeRegistry.register(RenderType.translucent(), EKBlocks.CREPUSCULIGHT.get())
 
         // The model uses the brighter `ancrite_chain_bright` texture as its source; this
         // BlockColor scales it down (white tint, R=G=B) so POWER 0 looks like the original
@@ -549,10 +560,16 @@ object EnderkinesisModClient {
         // post-End-sky hook as the watching eyes (below the horizon, camera-relative); the
         // tick listener spawns/expires the surfacing eyes.
         YgannAbyssWrithingSea.init()
+        YgannSeaEventSounds.init()
+        YgannSeaEventNetworkClient.init()
+        YgannTendrilClient.init()
 
         // Ygann's Abyss: uncommon ambient drones / distant chanting, in the vein of cave sounds.
         YgannAbyssAmbience.init()
         YgannMadnessWhispers.init()
+        YgannMadnessMoments.init()
+        YgannMadnessSigns.init()
+        registerYgannMadnessTrigger()
 
         // Sureibjin dream-coast ambience — single looping track played at the
         // coastline and ocean; stops west of the dune.
@@ -575,6 +592,7 @@ object EnderkinesisModClient {
         // [CrepusculiteCharmManager] resets the airborne anti-cheat counter every tick.
         CrepusculiteCharmClient.init()
         CrepusculiteLatticeSounds.init()
+        BroomstickLoopSounds.init()
         EnderAstrolabeSounds.init()
         EyeroscopeSounds.init()
         PlanarAnchorSounds.init()
@@ -600,6 +618,7 @@ object EnderkinesisModClient {
         }
         HeartOfTheWildTendrils.init()
         WohlonTreeGhost.init()
+        org.shipwrights.enderkinesis.client.volume.VolumeFbm.prepare()
         WohlonRitualSounds.init()
         VoidHarnessParticles.init()
         VoidHookParticles.init()
@@ -631,6 +650,7 @@ object EnderkinesisModClient {
         IncubationGlow.init()
         EnvironmentFeed.init()
         RitualRootTrail.init()
+        BroomstickRegionClient.init()
         FireWhirlwind.init()
 
         // Scrying-orb vignette shader: radial gradient with fBm-noise-perturbed edge,
@@ -639,6 +659,8 @@ object EnderkinesisModClient {
         TrypoemiaRender.init()
         StaffGemGlow.init()
         CrepusculiteLatticeMeshRenderer.init()
+        LatticeAssemblyReveal.init()
+        LatticeAssemblyHullFx.init()
 
         // Tome-summon vignette shader: copy of the scrying vignette with an extra
         // Intensity uniform so the overlay can fade in / out around the local
@@ -664,6 +686,7 @@ object EnderkinesisModClient {
         SselithParallelClient.init()
         ScribesDeskClient.init()
         SatchelOfShelvingClient.init()
+        DrinkingHornClient.init()
         HornClient.init()
         // Staff of Scales — drag-to-set ship transform scale.
         ScalesClient.init()
@@ -685,22 +708,26 @@ object EnderkinesisModClient {
         // per-platform world-render hook the Sundering box uses (see
         // fabric client init).
         EchoCannonClient.init()
-        ClientTickEvent.CLIENT_LEVEL_POST.register { _ -> EchoCannonClient.clientTick() }
-        ClientTickEvent.CLIENT_LEVEL_POST.register { level -> WogorBudClientTracker.tick(level) }
-        ClientTickEvent.CLIENT_LEVEL_POST.register { level -> WohlonMudCreepTracker.tick(level) }
+        onClientLevelPostTick { _ -> EchoCannonClient.clientTick() }
+        onClientLevelPostTick { level -> WogorBudClientTracker.tick(level) }
+        onClientLevelPostTick { level -> WohlonMudCreepTracker.tick(level) }
         WoggakVineRenderer.init()
-        ClientTickEvent.CLIENT_LEVEL_POST.register { level -> WoggakVineRenderer.tick(level) }
+        onClientLevelPostTick { level -> WoggakVineRenderer.tick(level) }
         VineHoldClient.init()
         VineBurnClient.init()
-        ClientTickEvent.CLIENT_LEVEL_POST.register { _ -> VineHoldClient.tick() }
+        onClientLevelPostTick { _ -> VineHoldClient.tick() }
         VineThrowClient.init()
-        ClientTickEvent.CLIENT_LEVEL_POST.register { level -> VineThrowClient.tick(level) }
+        onClientLevelPostTick { level -> VineThrowClient.tick(level) }
+        VineStrikeClient.init()
+        onClientLevelPostTick { _ -> VineStrikeClient.tick() }
+        onClientLevelPostTick { level -> HandVineClient.tick(level) }
 
         SselithEclipseClient.init()
         initWoodHeartsClient()
         SselithEclipseSounds.init()
         OwlSightTracker.init()
         SselithMadnessAfflicted.init()
+        EatenNamesClient.init()
         // Static client state holds game times and entities of the session that ends here.
         ClientPlayerEvent.CLIENT_PLAYER_QUIT.register {
             WogorBudClientTracker.clear()
@@ -708,6 +735,8 @@ object EnderkinesisModClient {
             WoggakVineRenderer.clear()
             VineHoldClient.clear()
             VineThrowClient.clear()
+            VineStrikeClient.clear()
+            HandVineClient.clear()
             VineBurnClient.clear()
             SselithAmbience.onDisconnect()
             SselithEclipseSounds.onDisconnect()
@@ -731,12 +760,16 @@ object EnderkinesisModClient {
             WohlonRitualTendrils.onDisconnect()
             HeartOfTheWildTendrils.onDisconnect()
             SselithEclipseGlow.onDisconnect()
+            NameEaterGlowTrail.onDisconnect()
             org.shipwrights.enderkinesis.physics.LatticeHullVolume.onClientDisconnect()
             SselithMadnessAfflicted.onDisconnect()
+            EatenNamesClient.onDisconnect()
             YgannBarnacleDeathRenderer.onDisconnect()
             YgannBarnacleLimbClient.onDisconnect()
             YgannAbyssAmbience.onDisconnect()
             YgannMadnessWhispers.onDisconnect()
+            YgannMadnessMoments.onDisconnect()
+            YgannMadnessSigns.onDisconnect()
             YgannAbyssWatchingEyes.onDisconnect()
             SselithEclipse.clearClientManualTrigger()
             WohlonBiomeFog.onDisconnect()
@@ -747,6 +780,8 @@ object EnderkinesisModClient {
             ConcealmentTransitionWatcher.reset()
             MothClothClientPositions.clear()
             CrepusculiteLatticeSounds.onDisconnect()
+            BroomstickLoopSounds.onDisconnect()
+            LatticeAssemblyReveal.clear()
             EnderAstrolabeSounds.onDisconnect()
             EyeroscopeSounds.onDisconnect()
             PlanarAnchorSounds.onDisconnect()
@@ -770,12 +805,14 @@ object EnderkinesisModClient {
             MothClothClientPositions.clear()
             WoggakVineRenderer.clear()
             VineThrowClient.clear()
+            VineStrikeClient.clear()
+            HandVineClient.clear()
             VineBurnClient.clear()
             clearReelLoops()
             clearClientSession()
         }
-        ClientTickEvent.CLIENT_POST.register { mc -> WohlonBiomePresenceScanner.tick(mc) }
-        ClientTickEvent.CLIENT_LEVEL_POST.register { level -> TomeSummonBeam.clientTick(level) }
+        onClientPostTick { mc -> WohlonBiomePresenceScanner.tick(mc) }
+        onClientLevelPostTick { level -> TomeSummonBeam.clientTick(level) }
 
         // Wylland Tome custom rendering (closed in inventory /
         // hotbar / ground / GUI, open with smooth page-flop in
@@ -803,7 +840,7 @@ object EnderkinesisModClient {
         TransportationClient.init()
 
         // freeStarBuffers keeps the ~4.5 MB of star buffers for a grace period after the last draw.
-        ClientTickEvent.CLIENT_LEVEL_POST.register { level ->
+        onClientLevelPostTick { level ->
             // The satchel backdrop draws the starfield in any dimension.
             if (level.dimension() != SselithRepertory.LEVEL_KEY && Minecraft.getInstance().screen !is SatchelOfShelvingScreen) {
                 SselithRepertorySky.freeStarBuffers()
@@ -855,6 +892,9 @@ object EnderkinesisModClient {
             registrar.register(EKParticles.mote(mote)) { sprites -> SpellParticle.Provider(sprites, mote) }
         }
         registrar.register(EKParticles.leafChip()) { LeafChipParticle.Provider() }
+        for (kind in org.shipwrights.enderkinesis.spell.GasKind.entries) {
+            registrar.register(EKParticles.gasFlow(kind)) { GasFlowParticle.Provider(kind) }
+        }
         registrar.register(EKParticles.spellGlyph()) { sprites -> SpellGlyphParticle.Provider(sprites) }
         // Virtual-ocean particles: wave-following surface, subsurface volume, and hull splash.
         registrar.register(EKParticles.ocean()) { sprites ->

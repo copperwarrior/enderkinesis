@@ -47,3 +47,10 @@ mandatory = true
 versionRange = "[2.4.0,)"
 ordering = "AFTER"
 side = "BOTH"
+
+[[dependencies.enderkinesis]]
+modId = "kelvin"
+mandatory = false
+versionRange = "*"
+ordering = "AFTER"
+side = "BOTH"

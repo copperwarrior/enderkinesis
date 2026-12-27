@@ -49,6 +49,11 @@ public class EnderkinesisMixinPlugin implements IMixinConfigPlugin {
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         // Only filter the explicit Sodium-bridge mixins. Everything
         // else applies normally.
+        // POI-OFFTHREAD-DEBUG: temporary, remove with SectionStorageBenchPoiCheckMixin.
+        if (mixinClassName.endsWith(".GameRendererVolumeBenchMixin") || mixinClassName.endsWith(".LevelRendererVolumeBenchMixin")
+            || mixinClassName.endsWith(".SectionStorageBenchPoiCheckMixin")) {
+            return Boolean.getBoolean("enderkinesis.volumeBench");
+        }
         if (mixinClassName.endsWith(".WindmillBearingWindMixin")
             || mixinClassName.endsWith(".ControlledContraptionEntityAccessor")) {
             return createPresent;
@@ -67,7 +72,7 @@ public class EnderkinesisMixinPlugin implements IMixinConfigPlugin {
         // its cloned `DataLayer` arrays, bypassing the vanilla
         // `LightEngine.getLightValue` hook.
         if (mixinClassName.endsWith(".WorldSliceOrbDynamicLightMixin") || mixinClassName.endsWith(".WorldSliceSpellDarknessMixin")
-            || mixinClassName.endsWith(".WorldSlicePhasedMixin")) {
+            || mixinClassName.endsWith(".WorldSlicePhasedMixin") || mixinClassName.endsWith(".WorldSliceGasGlowMixin")) {
             return sodiumPresent || embeddiumPresent;
         }
         // Sodium overwrites `LevelRenderer.setupRender` with an

@@ -30,6 +30,7 @@ import org.shipwrights.enderkinesis.blockentity.OrbOfLinkingBlockEntity
 import org.shipwrights.enderkinesis.blockentity.OrbOfScryingBlockEntity
 import org.shipwrights.enderkinesis.blockentity.PlanarAnchorBlockEntity
 import org.shipwrights.enderkinesis.blockentity.GasVentBlockEntity
+import org.shipwrights.enderkinesis.compat.kelvin.KelvinCompat
 import org.shipwrights.enderkinesis.blockentity.ShulkerPufferBlockEntity
 import org.shipwrights.enderkinesis.blockentity.ShulkerStrutBlockEntity
 import org.shipwrights.enderkinesis.blockentity.ShulkerStrutTopBlockEntity
@@ -143,7 +144,7 @@ object EKBlockEntities {
     val GAS_VENT: RegistrySupplier<BlockEntityType<GasVentBlockEntity>> =
         BLOCK_ENTITIES.register("gas_vent") {
             BlockEntityType.Builder.of(
-                ::GasVentBlockEntity, EKBlocks.GAS_VENT.get()
+                KelvinCompat::ventBlockEntity, EKBlocks.GAS_VENT.get()
             ).build()
         }
 

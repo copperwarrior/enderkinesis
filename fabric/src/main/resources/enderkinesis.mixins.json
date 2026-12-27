@@ -8,11 +8,13 @@
     "MilkBucketItemMadnessMixin",
     "EnchantmentHelperBlessedRazorMixin",
     "EnchantmentHelperCrownMixin",
+    "EnchantmentHelperDrinkingHornMixin",
     "LootTableFabricAccessor",
     "BiomeFabricAccessor"
   ],
   "client": [
-    "ParticleEngineCloakingFabricMixin"
+    "ParticleEngineCloakingFabricMixin",
+    "KeyMappingFreeLookMixin"
   ],
   "injectors": {
     "defaultRequire": 1

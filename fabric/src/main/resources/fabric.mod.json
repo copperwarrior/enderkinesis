@@ -37,5 +37,8 @@
     "architectury": ">=9.1.12",
     "fabric-api": "*",
     "valkyrienskies": ">=2.4.0"
+  },
+  "suggests": {
+    "kelvin": "*"
   }
 }

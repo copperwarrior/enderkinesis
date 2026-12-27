@@ -2,6 +2,7 @@
   "replace": false,
   "values": [
     "enderkinesis:ancrite_block",
+    "enderkinesis:great_chain_anchor",
     "enderkinesis:raw_ancrite",
     "enderkinesis:refined_ancrite",
     "enderkinesis:ancrite_grate",
@@ -13,6 +14,8 @@
     "enderkinesis:refined_ancrite_slab",
     "enderkinesis:refined_ancrite_wall",
     "enderkinesis:ancrite_beam",
+    "enderkinesis:ancrite_plinth",
+    "enderkinesis:ancrite_apex",
     "enderkinesis:ender_astrolabe",
     "enderkinesis:eyeroscope",
     "enderkinesis:crepusculite_ore",

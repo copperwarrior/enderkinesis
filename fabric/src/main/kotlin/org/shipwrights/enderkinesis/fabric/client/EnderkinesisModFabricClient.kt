@@ -12,6 +12,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents
 import net.fabricmc.fabric.api.resource.ResourceManagerHelper
 import net.fabricmc.fabric.api.resource.ResourcePackActivationType
 import net.fabricmc.loader.api.FabricLoader
+import net.minecraft.client.KeyMapping
 import net.minecraft.network.chat.Component
 import org.shipwrights.enderkinesis.EnderkinesisMod
 import org.shipwrights.enderkinesis.client.AntleredCrownRenderer
@@ -134,6 +135,14 @@ class EnderkinesisModFabricClient : ClientModInitializer {
         }
 
         BuiltinItemRendererRegistry.INSTANCE.register(
+            EKItems.BROOMSTICK.get(),
+        ) { stack, mode, poseStack, vertexConsumers, light, overlay ->
+            org.shipwrights.enderkinesis.client.BroomstickBEWLR.renderByItem(
+                stack, mode, poseStack, vertexConsumers, light, overlay,
+            )
+        }
+
+        BuiltinItemRendererRegistry.INSTANCE.register(
             EKItems.LODESTAR_DART.get(),
         ) { stack, mode, poseStack, vertexConsumers, light, overlay ->
             org.shipwrights.enderkinesis.client.LodestarDartBEWLR.renderByItem(
@@ -161,6 +170,8 @@ class EnderkinesisModFabricClient : ClientModInitializer {
         })
 
         EnderkinesisModClient.initClient()
+        // With no options file the game never does this, and free look would keep Left Alt from the Wylland Tome.
+        KeyMapping.resetMapping()
         org.shipwrights.enderkinesis.fabric.compat.trinkets.TrinketsClientCompat.init()
     }
 }

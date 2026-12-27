@@ -112,6 +112,10 @@ object EKItems {
      *  use case is from a dispenser. Stacks normally. See
      *  [org.shipwrights.enderkinesis.item.LodestarDartItem] and
      *  [org.shipwrights.enderkinesis.entity.LodestarDartEntity]. */
+    val BROOMSTICK: RegistrySupplier<Item> = ITEMS.register("broomstick") {
+        org.shipwrights.enderkinesis.broomstick.BroomstickItem(props().stacksTo(1))
+    }
+
     val LODESTAR_DART: RegistrySupplier<Item> = ITEMS.register("lodestar_dart") {
         org.shipwrights.enderkinesis.item.LodestarDartItem(props().stacksTo(16))
     }
@@ -445,8 +449,14 @@ object EKItems {
     val ANTLERED_CROWN: RegistrySupplier<Item> =
         ITEMS.register("antlered_crown") { org.shipwrights.enderkinesis.item.AntleredCrownItem(props().stacksTo(1)) }
 
+    val DRINKING_HORN: RegistrySupplier<Item> =
+        ITEMS.register("drinking_horn") { org.shipwrights.enderkinesis.item.DrinkingHornItem(props().stacksTo(1)) }
+
     val WOGGAK_VINE: RegistrySupplier<Item> =
         ITEMS.register("woggak_vine") { org.shipwrights.enderkinesis.vine.WoggakVineItem(props()) }
+
+    val GREAT_CHAIN: RegistrySupplier<Item> =
+        ITEMS.register("great_chain") { org.shipwrights.enderkinesis.item.GreatChainItem(props()) }
 
     val SILVERPOINT: RegistrySupplier<Item> =
         ITEMS.register("silverpoint") { SilverpointItem(props().stacksTo(1)) }
@@ -506,9 +516,7 @@ object EKItems {
     val ECHO_CANNON_ITEM = blockItem("echo_cannon", EKBlocks.ECHO_CANNON)
     val EYEROSCOPE_ITEM = blockItem("eyeroscope", EKBlocks.EYEROSCOPE)
     val PURPUR_BALLAST_ITEM = blockItem("purpur_ballast", EKBlocks.PURPUR_BALLAST)
-    val ENDER_LINKAGE_ITEM = ITEMS.register("ender_linkage") {
-        org.shipwrights.enderkinesis.item.EnderLinkageBlockItem(EKBlocks.ENDER_LINKAGE.get(), props())
-    }
+    val ENDER_LINKAGE_ITEM = blockItem("ender_linkage", EKBlocks.ENDER_LINKAGE)
     val PLANAR_ANCHOR_ITEM = blockItem("planar_anchor", EKBlocks.PLANAR_ANCHOR)
     val ANCRITE_CHAIN_ITEM = blockItem("ancrite_chain", EKBlocks.ANCRITE_CHAIN)
     val ANCRITE_EYE_ITEM = blockItem("analog_eye", EKBlocks.ANCRITE_EYE)
@@ -521,6 +529,10 @@ object EKItems {
     val AETHER_PAD_ITEM = blockItem("aether_pad", EKBlocks.AETHER_PAD)
 
     val ANCRITE_BLOCK_ITEM = blockItem("ancrite_block", EKBlocks.ANCRITE_BLOCK)
+    val GREAT_CHAIN_ANCHOR_ITEM = blockItem("great_chain_anchor", EKBlocks.GREAT_CHAIN_ANCHOR)
+    val CREPUSCULIGHT_ITEM: RegistrySupplier<Item> = ITEMS.register("crepusculight") {
+        org.shipwrights.enderkinesis.item.CrepusculightItem(EKBlocks.CREPUSCULIGHT.get(), props())
+    }
     val CRYSTAL_PEDESTAL_ITEM = blockItem("crystal_pedestal", EKBlocks.CRYSTAL_PEDESTAL)
     val ALTAR_OF_ILLUMINATION_ITEM = blockItem("altar_of_illumination", EKBlocks.ALTAR_OF_ILLUMINATION)
     val WOHLON_ROOT_ITEM = blockItem("wohlon_root", EKBlocks.WOHLON_ROOT)
@@ -535,6 +547,8 @@ object EKItems {
     val ANCRITE_GRATE_ITEM = blockItem("ancrite_grate", EKBlocks.ANCRITE_GRATE)
     val ANCRITE_BARS_ITEM = blockItem("ancrite_bars", EKBlocks.ANCRITE_BARS)
     val ANCRITE_BEAM_ITEM = blockItem("ancrite_beam", EKBlocks.ANCRITE_BEAM)
+    val ANCRITE_PLINTH_ITEM = blockItem("ancrite_plinth", EKBlocks.ANCRITE_PLINTH)
+    val ANCRITE_APEX_ITEM = blockItem("ancrite_apex", EKBlocks.ANCRITE_APEX)
 
     val SSELITH_BOOKSHELF_ITEM = blockItem("sselith_bookshelf", EKBlocks.SSELITH_BOOKSHELF)
     val SSELITH_LANTERN_ITEM = blockItem("sselith_lantern", EKBlocks.SSELITH_LANTERN)
@@ -560,6 +574,7 @@ object EKItems {
     val WOGOR_WOOD_ITEM = blockItem("wogor_wood", EKBlocks.WOGOR_WOOD)
     val WOGOR_PLANKS_ITEM = blockItem("wogor_planks", EKBlocks.WOGOR_PLANKS)
     val WOGOR_LEAVES_ITEM = blockItem("wogor_leaves", EKBlocks.WOGOR_LEAVES)
+    val EILLUMINE_MELON_ITEM = blockItem("eillumine_melon", EKBlocks.EILLUMINE_MELON)
     val WOGOR_STAIRS_ITEM = blockItem("wogor_stairs", EKBlocks.WOGOR_STAIRS)
     val WOGOR_SLAB_ITEM = blockItem("wogor_slab", EKBlocks.WOGOR_SLAB)
     val WOGOR_FENCE_ITEM = blockItem("wogor_fence", EKBlocks.WOGOR_FENCE)
@@ -751,6 +766,12 @@ object EKItems {
     val VOID_DRAKE_SPAWN_EGG: RegistrySupplier<Item> =
         ITEMS.register("void_drake_spawn_egg") {
             ArchitecturySpawnEggItem(EKEntities.VOID_DRAKE, 0x1A161E, 0xB721F9, props())
+        }
+
+    /** Violet coat over near-black, sampled from the Name Eater texture. */
+    val NAME_EATER_SPAWN_EGG: RegistrySupplier<Item> =
+        ITEMS.register("name_eater_spawn_egg") {
+            ArchitecturySpawnEggItem(EKEntities.NAME_EATER, 0x684878, 0x181818, props())
         }
 
     /** Dark olive scales over blue spots, sampled from the Eauhorrana texture. */

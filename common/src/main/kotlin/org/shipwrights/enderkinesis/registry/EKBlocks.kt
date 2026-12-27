@@ -50,7 +50,7 @@ import org.shipwrights.enderkinesis.block.HeartCandleBlock
 import org.shipwrights.enderkinesis.block.HeartOfTheWildBlock
 import org.shipwrights.enderkinesis.block.OrbOfLinkingBlock
 import org.shipwrights.enderkinesis.block.PlanarAnchorBlock
-import org.shipwrights.enderkinesis.block.GasVentBlock
+import org.shipwrights.enderkinesis.compat.kelvin.KelvinCompat
 import org.shipwrights.enderkinesis.block.ShulkerPufferBlock
 import org.shipwrights.enderkinesis.block.ShulkerStrutBlock
 import org.shipwrights.enderkinesis.block.IchaericInkBlock
@@ -250,7 +250,7 @@ object EKBlocks {
                 // Constant block-light emission of 4 — matches vanilla redstone wire's "actually
                 // emits nothing" reality while keeping the chain's always-on faint glow. Visual
                 // emissivity per POWER is handled in the texture/model, not in block-light.
-                .lightLevel { 4 }
+                .lightLevel { org.shipwrights.enderkinesis.block.AncriteChainBlock.LIGHT_EMISSION }
         )
     }
 
@@ -299,6 +299,17 @@ object EKBlocks {
     val ANCRITE_BLOCK: RegistrySupplier<Block> = BLOCKS.register("ancrite_block") {
         Block(ancriteProps())
     }
+
+    /** A piston move would tear the chain off its staple. */
+    val GREAT_CHAIN_ANCHOR: RegistrySupplier<Block> = BLOCKS.register("great_chain_anchor") {
+        org.shipwrights.enderkinesis.block.GreatChainAnchorBlock(
+            ancriteProps().noOcclusion().pushReaction(PushReaction.BLOCK))
+    }
+
+    val CREPUSCULIGHT: RegistrySupplier<Block> = BLOCKS.register("crepusculight") {
+        org.shipwrights.enderkinesis.block.CrepusculightBlock(
+            crepusculiteProps().strength(3.5f, 9.0f).lightLevel { 15 }.noOcclusion())
+    }
     val RAW_ANCRITE: RegistrySupplier<Block> = BLOCKS.register("raw_ancrite") {
         Block(ancriteProps().sound(EKSounds.RAW_ANCRITE_SOUND_TYPE))
     }
@@ -340,6 +351,13 @@ object EKBlocks {
         AncriteBeamBlock(ancriteProps().sound(EKSounds.ANCRITE_GRATE_SOUND_TYPE).noOcclusion())
     }
 
+    val ANCRITE_PLINTH: RegistrySupplier<Block> = BLOCKS.register("ancrite_plinth") {
+        org.shipwrights.enderkinesis.block.AncriteObeliskBlock(ancriteProps().noOcclusion())
+    }
+    val ANCRITE_APEX: RegistrySupplier<Block> = BLOCKS.register("ancrite_apex") {
+        org.shipwrights.enderkinesis.block.AncriteObeliskBlock(ancriteProps().noOcclusion())
+    }
+
     /** Aether Pad — directional hover thruster. Front face is crepusculite; other five faces
      *  wear purpur pillar. Pushes entities forward up to 8 blocks; when its `FACING` ray
      *  finds ground within 2 blocks, applies an opposite-direction lift to the host ship
@@ -369,7 +387,7 @@ object EKBlocks {
     }
 
     val GAS_VENT: RegistrySupplier<Block> = BLOCKS.register("gas_vent") {
-        GasVentBlock(
+        KelvinCompat.ventBlock(
             BlockBehaviour.Properties.of()
                 .mapColor(MapColor.COLOR_PINK)
                 .requiresCorrectToolForDrops()
@@ -934,6 +952,16 @@ object EKBlocks {
         // dynamicShape: the collision shape changes with the entity, so the state shape cache must stay off.
         org.shipwrights.enderkinesis.block.WogorLeavesBlock(
             BlockBehaviour.Properties.copy(Blocks.MANGROVE_LEAVES).dynamicShape()
+        )
+    }
+
+    val EILLUMINE_MELON: RegistrySupplier<Block> = BLOCKS.register("eillumine_melon") {
+        org.shipwrights.enderkinesis.block.EillumineMelonBlock(
+            BlockBehaviour.Properties.of()
+                .mapColor(MapColor.COLOR_LIGHT_GREEN)
+                .strength(1.0f)
+                .sound(SoundType.WOOD)
+                .lightLevel { 15 }
         )
     }
 

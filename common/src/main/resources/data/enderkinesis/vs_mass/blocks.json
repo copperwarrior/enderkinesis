@@ -25,8 +25,16 @@
     "mass": 10.0
   },
   {
+    "block": "enderkinesis:crepusculight",
+    "mass": 60.0
+  },
+  {
     "block": "enderkinesis:ancrite_block",
     "mass": 4000.0
+  },
+  {
+    "block": "enderkinesis:great_chain_anchor",
+    "mass": 980.0
   },
   {
     "block": "enderkinesis:raw_ancrite",
@@ -75,6 +83,14 @@
   {
     "block": "enderkinesis:ancrite_beam",
     "mass": 1000.0
+  },
+  {
+    "block": "enderkinesis:ancrite_plinth",
+    "mass": 4000.0
+  },
+  {
+    "block": "enderkinesis:ancrite_apex",
+    "mass": 4000.0
   },
   {
     "block": "enderkinesis:orb_of_linking",
