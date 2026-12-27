@@ -14,7 +14,7 @@ import org.shipwrights.enderkinesis.EnderkinesisMod
  * Tight-fit replacement bake for vanilla armor's [HumanoidModel]. Vanilla armor uses
  * [CubeDeformation] `0.5f` on the body layer (and `1.0f` on the helmet) to puff the mesh
  * out beyond the player skin — that's the ~1 px gap visible around the wearer. We bake
- * with [TIGHT_DEFORMATION] = `0.15f` so the robe sits nearly flush with the player model.
+ * with smaller values so the robe sits nearly flush with the player's outer skin layer.
  *
  * Two layers because vanilla's armor renderer historically splits chest+helmet+boots
  * (which use the same humanoid mesh) from leggings (which use a half-mesh variant in
@@ -26,18 +26,21 @@ import org.shipwrights.enderkinesis.EnderkinesisMod
  */
 object TightRobeArmorModel {
 
-    /** Inset of the body/arms/legs armor mesh outside the player skin, in pixel-units of
-     *  model space. Reference points: vanilla player inner skin is `0.0`, the outer
-     *  "jacket" overlay layer is `+0.25`, vanilla armor body is `+0.5`. `0.3f` clears the
-     *  jacket overlay by a thin gap while still being 40% tighter than vanilla armor. */
-    const val BODY_DEFORMATION = 0.3f
+    /** Top, arms and feet. The skin's jacket, sleeves and pants are at `0.25`: every robe value
+     *  must be more than that, or those skin layers show through the cloth. */
+    const val BODY_DEFORMATION = 0.45f
 
-    /** Leggings-layer body dilation. Sits **inside** [BODY_DEFORMATION] so the chestplate
-     *  body cube occludes the leggings body cube when both are worn — same trick vanilla
-     *  uses with `1.0` outer / `0.5` inner. The 0.15 gap is half of [BODY_DEFORMATION]
-     *  (proportionally identical to vanilla's `0.5` gap on `1.0`), large enough to clear
-     *  any floating-point z-fight at any reasonable camera distance. */
-    const val LEGGINGS_BODY_DEFORMATION = 0.15f
+    /** Less than [BODY_DEFORMATION], so the top covers the waist of the bottoms. */
+    const val LEGGINGS_BODY_DEFORMATION = 0.4f
+
+    /** Less than [LEGGINGS_BODY_DEFORMATION], so the legs and the waist do not z-fight at the hip. */
+    const val LEGGINGS_LEG_DEFORMATION = 0.35f
+
+    /** The hinge of the coat tail in the body, its tilt at rest, and its length. The motion uses them also. */
+    const val TAIL_HINGE_Y = 12.188f
+    const val TAIL_HINGE_Z = 1.3866f
+    const val TAIL_TILT = 0.2618f
+    const val TAIL_LENGTH = 12f
 
     /** Head + hat deformation. Vanilla armor's helmet uses `1.0f` on the head cube and
      *  `1.5f` on the hat overlay (`CubeDeformation(1.0).extend(0.5)`); we keep both at
@@ -222,28 +225,28 @@ object TightRobeArmorModel {
         val pearlCube = CubeDeformation(0.0f)
         // Centre pearl — hangs lower (y=1.5 vs 0.25 for the side ones), dips below the
         // line of the necklace as the chain droops in the middle.
-        // Z pivots shifted from artist's -3.0 to -2.5 — half a pixel closer to the body
-        // front, so the pearls sit just slightly recessed against the chest.
+        // The Z pivots follow the cloth, so the pearls keep the same depth in the chest.
+        val pearlZ = -2.2f - BODY_DEFORMATION
         body.addOrReplaceChild(
             "pearl_center",
             CubeListBuilder.create()
                 .texOffs(0, 44)
                 .addBox(-1.0f, 0.0f, -1.0f, 2.0f, 2.0f, 2.0f, pearlCube),
-            PartPose.offset(0.0f, 1.5f, -2.5f),
+            PartPose.offset(0.0f, 1.5f, pearlZ),
         )
         body.addOrReplaceChild(
             "pearl_left",
             CubeListBuilder.create()
                 .texOffs(0, 44)
                 .addBox(-1.0f, 0.0f, -1.0f, 2.0f, 2.0f, 2.0f, pearlCube),
-            PartPose.offset(-3.75f, 0.25f, -2.5f),
+            PartPose.offset(-3.75f, 0.25f, pearlZ),
         )
         body.addOrReplaceChild(
             "pearl_right",
             CubeListBuilder.create()
                 .texOffs(0, 44)
                 .addBox(-1.0f, 0.0f, -1.0f, 2.0f, 2.0f, 2.0f, pearlCube),
-            PartPose.offset(3.75f, 0.25f, -2.5f),
+            PartPose.offset(3.75f, 0.25f, pearlZ),
         )
     }
 
@@ -289,7 +292,7 @@ object TightRobeArmorModel {
      *  body's animation through `copyPropertiesTo`. */
     private fun meshWithVanillaHelmetAndCoatTails(): MeshDefinition {
         val mesh = meshWithVanillaHelmet()
-        val legDef = CubeDeformation(LEGGINGS_BODY_DEFORMATION)
+        val legDef = CubeDeformation(LEGGINGS_LEG_DEFORMATION)
         // Re-declare body using LEGGINGS_BODY_DEFORMATION so this layer's body cube sits
         // inside the chestplate's body cube — vanilla armor's outer/inner split, but
         // proportionally scaled to our tight-fit base. Both layers continue to draw
@@ -299,7 +302,7 @@ object TightRobeArmorModel {
             "body",
             CubeListBuilder.create()
                 .texOffs(16, 16)
-                .addBox(-4.0f, 0.0f, -2.0f, 8.0f, 12.0f, 4.0f, legDef),
+                .addBox(-4.0f, 0.0f, -2.0f, 8.0f, 12.0f, 4.0f, CubeDeformation(LEGGINGS_BODY_DEFORMATION)),
             PartPose.offset(0.0f, 0.0f, 0.0f),
         )
         // Same trick on the leg cubes — boots draw the same leg cubes at BODY_DEFORMATION
@@ -324,11 +327,11 @@ object TightRobeArmorModel {
 
         // Robe wrapper. Empty cube list — just a transform that orients the coat-tail
         // group at the bottom-front of the body, with the Z=π flip the artist set in
-        // Blockbench. The cape-flap renderer rotates THIS part's xRot.
+        // Blockbench. CoatTailPose turns THIS part.
         val robe = body.addOrReplaceChild(
             "robe",
             CubeListBuilder.create(),
-            PartPose.offsetAndRotation(0.0f, 12.188f, 1.3866f, -0.2618f, 0.0f, 3.1416f),
+            PartPose.offsetAndRotation(0.0f, TAIL_HINGE_Y, TAIL_HINGE_Z, -TAIL_TILT, 0.0f, 3.1416f),
         )
 
         // robe_r1 — the actual front cube. Z=π flip undoes robe's Z=π so the texture
@@ -337,7 +340,7 @@ object TightRobeArmorModel {
             "robe_r1",
             CubeListBuilder.create()
                 .texOffs(0, 32)
-                .addBox(-3.0f, -6.0f, -2.0f, 6.0f, 12.0f, 4.0f, CubeDeformation(0.0f)),
+                .addBox(-3.0f, -6.0f, -2.0f, 6.0f, TAIL_LENGTH, 4.0f, CubeDeformation(0.0f)),
             PartPose.offsetAndRotation(0.0f, -6.0132f, -0.2394f, 0.0f, 0.0f, 3.1416f),
         )
 

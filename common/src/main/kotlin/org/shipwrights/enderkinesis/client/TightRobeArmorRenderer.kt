@@ -2,9 +2,11 @@ package org.shipwrights.enderkinesis.client
 
 import com.mojang.blaze3d.vertex.PoseStack
 import dev.architectury.event.CompoundEventResult
+import dev.architectury.event.EventResult
 import dev.architectury.event.events.common.InteractionEvent
 import net.minecraft.client.Minecraft
 import net.minecraft.core.registries.Registries
+import net.minecraft.tags.BlockTags
 import net.minecraft.tags.TagKey
 import net.minecraft.world.item.Item
 import net.minecraft.client.model.HumanoidModel
@@ -20,7 +22,9 @@ import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.item.ArmorItem
 import net.minecraft.world.item.ItemStack
+import org.joml.Vector3f
 import org.shipwrights.enderkinesis.client.model.TightRobeArmorModel
+import org.shipwrights.enderkinesis.item.ScrollOfUnravellingItem
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -29,7 +33,7 @@ import java.util.concurrent.ConcurrentHashMap
  * adapter, Forge from `HumanoidArmorLayerRobeForgeMixin`. Mirrors `HumanoidArmorLayer`'s slot →
  * layer mapping (LEGS → `_layer_2`, otherwise `_layer_1`) but pulls textures from
  * `enderkinesis:textures/models/armor/{materialName}_layer_{1|2}.png`. Swaps in
- * [TightRobeArmorModel] baked with `CubeDeformation(0.15f)` for the tighter silhouette.
+ * [TightRobeArmorModel] for the tighter silhouette.
  */
 class TightRobeArmorRenderer {
 
@@ -51,6 +55,10 @@ class TightRobeArmorRenderer {
     private val brimJiggle: MutableMap<UUID, JiggleState> = HashMap()
     private val hat2Jiggle: MutableMap<UUID, JiggleState> = HashMap()
     private val hat3Jiggle: MutableMap<UUID, JiggleState> = HashMap()
+
+    private val coatTail = CoatTailPose()
+    private val hoodStop = HoodStop()
+    private val ambientScratch = Vector3f()
 
     /** Yaw-only spring for the Scholar's hat + helmet layer. The existing
      *  [JiggleState] tracks pitch + roll (xRot/zRot); this is a thinner state
@@ -124,33 +132,40 @@ class TightRobeArmorRenderer {
      *  body-forward (which deflects xRot backward) for [MYSTIC_WIND_DURATION_NS]
      *  after a `mystic_wind_influencer`-tagged item is used. */
     private fun computeWind(entity: LivingEntity, partialTick: Float): WindVector {
+        val ambient = ambientWind(entity, partialTick)
+        val mysticBoost = mysticWind(entity)
+        if (ambient.x == 0f && ambient.z == 0f && mysticBoost == 0.0) return WindVector.ZERO
+
+        val yawDeg = Mth.lerp(partialTick, entity.yBodyRotO, entity.yBodyRot)
+        val yawRad = yawDeg * Mth.DEG_TO_RAD
+        val sinYaw = Mth.sin(yawRad).toDouble()
+        val negCosYaw = -Mth.cos(yawRad).toDouble()
+
+        // Project world wind onto body-forward + body-right. Negated so positive `forward`
+        // here matches positive `forwardLag` upstream — both deflect xRot backward.
+        val ambientForward = -(ambient.x.toDouble() * sinYaw + ambient.z.toDouble() * negCosYaw)
+        val ambientLateral = -(ambient.x.toDouble() * negCosYaw - ambient.z.toDouble() * sinYaw)
+        return WindVector(forward = ambientForward + mysticBoost, lateral = ambientLateral)
+    }
+
+    /** The ambient wind in world axes. The result is valid until the next call. */
+    private fun ambientWind(entity: LivingEntity, partialTick: Float): Vector3f {
+        val wind = ambientScratch.zero()
         val level = entity.level()
-        val pos = entity.blockPosition()
-        val isDay = level.isDay
-        val canSeeSky = level.canSeeSky(pos)
+        if (!level.isDay || !level.canSeeSky(entity.blockPosition())) return wind
+        val altitudeRamp = ((entity.y - 80.0) / 100.0).coerceIn(0.0, 1.0).toFloat()
+        if (altitudeRamp <= 0f) return wind
+        val gameTime = level.gameTime + partialTick.toDouble()
+        val windPhase = (gameTime * 0.025).toFloat()
+        return wind.set(
+            (Mth.sin(windPhase * 0.7f) + 0.4f * Mth.sin(windPhase * 1.9f)) * altitudeRamp,
+            0f,
+            (Mth.cos(windPhase * 0.5f) + 0.4f * Mth.cos(windPhase * 1.6f)) * altitudeRamp,
+        )
+    }
 
-        var ambientForward = 0.0
-        var ambientLateral = 0.0
-        if (isDay && canSeeSky) {
-            val altitudeRamp = ((entity.y - 80.0) / 100.0).coerceIn(0.0, 1.0).toFloat()
-            if (altitudeRamp > 0f) {
-                val gameTime = level.gameTime + partialTick.toDouble()
-                val windPhase = (gameTime * 0.025).toFloat()
-                val rawX = (Mth.sin(windPhase * 0.7f) + 0.4f * Mth.sin(windPhase * 1.9f)) * altitudeRamp
-                val rawZ = (Mth.cos(windPhase * 0.5f) + 0.4f * Mth.cos(windPhase * 1.6f)) * altitudeRamp
-
-                val yawDeg = Mth.lerp(partialTick, entity.yBodyRotO, entity.yBodyRot)
-                val yawRad = yawDeg * Mth.DEG_TO_RAD
-                val sinYaw = Mth.sin(yawRad).toDouble()
-                val negCosYaw = -Mth.cos(yawRad).toDouble()
-
-                // Project world wind onto body-forward + body-right. Negated so positive `forward`
-                // here matches positive `forwardLag` upstream — both deflect xRot backward.
-                ambientForward = -(rawX.toDouble() * sinYaw + rawZ.toDouble() * negCosYaw)
-                ambientLateral = -(rawX.toDouble() * negCosYaw - rawZ.toDouble() * sinYaw)
-            }
-        }
-
+    /** Refreshes the Mystic Wind pulse of [entity] from its input, and returns the boost. */
+    private fun mysticWind(entity: LivingEntity): Double {
         // Mystic Wind — body-forward boost while the 0.1-second window is
         // open. Three refresh paths cover all interaction shapes:
         //  - one-shot right-click (instant-use tomes) → ridden by the
@@ -179,12 +194,7 @@ class TightRobeArmorRenderer {
             // that's acceptable.
             refreshMysticWind(entity)
         }
-        val mysticBoost = mysticWindBoost(entity)
-
-        if (ambientForward == 0.0 && ambientLateral == 0.0 && mysticBoost == 0.0) {
-            return WindVector.ZERO
-        }
-        return WindVector(forward = ambientForward + mysticBoost, lateral = ambientLateral)
+        return mysticWindBoost(entity)
     }
 
     /** The magnitude of [computeWind] at the end of the tick. */
@@ -337,9 +347,8 @@ class TightRobeArmorRenderer {
         contextModel.copyPropertiesTo(model)
         setPartVisibility(model, slot)
 
-        // Cape-style flap on the coat-tail piece, only when the leggings layer is being
-        // drawn (that's where the `robe` part lives).
-        if (useLeggings) applyCoatTailFlap(model, entity)
+        // Only the leggings mesh has the `robe` part.
+        if (useLeggings) applyCoatTail(matrices, model, entity)
 
         val textureSuffix = if (useLeggings) "layer_2" else "layer_1"
         val texture = ResourceLocation("enderkinesis", "textures/models/armor/${materialName}_${textureSuffix}.png")
@@ -615,8 +624,9 @@ class TightRobeArmorRenderer {
         // Inner piece — springier, lighter, more gravity-sensitive (lower mass on a
         // longer lever from the head pivot). Its pivot inherits the outer's rotation, so
         // visible motion compounds.
+        val tipState = flop1Jiggle.getOrPut(entity.uuid) { JiggleState() }
         stepJiggle(
-            state = flop1Jiggle.getOrPut(entity.uuid) { JiggleState() },
+            state = tipState,
             forwardLag = inputs.forwardLag, lateralLag = inputs.lateralLag, dy = inputs.dy,
             stepPhase = inputs.stepPhase + 0.65f, limbSwingAmount = inputs.limbSwingAmount,
             headPitchDeg = inputs.headPitchDeg, headYawDeg = inputs.headYawDeg,
@@ -634,6 +644,10 @@ class TightRobeArmorRenderer {
             capZDeg = 8f,
             target = hoodFlop1,
         )
+        if (hoodStop.apply(model.body, model.head, hoodFlop2, hoodFlop1)) {
+            tipState.posX = hoodFlop1.xRot
+            tipState.velX = tipState.velX.coerceAtLeast(0f)
+        }
     }
 
     /** Very-slight yaw jiggle for the Scholar's helmet — applied to both
@@ -846,100 +860,16 @@ class TightRobeArmorRenderer {
         target.zRot = state.posZ * zRotSign
     }
 
-    /** Cape-style flap on the coat-tail `robe` part, mirroring `PlayerRenderer.renderCape`'s
-     *  math: project the cape-position lag onto the body's forward direction, plus a
-     *  walking-bob sine, plus a crouching offset. Side flaps inherit via being children.
-     *
-     *  For [AbstractClientPlayer] we read the same `xCloak`/`yCloak`/`zCloak` fields the
-     *  vanilla cape uses — those have the lag-spring baked in by the player's per-tick
-     *  update, so the flap settles and overshoots naturally. For other entities (mobs in
-     *  custom armor, etc.) we approximate the lag with `-deltaMovement`. */
-    private fun applyCoatTailFlap(model: HumanoidModel<LivingEntity>, entity: LivingEntity) {
-        val robe = try {
-            model.body.getChild("robe")
-        } catch (_: NoSuchElementException) {
-            return
-        }
-
+    /** The motion of the coat tail: see [CoatTailState]. */
+    private fun applyCoatTail(matrices: PoseStack, model: HumanoidModel<LivingEntity>, entity: LivingEntity) {
+        val robe = model.body.getChild("robe")
         if (isInventoryRender(entity)) {
-            // Coat-tail's rest pose is the baked-in tilt — not zero.
-            robe.xRot = BASE_ROBE_XROT
+            robe.loadPose(robe.initialPose)
             return
         }
-
-        val partialTick = Minecraft.getInstance().frameTime
-        val partialD = partialTick.toDouble()
-
-        // X/Y/Z position lag in world space. Player path uses vanilla cape fields
-        // directly. Vertical lag (`dy`) makes the coat-tail react to jumps/falls/elytra
-        // pitch — mirrors vanilla cape's `e * 10` vertical term.
-        val dx: Double
-        val dy: Double
-        val dz: Double
-        if (entity is AbstractClientPlayer) {
-            dx = Mth.lerp(partialD, entity.xCloakO, entity.xCloak) - Mth.lerp(partialD, entity.xo, entity.x)
-            dy = Mth.lerp(partialD, entity.yCloakO, entity.yCloak) - Mth.lerp(partialD, entity.yo, entity.y)
-            dz = Mth.lerp(partialD, entity.zCloakO, entity.zCloak) - Mth.lerp(partialD, entity.zo, entity.z)
-        } else {
-            // Cape lag emulation: cape lags BEHIND motion, so subtract velocity.
-            val vel = entity.deltaMovement
-            dx = -vel.x
-            dy = -vel.y
-            dz = -vel.z
-        }
-
-        // Project lag onto body-forward direction. Sign convention matches vanilla cape:
-        //   forward_x = sin(yaw),  forward_z = -cos(yaw)
-        // → forwardFlap > 0 when the entity is moving forward (cape lag points backward).
-        val yawDeg = Mth.lerp(partialTick, entity.yBodyRotO, entity.yBodyRot)
-        val yawRad = yawDeg * Mth.DEG_TO_RAD
-        val sinYaw = Mth.sin(yawRad).toDouble()
-        val negCosYaw = -Mth.cos(yawRad).toDouble()
-        var forwardFlap = ((dx * sinYaw + dz * negCosYaw) * 100.0).coerceIn(0.0, 150.0)
-        // Vertical-lag term, mirroring vanilla cape's `e * 10` contribution. Positive on
-        // ascent (player up faster than cape) → coat-tail tilts back more; negative on
-        // descent. Clamped so a long fall doesn't fling the coat-tail past horizontal.
-        val verticalLag = (dy * 8.0).coerceIn(-10.0, 25.0)
-
-        // Walking bob + crouching, matching vanilla cape exactly.
-        var verticalFlap = 0.0
-        if (entity is AbstractClientPlayer) {
-            val bob = Mth.lerp(partialTick, entity.oBob, entity.bob)
-            val walkDist = Mth.lerp(partialTick, entity.walkDistO, entity.walkDist)
-            // abs() the walking bob so the sine trough doesn't briefly subtract from the
-            // back-tilt. Amplitude reduced from vanilla cape's 32° to 8° — the coat-tail
-            // should only need a small rhythmic flutter, not a cape-sized swish.
-            verticalFlap += Math.abs(Mth.sin(walkDist * 6.0f)) * 8.0f * bob.toDouble()
-        }
-        // Crouching offset is added below, outside the movement clamp.
-
-        // Total adjustment in DEGREES (vanilla's o/2 + n), converted to rad and SUBTRACTED
-        // from the baked-in resting tilt. The robe wrapper carries a Z=π flip from the
-        // artist's Blockbench export, which inverts the world-direction of xRot — so a
-        // positive flap value (meaning "tilt back" in world) becomes a negative delta on
-        // the local xRot. Vanilla also adds 6° as the cape's natural hang offset; we skip
-        // it because BASE_ROBE_XROT already gives the resting pose.
-        // The legs swing ±1.4·limbSwingAmount rad on the walk cycle — peaks around 56° at
-        // walking pace, 80° at sprint. The visible back-tilt needs to stay above those by
-        // a small margin, not by a lot, or the coat-tail looks rigid/exaggerated.
-        // Vanilla cape uses forwardFlap*0.5; we use 0.8 to push past the walking leg
-        // peak. Combined with the small (8°) abs-rectified bob, walking visible tilt
-        // lands around 65-73° (above 56° leg), sprint at 84-93° (above 80° leg).
-        // Clamp at the ground-sprint practical peak. Without this, elytra dives and any
-        // other super-velocity state (riptide, etc.) drive `forwardFlap` way past sprint's
-        // ~87 and the coat-tail flips up almost flush with the back.
-        // Ground sprint = 87 · 0.95 + 8 ≈ 91°, so 95° gives a thin safety margin without
-        // letting flight states go beyond what the player sees during normal sprinting.
-        val movementDeg = (forwardFlap * 0.95 + verticalFlap + verticalLag).coerceAtMost(95.0)
-        val crouchDeg = if (entity.isCrouching) 4.0 else 0.0
-        // Ambient wind — same projection used for the hood. Coat-tail has the biggest
-        // surface area of any cloth piece, so it gets the strongest billow: gain 13° per
-        // wind unit (≈ ±18° peak at full strength). Applied *outside* the movement clamp
-        // so wind can lightly lift the coat-tail above sprinting peaks when idle.
-        val wind = computeWind(entity, partialTick)
-        val windDeg = wind.forward * 13.0
-        val adjustDeg = movementDeg + crouchDeg + windDeg
-        robe.xRot = BASE_ROBE_XROT - adjustDeg.toFloat() * Mth.DEG_TO_RAD
+        val wind = ambientWind(entity, Minecraft.getInstance().frameTime).mul(AMBIENT_WIND_SPEED)
+        val gust = (mysticWind(entity) * MYSTIC_WIND_SPEED).toFloat()
+        coatTail.apply(matrices, model, robe, entity, wind, gust)
     }
 
     /** The maps have one entry for each entity that wore a robe, with no removal. */
@@ -955,14 +885,13 @@ class TightRobeArmorRenderer {
         scholarHeadYawJiggle.clear()
         mysticWindUntilNs.clear()
         mysticWindStartNs.clear()
+        coatTail.clear()
     }
 
     companion object {
-        /** Resting xRot baked into the robe wrapper part by [TightRobeArmorModel]'s
-         *  `meshWithVanillaHelmetAndCoatTails`. The artist's re-export sets this to -15°
-         *  (-0.2618 rad); the Z=π flip on the wrapper means the world-visible tilt is
-         *  forward despite the negative sign. */
-        private const val BASE_ROBE_XROT: Float = -0.2618f
+        /** Blocks per second for one unit of [ambientWind] and of [mysticWind]. */
+        private const val AMBIENT_WIND_SPEED = 3.5f
+        private const val MYSTIC_WIND_SPEED = 3.0
 
         /** Items in this tag fire a 0.1-second Mystic Wind pulse on use. */
         private val MYSTIC_WIND_INFLUENCER: TagKey<Item> = TagKey.create(
@@ -1030,6 +959,14 @@ class TightRobeArmorRenderer {
                     renderer.refreshMysticWind(player)
                 }
                 CompoundEventResult.pass()
+            }
+            // A sign consumes this click on the client with no swing and no item event.
+            InteractionEvent.RIGHT_CLICK_BLOCK.register { player, hand, pos, _ ->
+                val scroll = player.getItemInHand(hand).item is ScrollOfUnravellingItem
+                if (scroll && player.level().getBlockState(pos).`is`(BlockTags.ALL_SIGNS)) {
+                    renderer.refreshMysticWind(player)
+                }
+                EventResult.pass()
             }
             // Left-click coverage is handled by attack-key polling inside
             // [computeWind] rather than a raw-input hook —
