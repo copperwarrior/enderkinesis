@@ -53,6 +53,10 @@ class QuiescentCradleHold : ShipPhysicsListener {
     private val turn = Quaterniond()
     private val rotation = Matrix3d()
     private val inertiaWorld = Matrix3d()
+    private val carrierInertia = Matrix3d()
+    private val lever = Vector3d()
+    private val axis = Vector3d()
+    private val arm = Vector3d()
 
     override fun physTick(physShip: PhysShip, physLevel: PhysLevel) {
         val t = target ?: return
@@ -80,13 +84,13 @@ class QuiescentCradleHold : ShipPhysicsListener {
             pointVelocity(carrier.velocity, carrier.angularVelocity, carrier.transform.positionInWorld, transform.positionInWorld, carrierVel)
             omegaRel.sub(carrier.angularVelocity)
         }
-        val mass = physShip.mass
+        val reacting = carrier?.takeIf { !it.isStatic && it.mass > 0.0 }
+        val force = Vector3d(error).mul(LINEAR_K).sub(carrierVel.negate().add(physShip.velocity).mul(LINEAR_C))
+        // Gains on the held mass alone overshoot each tick when a lighter carrier takes the reaction at a long lever.
+        force.mul(if (reacting == null) physShip.mass else effectiveMass(physShip, reacting, force))
         // The spring carries the ship's weight, so a carrier feels it through the reaction, as it will through the joint.
-        val force = Vector3d(error).mul(LINEAR_K)
-            .sub(carrierVel.negate().add(physShip.velocity).mul(LINEAR_C))
-            .add(0.0, physLevel.gravity(), 0.0)
-            .mul(mass)
-        val torque = turnTorque(physShip)
+        force.add(0.0, physLevel.gravity() * physShip.mass, 0.0)
+        val torque = turnTorque(physShip, reacting)
         if (!force.isFinite || !torque.isFinite) return
         physShip.applyWorldForceToBodyPos(force)
         physShip.applyWorldTorque(torque)
@@ -97,8 +101,21 @@ class QuiescentCradleHold : ShipPhysicsListener {
         }
     }
 
-    /** A fresh vector: VS2 queues torques by reference. */
-    private fun turnTorque(physShip: PhysShip): Vector3d {
+    /** Mass of the held ship and the carrier point at its centre of mass, along [direction]: 1/(1/m + 1/M + (r×n)·I⁻¹(r×n)). */
+    private fun effectiveMass(physShip: PhysShip, carrier: PhysShip, direction: Vector3dc): Double {
+        val length = direction.length()
+        if (length < EPSILON) return physShip.mass
+        lever.set(physShip.transform.positionInWorld).sub(carrier.transform.positionInWorld)
+        lever.cross(axis.set(direction).div(length), arm)
+        // momentOfInertia is in ship axes, so turn the arm into the carrier's axes.
+        rotation.set(carrier.transform.shipToWorldRotation).transpose().transform(arm)
+        val spin = arm.dot(carrierInertia.set(carrier.momentOfInertia).invert().transform(arm, axis))
+        val inverse = 1.0 / physShip.mass + 1.0 / carrier.mass + if (spin.isFinite() && spin > 0.0) spin else 0.0
+        return 1.0 / inverse
+    }
+
+    /** A fresh vector: VS2 queues torques by reference. With a [carrier], the inertia is (I⁻¹ + I_carrier⁻¹)⁻¹ in world axes. */
+    private fun turnTorque(physShip: PhysShip, carrier: PhysShip?): Vector3d {
         val transform = physShip.transform
         turn.set(transform.shipToWorldRotation).conjugate().premul(targetRot)
         if (turn.w < 0.0) turn.set(-turn.x, -turn.y, -turn.z, -turn.w)
@@ -110,6 +127,11 @@ class QuiescentCradleHold : ShipPhysicsListener {
         rotation.set(transform.shipToWorldRotation)
         inertiaWorld.set(rotation).mul(physShip.momentOfInertia)
         inertiaWorld.mul(rotation.transpose())
+        if (carrier != null) {
+            rotation.set(carrier.transform.shipToWorldRotation)
+            carrierInertia.set(rotation).mul(carrier.momentOfInertia).mul(rotation.transpose()).invert()
+            if (carrierInertia.determinant().isFinite()) inertiaWorld.invert().add(carrierInertia).invert()
+        }
         return inertiaWorld.transform(Vector3d(alpha))
     }
 

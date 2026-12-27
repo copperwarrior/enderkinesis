@@ -19,6 +19,7 @@ import org.joml.Vector3fc
 import org.shipwrights.enderkinesis.block.QuiescentCradleBlock
 import org.shipwrights.enderkinesis.block.QuiescentCradleFrame
 import org.shipwrights.enderkinesis.blockentity.QuiescentCradleBlockEntity
+import org.shipwrights.enderkinesis.util.TICKS_PER_SECOND
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -316,7 +317,6 @@ class QuiescentCradleRenderer(
 
     private companion object {
         const val TIME_WRAP_TICKS = 24_000L
-        const val TICKS_PER_SECOND = 20f
         const val VIEW_DISTANCE = 256
 
         /** Pitch gold, yaw blue, roll violet. */

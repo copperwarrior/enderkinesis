@@ -112,26 +112,16 @@ class QuiescentCradleBlock(properties: Properties) : Block(properties), EntityBl
         /** Redstone level grips: true holds, false releases. */
         val POWERED: BooleanProperty = BlockStateProperties.POWERED
 
-        // Model boxes in pixels with the control face north; the 45° strut is its bounding box. The rings are not solid.
-        private val NORTH_BOXES = arrayOf(
+        // Slab and body, control face north, inside 0..16 px: VS2 makes a block with more boxes or taller boxes a full cube.
+        internal val NORTH_BOXES = arrayOf(
             doubleArrayOf(0.0, 0.0, 0.0, 16.0, 3.0, 16.0),
-            doubleArrayOf(4.0, 3.0, 0.0, 12.0, 5.0, 16.0),
-            doubleArrayOf(4.0, 5.0, 4.0, 12.0, 8.0, 16.0),
-            doubleArrayOf(4.0, 8.0, 6.0, 12.0, 14.0, 15.0),
             doubleArrayOf(3.0, 3.0, 7.0, 13.0, 15.0, 14.0),
-            doubleArrayOf(3.0, 15.0, 7.0, 7.0, 16.0, 14.0),
-            doubleArrayOf(9.0, 15.0, 7.0, 13.0, 16.0, 14.0),
-            doubleArrayOf(3.0, 16.0, 7.0, 5.0, 25.0, 14.0),
-            doubleArrayOf(11.0, 16.0, 7.0, 13.0, 25.0, 14.0),
-            doubleArrayOf(2.0, 3.0, 8.0, 3.0, 23.0, 13.0),
-            doubleArrayOf(13.0, 3.0, 8.0, 14.0, 23.0, 13.0),
-            doubleArrayOf(6.0, 1.0, 0.0, 10.0, 10.5, 8.0),
         )
 
         /** By [Direction.get2DDataValue]: south, west, north, east. */
         private val SHAPES: Array<VoxelShape> = Array(4) { i -> shapeFacing(Direction.from2DDataValue(i)) }
 
-        private fun shapeFacing(facing: Direction): VoxelShape {
+        internal fun shapeFacing(facing: Direction): VoxelShape {
             val turns = when (facing) {
                 Direction.EAST -> 1
                 Direction.SOUTH -> 2

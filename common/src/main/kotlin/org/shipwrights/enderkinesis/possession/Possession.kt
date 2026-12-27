@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.possession
 
 import dev.architectury.event.events.common.PlayerEvent
-import dev.architectury.event.events.common.TickEvent
 import dev.architectury.networking.NetworkManager
 import io.netty.buffer.Unpooled
 import net.minecraft.core.BlockPos
@@ -13,18 +12,30 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.tags.TagKey
 import net.minecraft.world.entity.EntityType
 import net.minecraft.world.entity.PathfinderMob
+import net.minecraft.world.entity.RelativeMovement
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.pathfinder.Path
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.Vec3
+import org.joml.Vector3d
+import org.joml.Vector3dc
 import org.shipwrights.enderkinesis.EnderkinesisMod
 import org.shipwrights.enderkinesis.dimension.SselithMadness
 import org.shipwrights.enderkinesis.dimension.SselithMadnessTomeSummon
 import org.shipwrights.enderkinesis.item.GrandStaffDread
 import org.shipwrights.enderkinesis.registry.EKEffects
 import org.shipwrights.enderkinesis.registry.EKEntities
+import org.shipwrights.enderkinesis.util.onPlayerPreTick
+import org.shipwrights.enderkinesis.util.onServerPostTick
+import org.valkyrienskies.core.api.ships.Ship
+import org.valkyrienskies.mod.common.dimensionId
+import org.valkyrienskies.mod.common.getShipManagingPos
+import org.valkyrienskies.mod.common.shipObjectWorld
 import org.valkyrienskies.mod.common.toWorldCoordinates
+import org.valkyrienskies.mod.common.util.IEntityDraggingInformationProvider
+import java.util.Collections
+import java.util.EnumSet
 import java.util.UUID
 
 /**
@@ -60,10 +71,14 @@ object Possession {
     private const val STRAY_DIST = 3.0
     private const val STRAY_TICKS = 10
     private const val ANCHOR_RADIUS = 1.5
+    private const val ABOARD_MARGIN = 2.0
     private const val DUST_INTERVAL_TICKS = 4
     private const val PATH_RETRY_TICKS = 10
     private const val PARANOIA_SPEED = 1.0
     private const val OPENED_POI_REACH = 5.0
+
+    private val RELATIVE_XYZ: Set<RelativeMovement> =
+        Collections.unmodifiableSet(EnumSet.of(RelativeMovement.X, RelativeMovement.Y, RelativeMovement.Z))
 
     private val CATALOGER_TARGETS: TagKey<Block> =
         TagKey.create(Registries.BLOCK, EnderkinesisMod.id("cataloger_targets"))
@@ -77,7 +92,10 @@ object Possession {
         var mode = Mode.NONE
         var path: Path? = null
         var stareAt: Vec3? = null
+        /** In shipyard coordinates of [anchorShip] when set, so a ship that carries the body carries the anchor. */
         var anchor: Vec3 = Vec3.ZERO
+        var anchorShip: Long? = null
+        val anchorScratch = Vector3d()
         var progressIndex = 0
         var progressTick = 0L
         var strayTicks = 0
@@ -89,13 +107,16 @@ object Possession {
     private val bodies = HashMap<UUID, Body>()
 
     fun init() {
-        TickEvent.SERVER_POST.register(::tickServer)
-        TickEvent.PLAYER_PRE.register(::steerFakePlayer)
+        onServerPostTick(::tickServer)
+        onPlayerPreTick(::steerFakePlayer)
         PlayerEvent.PLAYER_QUIT.register { bodies.remove(it.uuid) }
         receive(HELLO) { body, _ -> body.clientDriven = true }
         receive(STRUGGLE) { body, buf -> body.grip.addEffort(buf.readFloat()) }
         receive(SCREEN) { body, buf -> body.grip.screenOpen = buf.readBoolean() }
     }
+
+    /** True while a forced walk holds [player]. */
+    fun isHeld(player: ServerPlayer): Boolean = bodies[player.uuid]?.kind != null
 
     private fun receive(id: ResourceLocation, apply: (Body, FriendlyByteBuf) -> Unit) {
         NetworkManager.registerReceiver(NetworkManager.Side.C2S, id) { buf, ctx ->
@@ -215,7 +236,7 @@ object Possession {
         if (body.mode == Mode.STARE && body.stareAt == at) return
         body.mode = Mode.STARE
         body.stareAt = at
-        body.anchor = player.position()
+        setAnchor(player, body)
         body.strayTicks = 0
         send(player, body)
     }
@@ -225,9 +246,48 @@ object Possession {
         body.mode = mode
         body.path = null
         body.stareAt = null
-        body.anchor = player.position()
+        setAnchor(player, body)
         body.strayTicks = 0
         send(player, body)
+    }
+
+    private fun setAnchor(player: ServerPlayer, body: Body) {
+        val drag = (player as IEntityDraggingInformationProvider).draggingInformation
+        val shipId = if (drag.isEntityBeingDraggedByAShip()) drag.lastShipStoodOn else null
+        val ship = shipId?.let { anchorShipOf(player, it) }?.takeIf { isAboard(player, it) }
+        if (ship == null) {
+            body.anchor = player.position()
+            body.anchorShip = null
+            return
+        }
+        val v = ship.transform.worldToShip.transformPosition(body.anchorScratch.set(player.x, player.y, player.z))
+        body.anchor = Vec3(v.x, v.y, v.z)
+        body.anchorShip = shipId
+    }
+
+    // The VS ship world spans all dimensions, and lastShipStoodOn can be stale while the drag flag is set.
+    private fun anchorShipOf(player: ServerPlayer, shipId: Long): Ship? =
+        player.level().shipObjectWorld.loadedShips.getById(shipId)
+            ?.takeIf { it.chunkClaimDimension == player.level().dimensionId }
+
+    private fun isAboard(player: ServerPlayer, ship: Ship): Boolean {
+        val box = ship.worldAABB
+        val m = ABOARD_MARGIN
+        return player.x in box.minX() - m..box.maxX() + m &&
+            player.y in box.minY() - m..box.maxY() + m &&
+            player.z in box.minZ() - m..box.maxZ() + m
+    }
+
+    /** The anchor in the world frame, in [Body.anchorScratch]. A gone ship rebinds it to a world anchor here. */
+    private fun anchorInWorld(player: ServerPlayer, body: Body): Vector3dc {
+        val ship = body.anchorShip?.let { anchorShipOf(player, it) }
+        if (body.anchorShip != null && ship == null) {
+            body.anchor = player.position()
+            body.anchorShip = null
+        }
+        val a = body.anchor
+        val v = body.anchorScratch.set(a.x, a.y, a.z)
+        return if (ship == null) v else ship.transform.shipToWorld.transformPosition(v)
     }
 
     private fun send(player: ServerPlayer, body: Body) {
@@ -266,10 +326,11 @@ object Possession {
         when (body.mode) {
             Mode.WALK -> enforceWalk(player, body)
             Mode.STARE, Mode.STAND -> {
-                val away = player.distanceToSqr(body.anchor) > ANCHOR_RADIUS * ANCHOR_RADIUS
+                val anchor = anchorInWorld(player, body)
+                val away = player.distanceToSqr(anchor.x(), anchor.y(), anchor.z()) > ANCHOR_RADIUS * ANCHOR_RADIUS
                 body.strayTicks = if (away) body.strayTicks + 1 else 0
                 if (body.strayTicks > STRAY_TICKS) {
-                    teleport(player, body.anchor)
+                    teleport(player, anchor.x(), anchor.y(), anchor.z(), body.anchorShip != null)
                     body.strayTicks = 0
                 }
             }
@@ -291,7 +352,9 @@ object Possession {
         val stray = distanceToSegment(player, from, to) > STRAY_DIST
         body.strayTicks = if (stray) body.strayTicks + 1 else 0
         if (body.strayTicks <= STRAY_TICKS && now - body.progressTick <= STALL_TICKS) return
-        teleport(player, if (stray) from else to)
+        val at = if (stray) from else to
+        val onShip = player.level().getShipManagingPos(path.getNodePos(if (stray) maxOf(next - 1, 0) else next)) != null
+        teleport(player, at.x, at.y, at.z, onShip)
         body.strayTicks = 0
         body.progressTick = now
     }
@@ -303,8 +366,13 @@ object Possession {
         return player.position().distanceTo(a.add(ab.scale(t)))
     }
 
-    private fun teleport(player: ServerPlayer, at: Vec3) {
-        player.connection.teleport(at.x, at.y, at.z, player.yRot, player.xRot)
+    private fun teleport(player: ServerPlayer, x: Double, y: Double, z: Double, onShip: Boolean) {
+        if (!onShip) return player.connection.teleport(x, y, z, player.yRot, player.xRot)
+        // Relative: the client adds the offset to its own position, so deck travel during the trip cancels.
+        // A relative teleport keeps client motion, so stop it as the absolute one does.
+        player.connection.teleport(x, y, z, player.yRot, player.xRot, RELATIVE_XYZ)
+        player.deltaMovement = Vec3.ZERO
+        player.hurtMarked = true
     }
 
     /** Fake players have no client to walk them, so their own movement input carries out the directive. */

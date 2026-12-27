@@ -25,15 +25,20 @@ import org.shipwrights.enderkinesis.client.QuiescentCradleDrag
 import org.shipwrights.enderkinesis.client.QuiescentCradleView
 import org.shipwrights.enderkinesis.dimension.SselithBookshelfScan
 import org.shipwrights.enderkinesis.physics.QuiescentCradleHold
+import org.shipwrights.enderkinesis.body.onBodyJointsChanged
 import org.shipwrights.enderkinesis.registry.EKBlockEntities
 import org.shipwrights.enderkinesis.util.INFINITE_RENDER_BOX
 import org.shipwrights.enderkinesis.util.ServerTicks
+import org.shipwrights.enderkinesis.util.ShipBlockMove
+import org.shipwrights.enderkinesis.util.ShipMoveListener
 import org.shipwrights.enderkinesis.util.pointVelocity
+import org.shipwrights.enderkinesis.util.retireJoint
 import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.core.api.util.GameTickOnly
 import org.valkyrienskies.core.internal.joints.VSFixedJoint
 import org.valkyrienskies.core.internal.joints.VSJointPose
+import org.valkyrienskies.core.internal.ships.VsiServerShip
 import org.valkyrienskies.mod.common.ValkyrienSkiesMod
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.executeOrSchedule
@@ -46,7 +51,7 @@ import kotlin.math.min
 
 @OptIn(GameTickOnly::class, VsBeta::class)
 class QuiescentCradleBlockEntity(pos: BlockPos, state: BlockState) :
-    BlockEntity(EKBlockEntities.QUIESCENT_CRADLE.get(), pos, state) {
+    BlockEntity(EKBlockEntities.QUIESCENT_CRADLE.get(), pos, state), ShipMoveListener {
 
     var shipId: Long = NO_SHIP
         private set
@@ -125,6 +130,13 @@ class QuiescentCradleBlockEntity(pos: BlockPos, state: BlockState) :
         }
         if (holding) {
             val ship = level.shipObjectWorld.loadedShips.getById(shipId)
+            if (ship != null && ship.chunkClaimDimension != level.dimensionId) {
+                // VS dropped the joint when the ship changed dimension; a remove of that id would crash Krunch.
+                jointCarrierId?.let(level::onBodyJointsChanged)
+                forgetJoint()
+                release(level)
+                return
+            }
             if (ship != null) {
                 hold(level, state, ship)
                 return
@@ -140,6 +152,21 @@ class QuiescentCradleBlockEntity(pos: BlockPos, state: BlockState) :
             sync()
         }
         if (armed) seize(level, state)
+    }
+
+    /** A split or weld needs nothing here. A shift moves the held point, or this cradle's own frame. */
+    override fun onShipBlocksMoved(level: ServerLevel, move: ShipBlockMove) {
+        if (!move.isShift || !holding) return
+        val heldMoved = move.fromShipId == shipId
+        if (!heldMoved && !move.contains(worldPosition)) return
+        if (heldMoved) {
+            move.mapPoint(shipCentre)
+            setChanged()
+        }
+        targetDirty = true
+        // The physics thread can read the old target before the next tick here replaces it.
+        val held = level.shipObjectWorld.allShips.getById(shipId) as? VsiServerShip
+        held?.getAttachmentBeforeLoad(QuiescentCradleHold::class.java)?.target = null
     }
 
     /** Server thread. A neighbour change can be a bookshelf placed or broken next to the cradle. */
@@ -266,6 +293,8 @@ class QuiescentCradleBlockEntity(pos: BlockPos, state: BlockState) :
             targetDirty = false
         }
         hold.refreshTick = ServerTicks.now
+        // The spring is no joint, so BodyUnits hears of the grip only here: it must not pin or store a held cluster.
+        if (current == null || current.owner != worldPosition.asLong()) level.onBodyJointsChanged(shipId)
         hold.jointed = jointId != NO_JOINT
         val target = hold.target ?: return
         if (!locked && isStill(ship, carrier, target)) lock(level, ship, carrier, target)
@@ -298,26 +327,21 @@ class QuiescentCradleBlockEntity(pos: BlockPos, state: BlockState) :
         gtpa.addJoint(joint, JOINT_DELAY) { id: Int ->
             level.executeOrSchedule {
                 if (!jointPending || isRemoved || shipId != heldId) {
-                    if (bodiesLoaded(level, heldId, carrierId)) gtpa.removeJoint(id)
+                    level.retireJoint(id)
                 } else {
                     jointPending = false
                     jointId = id
                     jointCarrierId = carrierId
+                    level.onBodyJointsChanged(heldId)
+                    carrierId?.let(level::onBodyJointsChanged)
                 }
             }
         }
     }
 
-    private fun bodiesLoaded(level: ServerLevel, heldId: Long, carrierId: Long?): Boolean {
-        val ships = level.shipObjectWorld.loadedShips
-        return ships.getById(heldId) != null && (carrierId == null || ships.getById(carrierId) != null)
-    }
-
-    /** Removes the joint when both bodies are loaded; VS already dropped it otherwise. No sync. */
+    /** No sync. */
     private fun dropJoint(level: ServerLevel) {
-        if (jointId != NO_JOINT && bodiesLoaded(level, shipId, jointCarrierId)) {
-            ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId).removeJoint(jointId)
-        }
+        level.retireJoint(jointId)
         level.shipObjectWorld.loadedShips.getById(shipId)?.getAttachment(QuiescentCradleHold::class.java)?.jointed = false
         forgetJoint()
     }
@@ -418,7 +442,9 @@ class QuiescentCradleBlockEntity(pos: BlockPos, state: BlockState) :
     /** Server thread. Lets the held ship go back to normal physics. */
     fun release(level: ServerLevel) {
         if (!holding) return
+        jointCarrierId?.let(level::onBodyJointsChanged)
         unlock(level)
+        level.onBodyJointsChanged(shipId)
         level.shipObjectWorld.loadedShips.getById(shipId)
             ?.getAttachment(QuiescentCradleHold::class.java)
             ?.takeIf { it.target?.owner == worldPosition.asLong() }

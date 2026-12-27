@@ -32,6 +32,10 @@ object CrystalExplosiveCollisionRouter {
 
     @Volatile private var registered: Boolean = false
 
+    private val LOG = org.slf4j.LoggerFactory.getLogger("CrystalExplosiveRouter") // CE-DEBUG: strip
+    private var dbgWindowEnd = 0L // CE-DEBUG: strip
+    private var dbgCount = 0 // CE-DEBUG: strip
+
     private class ProbeScratch {
         val probe = Vector3d()
         val pos = BlockPos.MutableBlockPos()
@@ -91,24 +95,39 @@ object CrystalExplosiveCollisionRouter {
         val probe = scratch.probe
         val probePos = scratch.pos
         for (contact in event.contactPoints) {
+            // CE-DEBUG: strip
+            if (worldBes != null && Math.abs(contact.velocity.dot(contact.normal)) > 1.0 && dbgAllow()) { // CE-DEBUG: strip
+                LOG.info( // CE-DEBUG: strip
+                    "[CE-dbg] ev={} dim={} A={} B={} physA={} physB={} sepn={} appr={} v={} n={} pos={} wb={}",
+                    event.javaClass.simpleName, dim, event.shipIdA, event.shipIdB, physA != null, physB != null,
+                    contact.separation, -contact.velocity.dot(contact.normal), contact.velocity, contact.normal,
+                    contact.position, worldBes.keys,
+                )
+            }
             // Stale manifold restart: the bodies were already apart when the start event arrived.
             if (contact.separation > SEPARATION_EPSILON) continue
             // Normal component only: sliding and pulling apart (a tome yank) are not hits.
-            // Magnitude: VS2 does not fix which body is A, so the sign is not reliable.
-            val speed = Math.abs(contact.velocity.dot(contact.normal))
+            // Normal points B to A and velocity is vA - vB, so a positive value is approach; bounces are negative.
+            val approach = -contact.velocity.dot(contact.normal)
             // Resting PERSIST contacts arrive every step; skip the map probes when no fire can follow.
-            if (speed < DETONATION_SPEED) continue
+            if (approach < DETONATION_SPEED) continue
             val hitA = if (shipBesA != null && physA != null) {
-                findShipSide(shipBesA, physA, contact, probe, probePos)
+                findShipSide(shipBesA, physA, contact, 1.0, probe, probePos)
             } else {
                 null
             }
             val hitB = if (shipBesB != null && physB != null) {
-                findShipSide(shipBesB, physB, contact, probe, probePos)
+                findShipSide(shipBesB, physB, contact, -1.0, probe, probePos)
             } else {
                 null
             }
-            val hitWorld = if (worldBes != null) findWorldSide(worldBes, contact, probePos) else null
+            val hitWorld = when {
+                worldBes == null -> null
+                physA == null -> findWorldSide(worldBes, contact, 1.0, probePos)
+                physB == null -> findWorldSide(worldBes, contact, -1.0, probePos)
+                else -> null
+            }
+            LOG.info("[CE-dbg] hits appr={} A={} B={} world={}", approach, hitA, hitB, hitWorld) // CE-DEBUG: strip
             if (hitA == null && hitB == null && hitWorld == null) continue
             if (effectiveMass.isNaN()) {
                 // The share of kinetic energy a two-body hit can spend.
@@ -117,12 +136,22 @@ object CrystalExplosiveCollisionRouter {
                     event.physLevel.movableMass(event.shipIdB),
                 )
             }
-            val energy = 0.5 * effectiveMass * speed * speed
+            val energy = 0.5 * effectiveMass * approach * approach
             if (energy <= 0.0) continue
             hitA?.queueHit(energy)
             hitB?.queueHit(energy)
             hitWorld?.queueHit(energy)
         }
+    }
+
+    // CE-DEBUG: strip. At most 40 lines per real second; racy across dimensions, fine for debug.
+    private fun dbgAllow(): Boolean {
+        val now = System.nanoTime()
+        if (now - dbgWindowEnd >= 0L) {
+            dbgWindowEnd = now + 1_000_000_000L
+            dbgCount = 0
+        }
+        return dbgCount++ < 40
     }
 
     // Called only from [handle], on the physics thread.
@@ -131,23 +160,19 @@ object CrystalExplosiveCollisionRouter {
         map: ConcurrentHashMap<BlockPos, CrystalExplosiveBlockEntity>,
         ship: PhysShip,
         contact: ContactPoint,
+        side: Double,
         probe: Vector3d,
         probePos: BlockPos.MutableBlockPos,
     ): CrystalExplosiveBlockEntity? {
         val pos = contact.position
         val n = contact.normal
-        val worldToShip = ship.transform.worldToShip
-        for (i in 0..1) {
-            val sign = if (i == 0) -1.0 else 1.0
-            probe.set(
-                pos.x() + sign * n.x() * PROBE_DEPTH,
-                pos.y() + sign * n.y() * PROBE_DEPTH,
-                pos.z() + sign * n.z() * PROBE_DEPTH,
-            )
-            worldToShip.transformPosition(probe)
-            explosiveNear(map, probe.x, probe.y, probe.z, probePos)?.let { return it }
-        }
-        return null
+        probe.set(
+            pos.x() + side * n.x() * PROBE_DEPTH,
+            pos.y() + side * n.y() * PROBE_DEPTH,
+            pos.z() + side * n.z() * PROBE_DEPTH,
+        )
+        ship.transform.worldToShip.transformPosition(probe)
+        return explosiveNear(map, probe.x, probe.y, probe.z, probePos)
     }
 
     // Called only from [handle], on the physics thread.
@@ -155,22 +180,18 @@ object CrystalExplosiveCollisionRouter {
     private fun findWorldSide(
         map: ConcurrentHashMap<BlockPos, CrystalExplosiveBlockEntity>,
         contact: ContactPoint,
+        side: Double,
         probePos: BlockPos.MutableBlockPos,
     ): CrystalExplosiveBlockEntity? {
         val pos = contact.position
         val n = contact.normal
-        for (i in 0..1) {
-            val sign = if (i == 0) -1.0 else 1.0
-            val be = explosiveNear(
-                map,
-                pos.x() + sign * n.x() * PROBE_DEPTH,
-                pos.y() + sign * n.y() * PROBE_DEPTH,
-                pos.z() + sign * n.z() * PROBE_DEPTH,
-                probePos,
-            )
-            if (be != null) return be
-        }
-        return null
+        return explosiveNear(
+            map,
+            pos.x() + side * n.x() * PROBE_DEPTH,
+            pos.y() + side * n.y() * PROBE_DEPTH,
+            pos.z() + side * n.z() * PROBE_DEPTH,
+            probePos,
+        )
     }
 
     /** The explosive whose block, grown by [EDGE_SLACK], holds the point. Contacts on a lone block sit on its

@@ -17,6 +17,7 @@ import org.shipwrights.enderkinesis.blockentity.AnchoredBeamPath
 import org.shipwrights.enderkinesis.blockentity.OrbOfLinkingBlockEntity
 import org.shipwrights.enderkinesis.blockentity.UlderBeamAnchorBlockEntity
 import org.shipwrights.enderkinesis.registry.EKSounds
+import org.shipwrights.enderkinesis.util.ShipBlockMove
 
 /**
  * Shared machinery for tomes that move item stacks between linked orbs at a fixed pace
@@ -69,6 +70,14 @@ abstract class ItemMoverTomeOrbBehavior : TomeOrbBehavior {
         var scanPos: Int = 0
         val pending: MutableList<PendingDelivery> = mutableListOf()
         internal val route = AnchoredBeamPath()
+
+        /** The blocks of a jumped ship shifted in its shipyard: each flight keeps its two orbs. */
+        fun followShift(move: ShipBlockMove) = pending.replaceAll { d ->
+            d.copy(
+                sendPos = if (move.contains(d.sendPos)) move.mapBlock(d.sendPos) else d.sendPos,
+                receiverPos = if (move.contains(d.receiverPos)) move.mapBlock(d.receiverPos) else d.receiverPos,
+            )
+        }
 
         /** Saved with the block entity, or a chunk unload or a server stop deletes the
          *  stacks that are in flight. */

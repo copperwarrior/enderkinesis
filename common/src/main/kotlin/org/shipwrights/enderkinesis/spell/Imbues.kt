@@ -4,7 +4,6 @@ import dev.architectury.event.CompoundEventResult
 import dev.architectury.event.EventResult
 import dev.architectury.event.events.common.EntityEvent
 import dev.architectury.event.events.common.InteractionEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.ChatFormatting
 import net.minecraft.core.Direction
 import net.minecraft.nbt.CompoundTag
@@ -31,6 +30,7 @@ import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.EntityHitResult
 import net.minecraft.world.phys.HitResult
+import org.shipwrights.enderkinesis.util.onServerPostTick
 import org.shipwrights.enderkinesis.util.pickStandaloneBody
 import org.shipwrights.enderkinesis.duck.ImbuedProjectile
 import org.shipwrights.enderkinesis.item.UlderScrollItem
@@ -46,8 +46,6 @@ object Imbues {
     private const val NBT_SHARE = "Share"
 
     const val TOOLTIP_KEY = "tooltip.enderkinesis.imbued"
-    const val OVERWRITTEN_KEY = "message.enderkinesis.imbue.overwritten"
-    const val FIZZLED_KEY = "message.enderkinesis.imbue.fizzled"
 
     /** [share] is the part of the magnitude that one Multishot shot carries. */
     class Imbue(val spell: Spell, val owner: UUID?, val count: Int, val share: Float = 1f) {
@@ -90,7 +88,7 @@ object Imbues {
             if (entity is Projectile && level is ServerLevel) onFired(entity)
             EventResult.pass()
         }
-        TickEvent.SERVER_POST.register {
+        onServerPostTick {
             resolveMelee()
             shots.clear()
         }
@@ -118,10 +116,8 @@ object Imbues {
         }
         // Spend the scroll first, so nothing can copy the item while the scroll is not spent.
         UlderScrollItem.spend(player.level() as ServerLevel, player, scroll)
-        val overwritten = of(target) != null
         target.orCreateTag.put(NBT, Imbue(spell, player.uuid, target.count).save())
         UlderScrollItem.startCooldown(player)
-        if (overwritten) player.displayClientMessage(Component.translatable(OVERWRITTEN_KEY), true)
         (player as? ServerPlayer)?.let { SpellNetwork.broadcastUsed(it.serverLevel(), it, UlderScrollItem.Companion.OtherUse.IMBUE, InteractionHand.OFF_HAND) }
         SpellVfx.imbue(player.level() as ServerLevel, player, spell)
         SpellSounds.play(player.level() as ServerLevel, player.position(), EKSounds.SPELL_IMBUE)
@@ -134,7 +130,6 @@ object Imbues {
         val imbue = of(stack) ?: return null
         stack.removeTagKey(NBT)
         if (imbue.count != stack.count && !stack.isEmpty) {
-            (holder as? Player)?.displayClientMessage(Component.translatable(FIZZLED_KEY), true)
             (holder.level() as? ServerLevel)?.let {
                 val at = SpellCasting.handOrigin(holder, InteractionHand.MAIN_HAND)
                 SpellVfx.fizzle(it, at)

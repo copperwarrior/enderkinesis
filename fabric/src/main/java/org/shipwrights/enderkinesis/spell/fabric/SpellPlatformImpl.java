@@ -23,4 +23,8 @@ public final class SpellPlatformImpl {
     public static ServerPlayer fakePlayer(ServerLevel level, GameProfile profile) {
         return FakePlayer.get(level, profile);
     }
+
+    public static boolean isFakePlayer(ServerPlayer player) {
+        return player instanceof FakePlayer;
+    }
 }

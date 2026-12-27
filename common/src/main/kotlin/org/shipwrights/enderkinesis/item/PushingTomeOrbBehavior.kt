@@ -10,12 +10,11 @@ import org.shipwrights.enderkinesis.EnderkinesisMod
 import org.shipwrights.enderkinesis.block.OrbOfLinkingSounds
 import org.shipwrights.enderkinesis.blockentity.OrbOfLinkingBlockEntity
 import org.shipwrights.enderkinesis.registry.EKSounds
+import org.shipwrights.enderkinesis.util.retireJoint
 import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.core.internal.joints.VSDistanceJoint
 import org.valkyrienskies.core.internal.joints.VSJoint
 import org.valkyrienskies.core.internal.joints.VSJointPose
-import org.valkyrienskies.mod.common.ValkyrienSkiesMod
-import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.getShipManagingPos
 
 /**
@@ -200,7 +199,6 @@ object PushingTomeOrbBehavior : TomeOrbBehavior {
     private fun releaseJoint(level: ServerLevel, sendBe: OrbOfLinkingBlockEntity, receiverPos: BlockPos) {
         val id = sendBe.clearJointId(tomeKind, receiverPos)
         sendBe.clearJointPending(tomeKind, receiverPos)
-        if (id < 0) return
-        ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId).removeJoint(id)
+        level.retireJoint(id)
     }
 }

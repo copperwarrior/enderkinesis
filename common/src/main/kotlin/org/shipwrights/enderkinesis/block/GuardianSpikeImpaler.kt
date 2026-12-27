@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.block
 
 import dev.architectury.event.events.common.LifecycleEvent
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.resources.ResourceKey
 import net.minecraft.server.level.ServerLevel
@@ -12,6 +11,7 @@ import org.joml.Quaterniond
 import org.joml.Quaterniondc
 import org.joml.Vector3d
 import org.joml.primitives.AABBd
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.core.api.ships.Ship
 import org.valkyrienskies.core.internal.joints.VSD6Joint
@@ -28,6 +28,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Predicate
 import org.shipwrights.enderkinesis.util.gravity
+import org.shipwrights.enderkinesis.util.retireJoint
 import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.util.PhysTickOnly
 import org.valkyrienskies.core.api.util.GameTickOnly
@@ -91,7 +92,7 @@ object GuardianSpikeImpaler {
     // Subscribes on the game thread; the physTickEvent callback runs on the physics thread.
     @OptIn(PhysTickOnly::class, VsBeta::class)
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(::tick)
+        onServerLevelPostTick(::tick)
         LifecycleEvent.SERVER_STOPPED.register {
             impales.clear()
             pending.clear()
@@ -307,7 +308,7 @@ object GuardianSpikeImpaler {
         val gtpa = ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId)
         if (offset - impale.centre > HOLD_G * PULL_SAG || sideways > HOLD_G * SAG) {
             impale.state.set(TORN)
-            gtpa.removeJoint(id)
+            level.retireJoint(id)
             return
         }
         val target = Math.max(offset, impale.floor)
@@ -328,20 +329,13 @@ object GuardianSpikeImpaler {
     )
 
     /** Releases every weld whose target no longer touches its spike, or whose spike or body is gone. */
-    @OptIn(GameTickOnly::class)
     private fun sweep(level: ServerLevel, map: HashMap<Key, Impale>, now: Long) {
         if (map.isEmpty()) return
-        val gtpa = ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId)
-        val ships = level.shipObjectWorld.loadedShips
         val it = map.values.iterator()
         while (it.hasNext()) {
             val impale = it.next()
             if (impale.lastSeen == now) continue
-            val id = impale.state.getAndSet(CANCELLED)
-            // VS drops a gone ship's joints itself; a second remove of the id crashes Krunch.
-            val loaded = (impale.spikeBody == WORLD || ships.getById(impale.spikeBody) != null) &&
-                (impale.targetBody == WORLD || ships.getById(impale.targetBody) != null)
-            if (id >= 0 && loaded) gtpa.removeJoint(id)
+            level.retireJoint(impale.state.getAndSet(CANCELLED))
             it.remove()
         }
     }

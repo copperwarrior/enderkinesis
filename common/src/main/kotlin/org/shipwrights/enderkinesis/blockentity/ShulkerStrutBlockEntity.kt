@@ -27,6 +27,7 @@ import org.shipwrights.enderkinesis.util.ShipBlockMove
 import org.shipwrights.enderkinesis.util.ShipMoveListener
 import org.shipwrights.enderkinesis.util.ShipMoves
 import org.shipwrights.enderkinesis.util.SavedJoints
+import org.shipwrights.enderkinesis.util.retireJoint
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.core.api.ships.Ship
@@ -35,6 +36,7 @@ import org.valkyrienskies.core.internal.joints.VSJoint
 import org.valkyrienskies.core.internal.joints.VSJointAndId
 import org.valkyrienskies.core.internal.joints.VSJointPose
 import org.valkyrienskies.core.internal.joints.VSPrismaticJoint
+import org.valkyrienskies.core.internal.ships.VsiServerShip
 import org.valkyrienskies.mod.common.ValkyrienSkiesMod
 import org.valkyrienskies.mod.common.assembly.ShipAssembler
 import org.valkyrienskies.mod.common.dimensionId
@@ -104,6 +106,7 @@ class ShulkerStrutBlockEntity(pos: BlockPos, state: BlockState) :
     private var lastTargetExtension: Float = -1f
     /** The saved [jointId] is checked against VS2 once, on the first tick with a loaded lid. */
     private var jointReclaimed = false
+    private var damperStale = false
 
     var comparatorSignal: Int = 0
         private set
@@ -219,6 +222,10 @@ class ShulkerStrutBlockEntity(pos: BlockPos, state: BlockState) :
     ) {
         if (jointPending) return
         val baseShipId = baseShip?.id
+        if (damperStale) {
+            damperStale = false
+            updateDamper(pos, baseShipId, topShip, facing)
+        }
         if (jointId != NO_JOINT && target == lastTargetExtension &&
             baseShipId == boundBaseShipId && scale == boundScale) return
 
@@ -300,11 +307,23 @@ class ShulkerStrutBlockEntity(pos: BlockPos, state: BlockState) :
      *  free once the joint is gone. If the lid block was the ship's only block, removing
      *  it leaves an empty ship that VS2 cleans up on its own. */
     override fun onShipBlocksMoved(level: ServerLevel, move: ShipBlockMove) {
+        if (move.isShift) return followShift(level, move)
         val lid = lidShipyardPos ?: return
         if (topShipId != move.fromShipId || !move.contains(lid)) return
+        // First: it stops the damper of the ship in topShipId, and that must be the ship the lid left.
+        releaseJoint(level)
         topShipId = move.toShipId
         lidShipyardPos = move.mapBlock(lid)
-        releaseJoint(level)
+        setChanged()
+    }
+
+    /** VS-core shifts the saved joint itself, so only the lid position and the damper points follow here. */
+    private fun followShift(level: ServerLevel, move: ShipBlockMove) {
+        lidShipyardPos?.takeIf(move::contains)?.let { lidShipyardPos = move.mapBlock(it) }
+        // The lid ship is not loaded yet. The damper rests until the next tick gives it the new points.
+        val lidShip = level.shipObjectWorld.allShips.getById(topShipId) as? VsiServerShip
+        lidShip?.getAttachmentBeforeLoad(ShulkerStrutDamper::class.java)?.clear()
+        damperStale = true
         setChanged()
     }
 
@@ -469,7 +488,7 @@ class ShulkerStrutBlockEntity(pos: BlockPos, state: BlockState) :
             level.executeOrSchedule {
                 // A lid ship change while the add is in flight leaves a joint that names the old ship.
                 if (this.isRemoved || level.getBlockEntity(blockPos) !== this || topShipId != lidShipId) {
-                    gtpa.removeJoint(id)
+                    level.retireJoint(id)
                     jointPending = false
                     return@executeOrSchedule
                 }
@@ -491,7 +510,7 @@ class ShulkerStrutBlockEntity(pos: BlockPos, state: BlockState) :
     private fun releaseJoint(level: ServerLevel) {
         if (jointId == NO_JOINT) return
         level.shipObjectWorld.loadedShips.getById(topShipId)?.getAttachment(ShulkerStrutDamper::class.java)?.clear()
-        ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId).removeJoint(jointId)
+        level.retireJoint(jointId)
         jointId = NO_JOINT
         jointPending = false
     }

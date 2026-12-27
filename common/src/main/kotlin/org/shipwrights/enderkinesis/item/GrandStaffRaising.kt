@@ -13,7 +13,6 @@ import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.item.ItemEntity
 import net.minecraft.world.entity.player.Player
-import net.minecraft.network.chat.Component
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.effect.MobEffectInstance
 import net.minecraft.world.item.ItemStack
@@ -314,10 +313,7 @@ object GrandStaffRaising {
     fun sharePotion(level: ServerLevel, caster: Player) {
         val potion = caster.offhandItem
         val bodies = ownedBodiesNear(level, caster)
-        if (bodies.isEmpty()) {
-            caster.displayClientMessage(Component.translatable("item.enderkinesis.grand_staff_of_the_dead.no_minions"), true)
-            return
-        }
+        if (bodies.isEmpty()) return
         val effects = PotionUtils.getMobEffects(potion)
         val share = 1.0 / bodies.size
         val color = PotionUtils.getColor(potion)

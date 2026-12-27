@@ -9,6 +9,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.util.BlockSnapshot;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.common.util.FakePlayerFactory;
 import net.minecraftforge.event.level.BlockEvent;
 
@@ -47,5 +48,9 @@ public final class SpellPlatformImpl {
 
     public static ServerPlayer fakePlayer(ServerLevel level, GameProfile profile) {
         return FakePlayerFactory.get(level, profile);
+    }
+
+    public static boolean isFakePlayer(ServerPlayer player) {
+        return player instanceof FakePlayer;
     }
 }

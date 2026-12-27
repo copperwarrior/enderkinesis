@@ -38,6 +38,7 @@ import org.valkyrienskies.mod.common.world.clipIncludeShips
 import org.valkyrienskies.core.api.util.GameTickOnly
 import org.shipwrights.enderkinesis.util.EntitylessClip
 import org.shipwrights.enderkinesis.util.gravity
+import org.shipwrights.enderkinesis.util.retireJoint
 
 /**
  * The Planar Anchor's block entity.
@@ -206,7 +207,7 @@ class PlanarAnchorBlockEntity(pos: BlockPos, state: BlockState) :
             moved = true
         }
         if (!moved) return
-        if (jointId >= 0) ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId).removeJoint(jointId)
+        if (!move.isShift) level.retireJoint(jointId)
         jointId = -1
         jointPending = false
         setChanged()
@@ -643,7 +644,7 @@ class PlanarAnchorBlockEntity(pos: BlockPos, state: BlockState) :
         gtpa.addJoint(joint, 0) { id: Int ->
             level.executeOrSchedule {
                 if (!jointPending) {
-                    gtpa.removeJoint(id)
+                    level.retireJoint(id)
                 } else {
                     jointId = id
                     jointShipId = sid
@@ -710,7 +711,7 @@ class PlanarAnchorBlockEntity(pos: BlockPos, state: BlockState) :
         gtpa.addJoint(joint, 0) { id: Int ->
             level.executeOrSchedule {
                 if (!jointPending) {
-                    gtpa.removeJoint(id)
+                    level.retireJoint(id)
                 } else {
                     jointId = id
                     jointShipId = sid
@@ -731,8 +732,7 @@ class PlanarAnchorBlockEntity(pos: BlockPos, state: BlockState) :
     /** Joint released, but anchor/cloud kept around so the client can play the retract animation
      *  (chain leading edge walks block → portal). [finishRetract] clears them when it's done. */
     private fun startRetract(level: ServerLevel) {
-        val gtpa = ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId)
-        if (jointId >= 0) gtpa.removeJoint(jointId)
+        level.retireJoint(jointId)
         jointId = -1
         jointShipId = -1
         jointPending = false                  // any in-flight callback will drop its joint
@@ -827,10 +827,7 @@ class PlanarAnchorBlockEntity(pos: BlockPos, state: BlockState) :
      */
     fun resetForStructureRespawn() {
         val srv = level as? ServerLevel
-        val hadJoint = jointId >= 0
-        if (hadJoint && srv != null) {
-            ValkyrienSkiesMod.getOrCreateGTPA(srv.dimensionId).removeJoint(jointId)
-        }
+        srv?.retireJoint(jointId)
         jointId = -1
         jointPending = false
         jointShipId = -1L
@@ -859,9 +856,7 @@ class PlanarAnchorBlockEntity(pos: BlockPos, state: BlockState) :
         super.setRemoved()
         // Block-break / chunk-unload: cleanup now, no animation — the BE is going away.
         (level as? ServerLevel)?.let { srv ->
-            if (jointId >= 0) {
-                ValkyrienSkiesMod.getOrCreateGTPA(srv.dimensionId).removeJoint(jointId)
-            }
+            srv.retireJoint(jointId)
             // Notify whichever anchor we were chained to so its TARGETED state clears even if
             // we never got to finishRetract (chunk unload, block broken mid-active, etc.).
             chainTargetAnchorPos?.let { tap ->

@@ -19,12 +19,14 @@ import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 import org.joml.Quaterniond
 import org.joml.Vector3d
+import org.shipwrights.enderkinesis.broomstick.isBroomstick
 import org.shipwrights.enderkinesis.item.FusionGeometry.Lifted
 import org.shipwrights.enderkinesis.item.FusionGeometry.ShipBlocks
 import org.shipwrights.enderkinesis.physics.FusionPullAttachment
 import org.shipwrights.enderkinesis.physics.ShipGravityHold
 import org.shipwrights.enderkinesis.registry.EKSounds
 import org.shipwrights.enderkinesis.util.ShipWelderBridge
+import org.shipwrights.enderkinesis.util.onServerPostTick
 import org.valkyrienskies.core.api.attachment.getOrPutAttachment
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.mod.common.ValkyrienSkiesMod
@@ -114,7 +116,7 @@ object FusionManager {
     private val claims = Long2ObjectOpenHashMap<Claim>()
 
     fun init() {
-        TickEvent.SERVER_POST.register(TickEvent.Server(::sweepStale))
+        onServerPostTick(TickEvent.Server(::sweepStale))
         PlayerEvent.PLAYER_QUIT.register { end(it) }
         // Loads the bridge now, so a VS2 change shows in the log at startup, not at the first weld.
         if (!ShipWelderBridge.isAvailable()) LOG.warn("Staff of Fusion: VS2 welding is not available")
@@ -282,7 +284,8 @@ object FusionManager {
         val dim = level.dimensionId
         val found = ArrayList<LoadedServerShip>()
         for (ship in level.shipObjectWorld.loadedShips) {
-            if (ship.chunkClaimDimension != dim) continue
+            // A broomstick never merges with a different ship, so the bubble does not pull it.
+            if (ship.chunkClaimDimension != dim || ship.isBroomstick()) continue
             val box = ship.worldAABB
             val dx = maxOf(box.minX() - center.x, 0.0, center.x - box.maxX())
             val dy = maxOf(box.minY() - center.y, 0.0, center.y - box.maxY())

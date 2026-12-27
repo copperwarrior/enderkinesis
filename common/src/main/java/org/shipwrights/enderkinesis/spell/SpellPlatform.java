@@ -55,4 +55,10 @@ public final class SpellPlatform {
     public static ServerPlayer fakePlayer(ServerLevel level, GameProfile profile) {
         throw new AssertionError();
     }
+
+    /** True for a loader fake player, such as a Create deployer. */
+    @ExpectPlatform
+    public static boolean isFakePlayer(ServerPlayer player) {
+        throw new AssertionError();
+    }
 }

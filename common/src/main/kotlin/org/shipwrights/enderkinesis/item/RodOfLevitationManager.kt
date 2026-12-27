@@ -7,6 +7,7 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.resources.ResourceKey
+import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.sounds.SoundEvent
 import net.minecraft.sounds.SoundSource
@@ -23,12 +24,15 @@ import org.shipwrights.enderkinesis.body.bodyHoldsOwnGravity
 import org.shipwrights.enderkinesis.physics.HeldPushes
 import org.shipwrights.enderkinesis.physics.BodyLevitation
 import org.shipwrights.enderkinesis.physics.RodLevitationAttachment
+import org.shipwrights.enderkinesis.util.ShipDeleteListener
 import org.shipwrights.enderkinesis.util.lookedAtBody
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 import org.valkyrienskies.core.api.bodies.ServerBaseVsBody
 import org.shipwrights.enderkinesis.physics.ShipGravityHold
 import org.shipwrights.enderkinesis.registry.EKItems
 import org.shipwrights.enderkinesis.registry.EKSounds
 import org.valkyrienskies.core.api.attachment.getOrPutAttachment
+import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.mod.common.assembly.ShipAssembler
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.shipObjectWorld
@@ -50,7 +54,7 @@ import org.valkyrienskies.core.api.VsBeta
  *   determines both push and induced spin.
  */
 @OptIn(GameTickOnly::class, VsBeta::class)
-object RodOfLevitationManager {
+object RodOfLevitationManager : ShipDeleteListener {
 
     /** 4-second hover window after lift, matching the levitation-on-entity duration. */
     const val DURATION_TICKS = 80
@@ -126,7 +130,7 @@ object RodOfLevitationManager {
                 }
             }
         }
-        TickEvent.SERVER_LEVEL_POST.register(::onLevelTick)
+        onServerLevelPostTick(::onLevelTick)
         InteractionEvent.LEFT_CLICK_BLOCK.register { player, hand, pos, face ->
             handleLeftClick(player, hand, pos, face)
         }
@@ -216,6 +220,10 @@ object RodOfLevitationManager {
         level.playSound(null, x, y, z, sound, SoundSource.PLAYERS, 1f, pitch)
     }
 
+    override fun onShipDeleted(server: MinecraftServer, ship: ServerShip) {
+        pending.remove(ship.id)
+    }
+
     private fun onLevelTick(level: ServerLevel) {
         if (bodyLifts.isNotEmpty()) tickBodyLifts(level)
         if (pending.isEmpty()) return
@@ -225,13 +233,6 @@ object RodOfLevitationManager {
             // SERVER_LEVEL_POST fires once per ServerLevel — gate on the source dimension
             // so the countdown ticks at 20 Hz instead of `20 × dimension_count` Hz.
             if (entry.dim != level.dimension()) continue
-
-            // `allShips` (not `loadedShips`): freshly assembled ships sit in allShips
-            // immediately but only promote to loadedShips on VS2's next preTick. Same
-            // gotcha called out in VoidHookBlockEntity.checkAssembliesLeftCone — if we
-            // lose the ship in allShips, it's gone for good.
-            val ship = level.shipObjectWorld.allShips.getById(shipId)
-            if (ship == null) { iter.remove(); continue }
 
             // Wait for promotion to LoadedServerShip — attachments live there, not on
             // the raw ServerShip handed back by assembleToShip. The countdown pauses

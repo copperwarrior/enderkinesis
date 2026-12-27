@@ -1,5 +1,7 @@
 package org.shipwrights.enderkinesis.spell
 
+import org.shipwrights.enderkinesis.util.onServerLevelPreTick
+import org.shipwrights.enderkinesis.util.onServerPreTick
 import org.valkyrienskies.mod.common.toWorldCoordinates
 import dev.architectury.event.EventResult
 import dev.architectury.event.events.common.InteractionEvent
@@ -7,7 +9,6 @@ import dev.architectury.event.events.common.LifecycleEvent
 import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
-import net.minecraft.network.chat.Component
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
@@ -40,8 +41,8 @@ object RuneTriggers {
 
     fun init() {
         InteractionEvent.LEFT_CLICK_BLOCK.register { player, hand, pos, face -> place(player, hand, pos, face) }
-        TickEvent.SERVER_LEVEL_PRE.register(TickEvent.ServerLevelTick(::fire))
-        TickEvent.SERVER_PRE.register(TickEvent.Server(::drainContacts))
+        onServerLevelPreTick(TickEvent.ServerLevelTick(::fire))
+        onServerPreTick(TickEvent.Server(::drainContacts))
         LifecycleEvent.SERVER_STOPPING.register {
             pending.clear()
             queued.clear()
@@ -153,9 +154,6 @@ object RuneTriggers {
         SpellVfx.inscribe(level, target, player, hand, spell)
         UlderScrollItem.spend(level, player, stack)
         UlderScrollItem.startCooldown(player)
-        player.displayClientMessage(Component.translatable(PLACED_KEY), true)
         return EventResult.interruptTrue()
     }
-
-    const val PLACED_KEY = "message.enderkinesis.rune.placed"
 }

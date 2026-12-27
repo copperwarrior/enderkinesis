@@ -11,11 +11,18 @@ import net.minecraft.world.level.block.Rotation
 import net.minecraft.world.level.block.state.BlockState
 import org.joml.Quaterniond
 import org.joml.Vector3i
+import org.shipwrights.enderkinesis.broomstick.isBroomstick
+import org.shipwrights.enderkinesis.util.SavedJoints
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
+import org.shipwrights.enderkinesis.util.retireJoint
 import org.valkyrienskies.mod.common.assembly.ShipAssembler
 import org.joml.Vector3d
+import org.shipwrights.enderkinesis.body.onBodyJointsChanged
 import org.shipwrights.enderkinesis.physics.BindingRootsPullAttachment
 import org.shipwrights.enderkinesis.registry.EKBlocks
 import org.shipwrights.enderkinesis.spell.RuneTriggers
+import org.shipwrights.enderkinesis.teleport.DimensionJump
+import org.shipwrights.enderkinesis.teleport.DimensionJumpListener
 import org.valkyrienskies.core.api.attachment.getOrPutAttachment
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.core.api.ships.ServerShip
@@ -48,7 +55,7 @@ import org.valkyrienskies.core.api.VsBeta
  * candidate's blocks live in the host.
  */
 @OptIn(GameTickOnly::class, VsBeta::class)
-object BindingRootsMerger {
+object BindingRootsMerger : DimensionJumpListener {
 
     // Engagement gate is now a block-volume intersection check (per-axis |delta| < 1 — see
     // [arePairIntersecting]) rather than a Euclidean radius. The player has to physically
@@ -108,7 +115,7 @@ object BindingRootsMerger {
     }
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register(TickEvent.ServerLevelTick { level -> tickLevel(level) })
+        onServerLevelPostTick(TickEvent.ServerLevelTick { level -> tickLevel(level) })
         LifecycleEvent.SERVER_LEVEL_LOAD.register { level -> restoreSavedJoints(level) }
         LifecycleEvent.SERVER_STOPPED.register { _ ->
             positions.clear()
@@ -143,33 +150,94 @@ object BindingRootsMerger {
         for (record in snapshot) {
             // Schedule the load-check + revive on the level's tick so chunk loading has time
             // to expose the bound_root states.
-            level.server.execute {
-                val aState = level.getBlockState(record.blockAPos)
-                val bState = level.getBlockState(record.blockBPos)
-                if (!aState.`is`(EKBlocks.BINDING_ROOTS.get()) || !bState.`is`(EKBlocks.BINDING_ROOTS.get())) {
-                    data.records.remove(record.blockAPos.asLong())
-                    data.setDirty()
-                    return@execute
-                }
-                val joint: VSJoint = VSFixedJoint(
-                    shipId0 = record.shipAId,
-                    pose0 = VSJointPose(record.pose0Pos, record.pose0Rot),
-                    shipId1 = record.shipBId,
-                    pose1 = VSJointPose(record.pose1Pos, record.pose1Rot),
-                    maxForceTorque = null,
-                    compliance = WELD_COMPLIANCE,
-                )
-                val gtpa = ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId)
-                val aLong = record.blockAPos.asLong()
-                val bLong = record.blockBPos.asLong()
-                gtpa.addJoint(joint, 0) { id ->
-                    level.executeOrSchedule {
-                        val map = activeJoints.getOrPut(level) { mutableMapOf() }
-                        map[aLong] = JointBinding(id, bLong)
-                        map[bLong] = JointBinding(id, aLong)
-                    }
-                }
+            level.server.execute { restoreRecord(level, data, record) }
+        }
+    }
+
+    /** Takes [carriedJoint] back, or welds the pair of [record] again; a record whose roots are gone is dropped. */
+    private fun restoreRecord(
+        level: ServerLevel, data: BindingRootsSavedData, record: BindingRootsSavedData.JointRecord, carriedJoint: Int = NO_JOINT,
+    ) {
+        if (!rootsStand(level, record)) {
+            level.retireJoint(carriedJoint)
+            data.records.remove(record.blockAPos.asLong())
+            data.setDirty()
+            return
+        }
+        if (SavedJoints.reclaim(level, carriedJoint, record.shipAId, record.shipBId) >= 0) {
+            bindJoint(level, carriedJoint, record)
+            return
+        }
+        val joint: VSJoint = VSFixedJoint(
+            shipId0 = record.shipAId,
+            pose0 = VSJointPose(record.pose0Pos, record.pose0Rot),
+            shipId1 = record.shipBId,
+            pose1 = VSJointPose(record.pose1Pos, record.pose1Rot),
+            maxForceTorque = null,
+            compliance = WELD_COMPLIANCE,
+        )
+        val gtpa = ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId)
+        gtpa.addJoint(joint, 0) { id ->
+            level.executeOrSchedule {
+                // A break or a jump during the add took the roots away.
+                if (rootsStand(level, record)) bindJoint(level, id, record) else level.retireJoint(id)
             }
+        }
+    }
+
+    private fun rootsStand(level: ServerLevel, record: BindingRootsSavedData.JointRecord): Boolean {
+        val roots = EKBlocks.BINDING_ROOTS.get()
+        return level.getBlockState(record.blockAPos).`is`(roots) && level.getBlockState(record.blockBPos).`is`(roots)
+    }
+
+    private fun bindJoint(level: ServerLevel, id: Int, record: BindingRootsSavedData.JointRecord) {
+        val map = activeJoints.getOrPut(level) { mutableMapOf() }
+        val aLong = record.blockAPos.asLong()
+        val bLong = record.blockBPos.asLong()
+        map[aLong] = JointBinding(id, bLong)
+        map[bLong] = JointBinding(id, aLong)
+        record.shipAId?.let(level::onBodyJointsChanged)
+        record.shipBId?.let(level::onBodyJointsChanged)
+    }
+
+    /**
+     * The weld records and root watch list are kept by level. Welds between two jumping ships, whose joints VS
+     * carries, and the roots on jumping ships move to the destination level.
+     */
+    override fun beforeJump(jump: DimensionJump) {
+        val source = jump.source
+        val data = BindingRootsSavedData.forLevel(source)
+        val welds = data.records.values.filter { jump.moves(it.shipAId) && jump.moves(it.shipBId) }
+        val watch = positions[source]
+        val roots = watch?.filter { jump.movesPos(BlockPos.of(it)) }.orEmpty()
+        if (welds.isEmpty() && roots.isEmpty()) return
+        val active = activeJoints[source]
+        val joints = welds.map { record ->
+            data.removeInvolving(record.blockAPos)
+            active?.remove(record.blockBPos.asLong())
+            active?.remove(record.blockAPos.asLong())?.jointId ?: NO_JOINT
+        }
+        for (pos in roots) {
+            watch?.remove(pos)
+            data.removeAnchor(pos)
+        }
+        jump.onArrival { dest ->
+            val destData = BindingRootsSavedData.forLevel(dest)
+            val destWatch = positions.getOrPut(dest) { mutableSetOf() }
+            for (root in roots) {
+                val pos = jump.shifts.mapBlock(BlockPos.of(root)).asLong()
+                destWatch.add(pos)
+                destData.addAnchor(pos)
+            }
+            for ((old, joint) in welds.zip(joints)) {
+                val record = old.copy(
+                    blockAPos = jump.shifts.mapBlock(old.blockAPos), blockBPos = jump.shifts.mapBlock(old.blockBPos),
+                    pose0Pos = jump.shifts.mapPoint(old.shipAId, old.pose0Pos), pose1Pos = jump.shifts.mapPoint(old.shipBId, old.pose1Pos),
+                )
+                destData.add(record)
+                restoreRecord(dest, destData, record, joint)
+            }
+            true
         }
     }
 
@@ -262,6 +330,8 @@ object BindingRootsMerger {
             if (jointMap != null && packed in jointMap) continue
             if (pending != null && packed in pending) continue
             val ship = level.getLoadedShipManagingPos(pos) as? LoadedServerShip
+            // A broomstick never merges with a different ship.
+            if (ship != null && ship.isBroomstick()) continue
             probes.add(RootProbe(pos, state, ship, worldCenter(level, pos, ship)))
         }
         return probes
@@ -564,7 +634,7 @@ object BindingRootsMerger {
             if (oldEntry != null) {
                 map.remove(oldKey)
                 map.remove(old.blockBPos.asLong())
-                gtpa.removeJoint(oldEntry.jointId)
+                level.retireJoint(oldEntry.jointId)
             }
             savedData.records.remove(oldKey)
             savedData.setDirty()
@@ -599,14 +669,14 @@ object BindingRootsMerger {
                 maxForceTorque = null,
                 compliance = WELD_COMPLIANCE,
             )
-            val newALong = migrated.blockAPos.asLong()
-            val newBLong = migrated.blockBPos.asLong()
             gtpa.addJoint(joint, 0) { id ->
                 level.executeOrSchedule {
-                    val activeMap = activeJoints.getOrPut(level) { mutableMapOf() }
-                    activeMap[newALong] = JointBinding(id, newBLong)
-                    activeMap[newBLong] = JointBinding(id, newALong)
-                    BindingRootsSavedData.forLevel(level).add(migrated)
+                    if (rootsStand(level, migrated)) {
+                        bindJoint(level, id, migrated)
+                        BindingRootsSavedData.forLevel(level).add(migrated)
+                    } else {
+                        level.retireJoint(id)
+                    }
                 }
             }
         }
@@ -822,7 +892,7 @@ object BindingRootsMerger {
                 val candStill = level.getBlockState(candidatePos).`is`(EKBlocks.BINDING_ROOTS.get())
                 val hostStill = level.getBlockState(hostPos).`is`(EKBlocks.BINDING_ROOTS.get())
                 if (!candStill || !hostStill) {
-                    gtpa.removeJoint(id)
+                    level.retireJoint(id)
                     return@executeOrSchedule
                 }
                 val map = activeJoints.getOrPut(level) { mutableMapOf() }
@@ -869,6 +939,8 @@ object BindingRootsMerger {
 
     // Joint lifecycle: track joint ids per bound_root block; release on break.
 
+    private const val NO_JOINT = -1
+
     private data class JointBinding(val jointId: Int, val partnerPos: Long)
     private val activeJoints: MutableMap<ServerLevel, MutableMap<Long, JointBinding>> = mutableMapOf()
     private val pendingWelds: MutableMap<ServerLevel, MutableSet<Long>> = mutableMapOf()
@@ -886,7 +958,7 @@ object BindingRootsMerger {
         val map = activeJoints[level] ?: return
         val binding = map.remove(pos.asLong()) ?: return
         map.remove(binding.partnerPos)
-        ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId).removeJoint(binding.jointId)
+        level.retireJoint(binding.jointId)
     }
 
     /** Inverse stiffness for the weld — 0.0 = perfectly rigid. Krunch_Konstant (PhysX)
