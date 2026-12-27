@@ -1,7 +1,5 @@
 package org.shipwrights.enderkinesis.item
 
-import net.minecraft.ChatFormatting
-import net.minecraft.network.chat.Component
 import java.math.BigInteger
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
@@ -20,9 +18,6 @@ import org.shipwrights.enderkinesis.remnant.IrreverentRemnantManager
  * pseudo-entity with no entity behind it. This is a plain item that calls
  * the simulation directly; the egg look comes from the vanilla spawn-egg
  * model plus a registered item-colour handler.
- *
- * The remnant is only simulated in Sselith, so a click anywhere else says
- * so rather than silently doing nothing.
  */
 class IrreverentRemnantSpawnEggItem(properties: Properties) : Item(properties) {
 
@@ -35,14 +30,7 @@ class IrreverentRemnantSpawnEggItem(properties: Properties) : Item(properties) {
         val parallel = (player as? ServerPlayer)?.let(SselithParallel::get) ?: BigInteger.ZERO
 
         val spawned = IrreverentRemnantManager.spawnCluster(level, pos, face, SPAWN_PARTICLES, parallel)
-        if (!spawned && player != null) {
-            player.displayClientMessage(
-                Component.translatable("item.enderkinesis.irreverent_remnant_spawn_egg.failed")
-                    .withStyle(ChatFormatting.GRAY),
-                true,
-            )
-            return InteractionResult.FAIL
-        }
+        if (!spawned && player != null) return InteractionResult.FAIL
         if (player != null && !player.abilities.instabuild) {
             context.itemInHand.shrink(1)
         }

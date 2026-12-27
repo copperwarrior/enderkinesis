@@ -4,7 +4,6 @@ import dev.architectury.networking.NetworkManager
 import io.netty.buffer.Unpooled
 import net.minecraft.core.BlockPos
 import net.minecraft.network.FriendlyByteBuf
-import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerPlayer
 import org.shipwrights.enderkinesis.EnderkinesisMod
@@ -25,7 +24,6 @@ object ScribesDeskNetwork {
     private const val MAX_DESK_DISTANCE_SQ = 8.0 * 8.0
 
     const val MAX_TEXT_LENGTH = 1_024
-    const val INSCRIBED_KEY = "message.enderkinesis.scribes_desk.inscribed"
 
     private val WHITESPACE = Regex("\\s+")
 
@@ -68,6 +66,5 @@ object ScribesDeskNetwork {
         player.level().playSound(null, pos, EKSounds.SCRIBES_DESK_INSCRIBE.get(), SoundSource.BLOCKS, 1f, 1f)
         val bookmark = EideticBookmarkItem.inscribed(words.joinToString(" "))
         if (!player.inventory.add(bookmark)) player.drop(bookmark, false)
-        player.displayClientMessage(Component.translatable(INSCRIBED_KEY), true)
     }
 }

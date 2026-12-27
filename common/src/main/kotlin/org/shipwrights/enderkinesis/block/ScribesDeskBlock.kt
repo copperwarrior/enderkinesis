@@ -110,35 +110,22 @@ class ScribesDeskBlock(properties: Properties) : Block(properties), EntityBlock 
 
         const val MISSING_KEY = "message.enderkinesis.scribes_desk.missing"
 
-        // Model elements in the FACING=NORTH frame. The brace and the rest have a 22.5 degree tilt in the model,
-        // thus steps replace them here.
-        private val BASE_BOXES = listOf(
-            Box(1.0, 0.0, 1.0, 3.0, 12.0, 3.0),
-            Box(13.0, 0.0, 1.0, 15.0, 12.0, 3.0),
-            Box(1.0, 0.0, 13.0, 3.0, 12.0, 15.0),
-            Box(13.0, 0.0, 13.0, 15.0, 12.0, 15.0),
-            Box(3.0, 7.0, 13.0, 5.0, 9.0, 15.0),
-            Box(5.0, 6.0, 13.0, 7.0, 8.0, 15.0),
-            Box(7.0, 5.0, 13.0, 9.0, 7.0, 15.0),
-            Box(9.0, 4.5, 13.0, 11.0, 6.5, 15.0),
-            Box(11.0, 3.5, 13.0, 13.0, 5.5, 15.0),
+        // Two side slabs and the top, in the FACING=NORTH frame. Minecraft splits four legs under a top into 12 boxes,
+        // and over 10 boxes make VS2 use a full cube.
+        internal val SHAPE_BOXES = listOf(
+            Box(1.0, 0.0, 0.0, 3.0, 11.0, 16.0),
+            Box(13.0, 0.0, 0.0, 15.0, 11.0, 16.0),
             Box(0.0, 11.0, 0.0, 16.0, 14.0, 16.0),
-            Box(1.0, 14.0, 10.0, 6.0, 15.0, 15.0),
-            Box(6.0, 14.0, 11.0, 15.0, 14.75, 15.0),
-            Box(6.0, 14.75, 13.0, 15.0, 15.5, 14.75),
         )
-        private val SCROLL_BOX = Box(7.0, 14.0, 9.75, 14.6, 16.5, 12.25)
-        private val INKWELL_BOX = Box(2.0, 15.0, 11.0, 5.0, 18.0, 14.0)
 
-        private fun shapeFor(state: BlockState): VoxelShape {
-            val facing = state.getValue(FACING)
-            val boxes = BASE_BOXES +
-                listOfNotNull(SCROLL_BOX.takeIf { state.getValue(PAPER) }, INKWELL_BOX.takeIf { state.getValue(INK) })
-            return boxes.fold(Shapes.empty()) { shape, box -> Shapes.or(shape, box.shape(facing)) }
+        private fun shapeFor(state: BlockState): VoxelShape = shapeForFacing(state.getValue(FACING))
+
+        internal fun shapeForFacing(facing: Direction): VoxelShape {
+            return SHAPE_BOXES.fold(Shapes.empty()) { shape, box -> Shapes.or(shape, box.shape(facing)) }
         }
     }
 
-    private class Box(
+    internal class Box(
         val x1: Double, val y1: Double, val z1: Double,
         val x2: Double, val y2: Double, val z2: Double,
     ) {

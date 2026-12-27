@@ -77,7 +77,7 @@ class UlderBeamAnchorBlock(properties: BlockBehaviour.Properties) : Block(proper
         super.setPlacedBy(level, pos, state, placer, stack)
         if (level !is ServerLevel) return
         val item = stack.item as? UlderBeamAnchorItem ?: return
-        item.bind(level, pos, stack, placer as? Player)
+        item.bind(level, pos, stack)
     }
 
     /** A selected Ulder Beam Anchor item claims this anchor for its orb. */
@@ -90,7 +90,7 @@ class UlderBeamAnchorBlock(properties: BlockBehaviour.Properties) : Block(proper
         val item = stack.item as? UlderBeamAnchorItem ?: return InteractionResult.PASS
         if (!item.hasSelection(stack)) return InteractionResult.PASS
         if (level !is ServerLevel) return InteractionResult.SUCCESS
-        item.bind(level, pos, stack, player)
+        item.bind(level, pos, stack)
         return InteractionResult.CONSUME
     }
 

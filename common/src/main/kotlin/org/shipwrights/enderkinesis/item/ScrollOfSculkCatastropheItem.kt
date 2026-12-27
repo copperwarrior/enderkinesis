@@ -1,15 +1,12 @@
 package org.shipwrights.enderkinesis.item
 
-import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
-import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.sounds.SoundSource
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResultHolder
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.item.ItemStack
-import net.minecraft.world.item.TooltipFlag
 import net.minecraft.world.level.Level
 import org.shipwrights.enderkinesis.registry.EKSounds
 import org.shipwrights.enderkinesis.util.SculkSpread
@@ -64,15 +61,6 @@ class ScrollOfSculkCatastropheItem(properties: Properties) : TomeItem(properties
         if (!player.abilities.instabuild) stack.shrink(1)
         player.cooldowns.addCooldown(this, COOLDOWN_TICKS)
         return InteractionResultHolder.sidedSuccess(stack, false)
-    }
-
-    override fun appendHoverText(
-        stack: ItemStack, level: Level?, tooltip: MutableList<Component>, flag: TooltipFlag,
-    ) {
-        tooltip.add(
-            Component.translatable("item.enderkinesis.scroll_of_sculk_catastrophe.tooltip")
-                .withStyle(ChatFormatting.GRAY),
-        )
     }
 
     companion object {

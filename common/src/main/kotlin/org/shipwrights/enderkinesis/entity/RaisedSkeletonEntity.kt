@@ -10,14 +10,12 @@ import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.DoubleTag
 import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.Tag
-import net.minecraft.network.chat.Component
 import net.minecraft.world.entity.ai.util.LandRandomPos
 import net.minecraft.network.syncher.EntityDataAccessor
 import net.minecraft.network.syncher.EntityDataSerializers
 import net.minecraft.network.syncher.SynchedEntityData
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.sounds.SoundEvent
-import net.minecraft.util.Mth
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResult
@@ -370,17 +368,8 @@ class RaisedSkeletonEntity(type: EntityType<out RaisedSkeletonEntity>, level: Le
         if (level().isClientSide) return InteractionResult.SUCCESS
         val route = PatrolRoute.read(held)
         if (route != null) {
+            // A one-point loop walks there and holds it, coming back when pushed off.
             if (route.isNotEmpty()) startPatrol(route)
-            val message = when (route.size) {
-                0 -> Component.translatable("entity.enderkinesis.raised_skeleton.no_patrol")
-                // A one-point loop walks there and holds it, coming back when pushed off.
-                1 -> Component.translatable(
-                    "entity.enderkinesis.raised_skeleton.hold",
-                    Mth.floor(route[0].x), Mth.floor(route[0].y), Mth.floor(route[0].z),
-                )
-                else -> Component.translatable("entity.enderkinesis.raised_skeleton.patrol", route.size)
-            }
-            player.displayClientMessage(message, true)
             return InteractionResult.CONSUME
         }
         val slot = equipSlotFor(held)

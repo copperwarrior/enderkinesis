@@ -50,7 +50,7 @@ class AlmanacOfEverywhereItem(properties: Properties) : TomeItem(properties) {
     ): InteractionResultHolder<ItemStack> {
         val stack = player.getItemInHand(hand)
         if (player.isCreative && !AlmanacData.isCreativePopulated(stack)) {
-            if (!level.isClientSide) populate(level, player, stack)
+            if (!level.isClientSide) populate(level, stack)
         } else if (level.isClientSide) {
             // Null skin: same view as a vanilla lectern.
             OldPaperClient.open(writtenBook(stack), skin = null)
@@ -58,18 +58,14 @@ class AlmanacOfEverywhereItem(properties: Properties) : TomeItem(properties) {
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide)
     }
 
-    private fun populate(level: Level, player: Player, stack: ItemStack) {
+    private fun populate(level: Level, stack: ItemStack) {
         val server = level.server ?: return
-        var added = 0
         for (lvl in server.allLevels) {
             val dim = lvl.dimension().location()
             if (dim == WeheloPocket.ID || dim == Sureibjin.ID) continue
-            if (AlmanacData.addEntryTrusted(stack, dim)) added++
+            AlmanacData.addEntryTrusted(stack, dim)
         }
         AlmanacData.markCreativePopulated(stack)
-        player.displayClientMessage(
-            Component.translatable("message.enderkinesis.almanac.populated", added), true
-        )
     }
 
     override fun inventoryTick(

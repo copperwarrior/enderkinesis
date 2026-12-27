@@ -7,6 +7,7 @@ import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.protocol.Packet
 import net.minecraft.network.protocol.game.ClientGamePacketListener
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket
+import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.sounds.SoundEvent
 import net.minecraft.sounds.SoundSource
@@ -26,9 +27,11 @@ import org.joml.Vector3d
 import org.shipwrights.enderkinesis.registry.EKBlockEntities
 import org.shipwrights.enderkinesis.registry.EKSounds
 import org.shipwrights.enderkinesis.util.ShipBlockMove
+import org.shipwrights.enderkinesis.util.ShipDeleteListener
 import org.shipwrights.enderkinesis.util.ShipMoveListener
 import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.ships.PhysShip
+import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.core.api.ships.Ship
 import org.valkyrienskies.core.api.util.PhysTickOnly
 import org.valkyrienskies.core.api.world.PhysLevel
@@ -105,10 +108,10 @@ class EyeroscopeBlockEntity(pos: BlockPos, state: BlockState) :
 
     /** Priority gate. When several eyeroscopes share a host ship, the one with the
      *  smallest [lastTargetDistSq] is "primary" and applies its PD torque each tick;
-     *  the rest yield so they don't fight each other. Defaults to true so a freshly-
-     *  loaded eyeroscope still steers before its first [serverTick] computes the
-     *  comparison. World-placed eyeroscopes are always primary (no contention). */
-    @Volatile private var isPrimaryEye: Boolean = true
+     *  the rest yield so they don't fight each other. Defaults to false so a freshly-
+     *  loaded eyeroscope stays idle until its first vote. Sibling eyeroscopes then never
+     *  all steer at once. World-placed eyeroscopes win their first vote at once. */
+    @Volatile private var isPrimaryEye: Boolean = false
 
     /** Distance² from this eyeroscope's world position to its target world position,
      *  cached from [serverTick] so the cross-eyeroscope comparison doesn't repeat the
@@ -494,15 +497,13 @@ class EyeroscopeBlockEntity(pos: BlockPos, state: BlockState) :
         if (currentId == null) { isPrimaryEye = true; return }
         val siblings = eyeroscopesByShip[currentId]
         if (siblings == null || siblings.size <= 1) { isPrimaryEye = true; return }
-        val myPosLong = pos.asLong()
-        val myDist = lastTargetDistSq
         var iWin = true
         for ((otherPos, otherBe) in siblings) {
             if (otherBe === this) continue
-            val theirDist = otherBe.lastTargetDistSq
-            if (theirDist < myDist) { iWin = false; break }
-            if (theirDist == myDist && otherPos.asLong() < myPosLong) { iWin = false; break }
+            if (beatsEye(otherBe.lastTargetDistSq, otherPos.asLong(), lastTargetDistSq, pos.asLong())) { iWin = false; break }
         }
+        // Demote losers now so a new closer sibling never shares primary with a stale winner.
+        if (iWin) for (other in siblings.values) if (other !== this) other.isPrimaryEye = false
         isPrimaryEye = iWin
     }
 
@@ -638,7 +639,7 @@ class EyeroscopeBlockEntity(pos: BlockPos, state: BlockState) :
     @OptIn(PhysTickOnly::class)
     override fun physTick(physShip: PhysShip?, physLevel: PhysLevel) {
         if (physShip == null) return                       // world-placed: nothing to turn
-        if (!isPrimaryEye) return                          // a sibling eyeroscope on this ship aimed closer
+        if (!isPrimaryEye) return                          // not yet voted, or a sibling aimed closer
         if (physShip.isStatic || physShip.mass <= 0.0) return
 
         // Redstone gate: power 15 multiplies PD output by 0, fully suppressing torque so
@@ -887,7 +888,7 @@ class EyeroscopeBlockEntity(pos: BlockPos, state: BlockState) :
         return tag
     }
 
-    internal companion object {
+    internal companion object : ShipDeleteListener {
         private const val AIM_SOUND_COOLDOWN_TICKS = 10L
         private const val AIM_SOUND_VOLUME = 0.8f
         private const val AIM_SOUND_PITCH_MIN = 0.95f
@@ -954,6 +955,10 @@ class EyeroscopeBlockEntity(pos: BlockPos, state: BlockState) :
         /** A ship id of an old world can be the id of a different ship in the next world. */
         fun clearSession() = eyeroscopesByShip.clear()
 
+        override fun onShipDeleted(server: MinecraftServer, ship: ServerShip) {
+            eyeroscopesByShip.remove(ship.id)
+        }
+
         val eyeroscopesByShip: ConcurrentHashMap<Long, MutableMap<BlockPos, EyeroscopeBlockEntity>> =
             ConcurrentHashMap()
 
@@ -984,3 +989,7 @@ class EyeroscopeBlockEntity(pos: BlockPos, state: BlockState) :
 private fun <T : Comparable<T>> BlockState.getValueOrElse(
     prop: net.minecraft.world.level.block.state.properties.Property<T>, fallback: T,
 ): T = if (this.hasProperty(prop)) this.getValue(prop) else fallback
+
+/** True when eye A (dist², pos) outranks eye B: smaller distance, tie to lower pos. */
+internal fun beatsEye(distA: Double, posA: Long, distB: Double, posB: Long): Boolean =
+    distA < distB || (distA == distB && posA < posB)

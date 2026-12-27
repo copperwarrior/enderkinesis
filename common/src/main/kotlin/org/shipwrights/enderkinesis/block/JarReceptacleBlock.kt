@@ -9,7 +9,6 @@ import net.minecraft.world.Containers
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResult
 import net.minecraft.world.entity.player.Player
-import net.minecraft.network.chat.Component
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.ItemUtils
 import net.minecraft.world.item.Items
@@ -86,9 +85,6 @@ class JarReceptacleBlock(properties: Properties) : HorizontalDirectionalBlock(pr
         )
         level.setBlock(pos, state.setValue(BOTTLES, bottles), UPDATE_ALL)
         level.playSound(null, pos, EKSounds.ICHAERIC_INK_JAR_POUR.get(), SoundSource.BLOCKS, 1f, 0.9f + 0.04f * bottles)
-        player.displayClientMessage(
-            Component.translatable(IchaericInkJarBlock.CONTENTS_KEY, bottles, IchaericInkJarBlock.MAX_BOTTLES), true,
-        )
     }
 
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION") // Forced by vanilla 1.20.1.

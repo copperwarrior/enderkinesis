@@ -20,10 +20,13 @@ import net.minecraft.world.level.Level
 import org.joml.Vector3d
 import org.joml.Vector3f
 import org.shipwrights.enderkinesis.blockentity.Commandable
+import org.shipwrights.enderkinesis.broomstick.BroomstickStorage
 import org.shipwrights.enderkinesis.registry.EKSounds
+import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.core.api.ships.Ship
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.getShipManagingPos
+import org.shipwrights.enderkinesis.util.clipPastRiddenBroomstick
 import org.shipwrights.enderkinesis.util.hasChunkAtPos
 import org.shipwrights.enderkinesis.util.loadedRayRange
 
@@ -76,11 +79,7 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
         val dim = level.dimension().location()
         val state = level.getBlockState(blockPos)
         val blockId = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.block)
-        val added = togglePosition(stack, blockPos, dim, blockId)
-        val blockName = state.block.name
-        val msg = if (added) "item.enderkinesis.staff_of_command.added"
-                  else "item.enderkinesis.staff_of_command.removed"
-        player.displayClientMessage(Component.translatable(msg, blockName), true)
+        togglePosition(stack, blockPos, dim, blockId)
         return InteractionResult.sidedSuccess(level.isClientSide)
     }
 
@@ -122,17 +121,11 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
                 )
                 return InteractionResult.SUCCESS
             }
-            val added = target.receiveCommandedBlocks(entries) +
-                target.receiveCommandedEntities(entityEntries)
+            target.receiveCommandedBlocks(entries)
+            target.receiveCommandedEntities(entityEntries)
             target.voice(EKSounds.SHULKONAUT_TRANSFER.get())
             writeEntries(heldStaff, emptyList())
             writeEntityEntries(heldStaff, emptyList())
-            player.displayClientMessage(
-                Component.translatable(
-                    "item.enderkinesis.staff_of_command.transferred", added, target.commandedCount(),
-                ),
-                true,
-            )
             return InteractionResult.SUCCESS
         }
         if (target !is org.shipwrights.enderkinesis.entity.ConstriliarEntity &&
@@ -143,10 +136,7 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
         // held stack here, so NBT written to it is discarded. Toggle the real one.
         val heldStack = player.getItemInHand(hand)
         val typeId = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(target.type)
-        val added = toggleEntity(heldStack, target.uuid, level.dimension().location(), typeId)
-        val msg = if (added) "item.enderkinesis.staff_of_command.added"
-                  else "item.enderkinesis.staff_of_command.removed"
-        player.displayClientMessage(Component.translatable(msg, target.name), true)
+        toggleEntity(heldStack, target.uuid, level.dimension().location(), typeId)
         return InteractionResult.SUCCESS
     }
 
@@ -159,19 +149,11 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
         // Shift-right-click air → wipe the list entirely.
         if (player.isShiftKeyDown) {
             clearEntries(stack)
-            player.displayClientMessage(
-                Component.translatable("item.enderkinesis.staff_of_command.cleared"), true,
-            )
             return InteractionResultHolder.sidedSuccess(stack, false)
         }
 
         val contextStack = if (hand == InteractionHand.MAIN_HAND) player.offhandItem else player.mainHandItem
-        val fired = dispatch(player, level, stack, contextStack, aim = false)
-        if (fired > 0) {
-            player.displayClientMessage(
-                Component.translatable("item.enderkinesis.staff_of_command.fired", fired), true,
-            )
-        }
+        dispatch(player, level, stack, contextStack, aim = false)
         return InteractionResultHolder.sidedSuccess(stack, false)
     }
 
@@ -194,10 +176,7 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
                 val level = player.level()
                 if (level.isClientSide) return@register dev.architectury.event.EventResult.interruptTrue()
                 val typeId = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(entity.type)
-                val added = toggleEntity(stack, entity.uuid, level.dimension().location(), typeId)
-                val msg = if (added) "item.enderkinesis.staff_of_command.added"
-                          else "item.enderkinesis.staff_of_command.removed"
-                player.displayClientMessage(Component.translatable(msg, entity.name), true)
+                toggleEntity(stack, entity.uuid, level.dimension().location(), typeId)
                 dev.architectury.event.EventResult.interruptTrue()
             }
         }
@@ -210,13 +189,6 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
         const val BLOCK_TAG: String = "Block"
         const val TYPE_TAG: String = "Type"
         const val SELECTED_KEY_TAG: String = "SelectedKey"
-
-        /** Wheel keys whose AIM handler emits its own actionbar status —
-         *  [CommandNetwork]'s generic "Aimed N construct(s)" overlay is
-         *  suppressed for these so the device's message survives. */
-        val SELF_MESSAGING_KEYS: Set<String> = setOf(
-            "${org.shipwrights.enderkinesis.EnderkinesisMod.MOD_ID}:ender_astrolabe",
-        )
 
         /** Entity id of the constriliar — the wheel key its entries group under. */
         val CONSTRILIAR_ID: ResourceLocation =
@@ -290,25 +262,26 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
          *  `aim = false` is the right-click "Go To / Trigger" (devices actuate;
          *  constriliars walk). Only entries matching the staff's selected
          *  wheel key fire — block ids and entity type ids share one key space,
-         *  so both lists are scanned against the same key. Returns how many
-         *  devices were reached. */
+         *  so both lists are scanned against the same key. */
         fun dispatch(
             player: Player, level: Level, stack: ItemStack, contextStack: ItemStack, aim: Boolean,
-        ): Int {
+        ) {
             (level as? ServerLevel)?.let { validateEntries(it, stack) }
-            val selectedKey = getSelectedKey(stack) ?: return 0
+            val selectedKey = getSelectedKey(stack) ?: return
             if (selectedKey in StaffBuildKeys.ALL) {
                 if (player is net.minecraft.server.level.ServerPlayer) StaffBuild.handle(player, stack, selectedKey, aim)
-                return 0
+                return
             }
             val currentDim = level.dimension().location()
             val serverLevel = level as? ServerLevel
-            var fired = 0
+            var fired = false
             for (entry in readEntries(stack)) {
                 if (entry.blockId.toString() != selectedKey) continue      // other family
                 if (entry.dim != currentDim) continue                       // other dimension
                 val ship = level.getLoadedShipManagingPos(entry.pos)
                 if (!isReachable(level, entry.pos)) continue  // out of range
+                // A picked-up broomstick waits past the world bounds, and its chunks can still be loaded.
+                if (ship is ServerShip && BroomstickStorage.isStored(ship)) continue
                 val be = level.getBlockEntity(entry.pos)
                 val handled = when {
                     be is Commandable -> {
@@ -326,7 +299,7 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
                 }
                 if (!handled) continue
                 if (serverLevel != null) spawnBlockSpark(serverLevel, entry.pos, ship)
-                fired++
+                fired = true
             }
             if (serverLevel != null) {
                 var gaze: GazeTarget? = null
@@ -384,11 +357,10 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
                         else -> continue
                     }
                     spawnBlockSpark(serverLevel, entity.blockPosition(), null)
-                    fired++
+                    fired = true
                 }
             }
-            if (fired > 0 && serverLevel != null) spawnGazeBeam(serverLevel, player)
-            return fired
+            if (fired && serverLevel != null) spawnGazeBeam(serverLevel, player)
         }
 
         /** [blockId] is stamped at add-time so the wheel (client) and the type
@@ -428,17 +400,11 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
 
         internal fun toggleEntity(
             stack: ItemStack, uuid: java.util.UUID, dim: ResourceLocation, typeId: ResourceLocation,
-        ): Boolean {
+        ) {
             val entries = readEntityEntries(stack).toMutableList()
             val existing = entries.indexOfFirst { it.uuid == uuid && it.dim == dim }
-            val added: Boolean
-            if (existing >= 0) {
-                entries.removeAt(existing); added = false
-            } else {
-                entries.add(EntityEntry(uuid, dim, typeId)); added = true
-            }
+            if (existing >= 0) entries.removeAt(existing) else entries.add(EntityEntry(uuid, dim, typeId))
             writeEntityEntries(stack, entries)
-            return added
         }
 
         /** Where the wielder's gaze lands — the "go there" spot for commanded entities. */
@@ -459,13 +425,14 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
             // The gaze ends at the edge of the loaded area; a server clip loads chunks.
             val reach = serverLevel.loadedRayRange(eye, look, BEAM_GAZE_REACH)
             val end = eye.add(look.scale(reach))
-            val hit = serverLevel.clip(
+            val hit = serverLevel.clipPastRiddenBroomstick(
                 net.minecraft.world.level.ClipContext(
                     eye, end,
                     net.minecraft.world.level.ClipContext.Block.OUTLINE,
                     net.minecraft.world.level.ClipContext.Fluid.NONE,
                     player,
                 ),
+                player,
             )
             val normal = if (hit.type == net.minecraft.world.phys.HitResult.Type.BLOCK) {
                 val d = hit.direction
@@ -492,13 +459,14 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
             val eye = player.getEyePosition(1f)
             val look = player.getViewVector(1f)
             val reach = serverLevel.loadedRayRange(eye, look, BEAM_GAZE_REACH)
-            val wall = serverLevel.clip(
+            val wall = serverLevel.clipPastRiddenBroomstick(
                 net.minecraft.world.level.ClipContext(
                     eye, eye.add(look.scale(reach)),
                     net.minecraft.world.level.ClipContext.Block.COLLIDER,
                     net.minecraft.world.level.ClipContext.Fluid.NONE,
                     player,
                 ),
+                player,
             )
             val end = wall.location
             val sweep = player.boundingBox.expandTowards(end.subtract(eye)).inflate(1.0)
@@ -558,20 +526,14 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
             tag.put(ENTRIES_TAG, list)
         }
 
-        /** Add `(pos, dim)` if absent, remove it if present. Returns `true` when added. */
+        /** Add `(pos, dim)` if absent, remove it if present. */
         private fun togglePosition(
             stack: ItemStack, pos: BlockPos, dim: ResourceLocation, blockId: ResourceLocation,
-        ): Boolean {
+        ) {
             val entries = readEntries(stack).toMutableList()
             val existing = entries.indexOfFirst { it.pos == pos && it.dim == dim }
-            val added: Boolean
-            if (existing >= 0) {
-                entries.removeAt(existing); added = false
-            } else {
-                entries.add(Entry(pos, dim, blockId)); added = true
-            }
+            if (existing >= 0) entries.removeAt(existing) else entries.add(Entry(pos, dim, blockId))
             writeEntries(stack, entries)
-            return added
         }
 
         private fun clearEntries(stack: ItemStack) {
@@ -610,13 +572,14 @@ class StaffOfCommandItem(properties: Properties) : Item(properties) {
             val look = player.getViewVector(1f)
             val reach = serverLevel.loadedRayRange(eye, look, BEAM_GAZE_REACH)
             val end = eye.add(look.scale(reach))
-            val hit = serverLevel.clip(
+            val hit = serverLevel.clipPastRiddenBroomstick(
                 net.minecraft.world.level.ClipContext(
                     eye, end,
                     net.minecraft.world.level.ClipContext.Block.OUTLINE,
                     net.minecraft.world.level.ClipContext.Fluid.NONE,
                     player,
                 ),
+                player,
             )
             val tx = hit.location.x
             val ty = hit.location.y

@@ -1,9 +1,7 @@
 package org.shipwrights.enderkinesis.block
 
-import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
-import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResult
@@ -176,10 +174,10 @@ class OrbOfLinkingBlock(properties: BlockBehaviour.Properties) : Block(propertie
         val itemInOther = player.getItemInHand(otherHand)
         val filteringTome = EKItems.TOME_OF_FILTERING.get()
         if (itemInHand.`is`(filteringTome)) {
-            return applyTomeOfFilteringGesture(level, be, player, itemInOther)
+            return applyTomeOfFilteringGesture(level, be, itemInOther)
         }
         if (itemInOther.`is`(filteringTome)) {
-            return applyTomeOfFilteringGesture(level, be, player, itemInHand)
+            return applyTomeOfFilteringGesture(level, be, itemInHand)
         }
 
         if (itemInHand.`is`(Items.ENCHANTED_BOOK)) {
@@ -188,14 +186,7 @@ class OrbOfLinkingBlock(properties: BlockBehaviour.Properties) : Block(propertie
             val isDisintegrationSend =
                 be.outgoingPeers(DisintegrationTomeOrbBehavior.tomeKind).isNotEmpty()
             if (!isDisintegrationSend) {
-                if (!level.isClientSide) {
-                    player.displayClientMessage(
-                        Component.translatable("item.enderkinesis.orb.book_only_disintegration_send")
-                            .withStyle(ChatFormatting.RED),
-                        true,
-                    )
-                    OrbOfLinkingSounds.play(level, pos, EKSounds.ORB_OF_LINKING_REFUSE)
-                }
+                if (!level.isClientSide) OrbOfLinkingSounds.play(level, pos, EKSounds.ORB_OF_LINKING_REFUSE)
                 return InteractionResult.FAIL
             }
             if (level.isClientSide) return InteractionResult.SUCCESS
@@ -205,10 +196,6 @@ class OrbOfLinkingBlock(properties: BlockBehaviour.Properties) : Block(propertie
             be.setBook(newBook)
             OrbOfLinkingSounds.play(level, pos, EKSounds.ORB_OF_LINKING_BOOK_SET)
             if (!oldBook.isEmpty && !player.addItem(oldBook)) player.drop(oldBook, false)
-            player.displayClientMessage(
-                Component.translatable("item.enderkinesis.orb.book_set").withStyle(ChatFormatting.GRAY),
-                true,
-            )
             return InteractionResult.CONSUME
         }
         if (itemInHand.isEmpty) {
@@ -218,36 +205,23 @@ class OrbOfLinkingBlock(properties: BlockBehaviour.Properties) : Block(propertie
             be.setBook(ItemStack.EMPTY)
             OrbOfLinkingSounds.play(level, pos, EKSounds.ORB_OF_LINKING_BOOK_RELEASE)
             if (!player.addItem(book)) player.drop(book, false)
-            player.displayClientMessage(
-                Component.translatable("item.enderkinesis.orb.book_released").withStyle(ChatFormatting.GRAY),
-                true,
-            )
             return InteractionResult.CONSUME
         }
         return super.use(state, level, pos, player, hand, hit)
     }
 
-    /** Stamp the orb's filter to [filterTarget] and notify the player.
+    /** Stamp the orb's filter to [filterTarget].
      *  No link-state guard — the Tome of Filtering is explicitly
      *  intended to work on every orb, including idle / unlinked ones,
      *  so the player can pre-configure a filter before wiring the orb
      *  into a network. */
     private fun applyTomeOfFilteringGesture(
-        level: Level, be: OrbOfLinkingBlockEntity, player: Player, filterTarget: ItemStack,
+        level: Level, be: OrbOfLinkingBlockEntity, filterTarget: ItemStack,
     ): InteractionResult {
         if (level.isClientSide) return InteractionResult.sidedSuccess(true)
         be.setFilter(filterTarget)
         val sound = if (filterTarget.isEmpty) EKSounds.ORB_OF_LINKING_FILTER_CLEAR else EKSounds.ORB_OF_LINKING_FILTER_SET
         OrbOfLinkingSounds.play(level, be.blockPos, sound)
-        val msg: Component = if (filterTarget.isEmpty) {
-            Component.translatable("item.enderkinesis.tome_of_filtering.cleared")
-        } else {
-            Component.translatable("item.enderkinesis.tome_of_filtering.set", filterTarget.hoverName)
-        }
-        player.displayClientMessage(
-            (msg as net.minecraft.network.chat.MutableComponent).withStyle(ChatFormatting.GRAY),
-            true,
-        )
         return InteractionResult.CONSUME
     }
 

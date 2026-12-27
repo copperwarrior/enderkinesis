@@ -18,7 +18,6 @@ import org.shipwrights.enderkinesis.item.TomePulseProfiles
 class TomeOfVentriloquismItem(properties: Properties) : LinkingTomeItem(properties) {
 
     override val tomeKind: ResourceLocation = VentriloquismTomeOrbBehavior.tomeKind
-    override val langPrefix: String = "item.enderkinesis.tome_of_ventriloquism"
 
     override fun writtenBook(stack: ItemStack): ItemStack =
         TomeLore.fromSselithBook("Tome of Ventriloquism", "The Linker", "tome_of_ventriloquism")

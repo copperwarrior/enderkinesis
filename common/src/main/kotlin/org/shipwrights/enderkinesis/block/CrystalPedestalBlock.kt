@@ -13,7 +13,6 @@ import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.StateDefinition
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.phys.shapes.CollisionContext
-import net.minecraft.world.phys.shapes.Shapes
 import net.minecraft.world.phys.shapes.VoxelShape
 import org.joml.Vector3d
 import org.shipwrights.enderkinesis.body.GamylanCagePedestals
@@ -203,18 +202,7 @@ class CrystalPedestalBlock(properties: BlockBehaviour.Properties) : Block(proper
         private const val FIREFLY_JITTER_XZ: Double = 0.75
         private const val FIREFLY_JITTER_Y: Double = 0.5
 
-        /** Union of the eight boxes in `models/block/crystal_pedestal.json`.
-         *  Base slab + top slab + two 2-thick crossbeams through the neck +
-         *  four small prongs jutting outward from the top slab. */
-        private val SHAPE: VoxelShape = Shapes.or(
-            Block.box(1.0, 0.0, 1.0, 15.0, 2.0, 15.0),
-            Block.box(1.0, 12.0, 1.0, 15.0, 14.0, 15.0),
-            Block.box(7.0, 2.0, 3.0, 9.0, 12.0, 13.0),
-            Block.box(3.0, 2.0, 7.0, 13.0, 12.0, 9.0),
-            Block.box(0.0, 13.0, 7.0, 2.0, 16.0, 9.0),
-            Block.box(14.0, 13.0, 7.0, 16.0, 16.0, 9.0),
-            Block.box(7.0, 13.0, 14.0, 9.0, 16.0, 16.0),
-            Block.box(7.0, 13.0, 0.0, 9.0, 16.0, 2.0),
-        )
+        // One box: VS2 makes a block with more boxes a full cube.
+        internal val SHAPE: VoxelShape = Block.box(1.0, 0.0, 1.0, 15.0, 14.0, 15.0)
     }
 }

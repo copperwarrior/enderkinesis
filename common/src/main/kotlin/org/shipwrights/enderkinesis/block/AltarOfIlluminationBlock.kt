@@ -37,7 +37,6 @@ import org.shipwrights.enderkinesis.item.UlderShardItem
 import org.shipwrights.enderkinesis.registry.EKItems
 import org.shipwrights.enderkinesis.registry.EKSounds
 import org.shipwrights.enderkinesis.spell.Inscription
-import org.shipwrights.enderkinesis.spell.Spell
 
 class AltarOfIlluminationBlock(properties: Properties) : BaseEntityBlock(properties) {
 
@@ -75,7 +74,8 @@ class AltarOfIlluminationBlock(properties: Properties) : BaseEntityBlock(propert
             held.isEmpty && hand == InteractionHand.MAIN_HAND && !altar.ready.isEmpty -> Action.TAKE
             // Only when the off hand has nothing to do here, so it still gets its turn.
             held.isEmpty && hand == InteractionHand.MAIN_HAND && !usable(player.offhandItem, state, altar) ->
-                if (altar.hasTakeableShard) Action.TAKE_SHARD else Action.READOUT
+                // A pass would let the off hand place its block against the altar.
+                if (altar.hasTakeableShard) Action.TAKE_SHARD else Action.NOTHING
             else -> return InteractionResult.PASS
         }
         if (level.isClientSide) return InteractionResult.SUCCESS
@@ -86,12 +86,12 @@ class AltarOfIlluminationBlock(properties: Properties) : BaseEntityBlock(propert
             Action.FINISH -> finish(state, level, pos, player, altar)
             Action.TAKE -> take(level, pos, player, altar)
             Action.TAKE_SHARD -> takeShard(level, pos, player, altar)
-            Action.READOUT -> inkReadout(player, state.getValue(INK))
+            Action.NOTHING -> Unit
         }
         return InteractionResult.CONSUME
     }
 
-    private enum class Action { BLANK, INK, INSCRIBE, FINISH, TAKE, TAKE_SHARD, READOUT }
+    private enum class Action { BLANK, INK, INSCRIBE, FINISH, TAKE, TAKE_SHARD, NOTHING }
 
     private fun usable(stack: ItemStack, state: BlockState, altar: AltarOfIlluminationBlockEntity): Boolean =
         (stack.`is`(PAPER_TAG) && !altar.hasScroll) ||
@@ -111,7 +111,6 @@ class AltarOfIlluminationBlock(properties: Properties) : BaseEntityBlock(propert
         player.setItemInHand(hand, ItemUtils.createFilledResult(player.getItemInHand(hand), player, ItemStack(Items.GLASS_BOTTLE)))
         level.playSound(null, pos, EKSounds.ICHAERIC_INK_JAR_POUR.get(), SoundSource.BLOCKS, 1f, 0.9f + 0.04f * ink)
         level.gameEvent(player, GameEvent.BLOCK_CHANGE, pos)
-        inkReadout(player, ink)
     }
 
     private fun inscribe(
@@ -120,39 +119,32 @@ class AltarOfIlluminationBlock(properties: Properties) : BaseEntityBlock(propert
     ) {
         val outcome = altar.inscribe(shard.element)
         if (outcome == null) {
-            player.displayClientMessage(Component.translatable(FULL_KEY, Inscription.MAX_GLYPHS), true)
+            player.displayClientMessage(Component.translatable(FULL_KEY), true)
             return
         }
         if (!player.abilities.instabuild) held.shrink(1)
         level.gameEvent(player, GameEvent.BLOCK_CHANGE, pos)
         when (outcome) {
-            is Inscription.Outcome.Annihilated -> {
-                play(level, pos, EKSounds.ALTAR_OF_ILLUMINATION_ANNIHILATE)
-                player.displayClientMessage(
-                    Component.translatable(ANNIHILATED_KEY, shard.element.displayName(), outcome.hit.displayName()), true,
-                )
-            }
+            is Inscription.Outcome.Annihilated -> play(level, pos, EKSounds.ALTAR_OF_ILLUMINATION_ANNIHILATE)
             is Inscription.Outcome.Fused -> play(level, pos, EKSounds.ALTAR_OF_ILLUMINATION_FUSE)
             Inscription.Outcome.Inscribed -> play(level, pos, EKSounds.ALTAR_OF_ILLUMINATION_INSCRIBE)
         }
     }
 
     private fun finish(state: BlockState, level: Level, pos: BlockPos, player: Player, altar: AltarOfIlluminationBlockEntity) {
+        if (!altar.ready.isEmpty) return
         val ink = state.getValue(INK)
         when {
-            !altar.ready.isEmpty -> player.displayClientMessage(Component.translatable(WAITING_KEY), true)
             !altar.hasScroll -> player.displayClientMessage(Component.translatable(NO_SCROLL_KEY), true)
             altar.glyphs.isEmpty() -> player.displayClientMessage(Component.translatable(EMPTY_KEY), true)
             ink == 0 -> player.displayClientMessage(Component.translatable(NO_INK_KEY), true)
             else -> {
-                val name = Spell(altar.glyphs).name()?.toComponent()
                 val glyphs = altar.glyphs.size
                 altar.finish(ink)
                 // The bottle goes when the scroll rises out of the ink.
                 level.scheduleTick(pos, this, AltarOfIlluminationBlockEntity.riseTicks(glyphs))
                 play(level, pos, EKSounds.ALTAR_OF_ILLUMINATION_FINISH)
                 level.gameEvent(player, GameEvent.BLOCK_CHANGE, pos)
-                if (name != null) player.displayClientMessage(Component.translatable(FINISHED_KEY, name), true)
             }
         }
     }
@@ -183,10 +175,6 @@ class AltarOfIlluminationBlock(properties: Properties) : BaseEntityBlock(propert
         if (altar.takeInkDrop()) level.setBlock(pos, state.setValue(INK, (state.getValue(INK) - 1).coerceAtLeast(0)), UPDATE_ALL)
     }
 
-    private fun inkReadout(player: Player, ink: Int) {
-        player.displayClientMessage(Component.translatable(IchaericInkJarBlock.CONTENTS_KEY, ink, MAX_INK), true)
-    }
-
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION") // Forced by vanilla 1.20.1.
     override fun onRemove(state: BlockState, level: Level, pos: BlockPos, newState: BlockState, movedByPiston: Boolean) {
         if (!state.`is`(newState.block)) {
@@ -210,11 +198,8 @@ class AltarOfIlluminationBlock(properties: Properties) : BaseEntityBlock(propert
 
         const val NO_SCROLL_KEY = "message.enderkinesis.altar_of_illumination.no_scroll"
         const val FULL_KEY = "message.enderkinesis.altar_of_illumination.full"
-        const val ANNIHILATED_KEY = "message.enderkinesis.altar_of_illumination.annihilated"
         const val EMPTY_KEY = "message.enderkinesis.altar_of_illumination.empty"
         const val NO_INK_KEY = "message.enderkinesis.altar_of_illumination.no_ink"
-        const val FINISHED_KEY = "message.enderkinesis.altar_of_illumination.finished"
-        const val WAITING_KEY = "message.enderkinesis.altar_of_illumination.waiting"
 
         private val SHAPE: VoxelShape = Shapes.or(
             box(0.0, 0.0, 0.0, 16.0, 2.0, 16.0),

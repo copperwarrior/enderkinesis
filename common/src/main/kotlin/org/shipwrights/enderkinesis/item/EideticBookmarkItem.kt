@@ -47,7 +47,6 @@ class EideticBookmarkItem(properties: Properties) : Item(properties) {
         if (player is ServerPlayer) {
             // Built on the server from the player's parallel, so a client cannot write its own text.
             context.itemInHand.getOrCreateTag().putString(TAG, BookshelfPage.text(pos.x, pos.y, pos.z, SselithParallel.get(player)))
-            player.displayClientMessage(Component.translatable(SAVED_KEY), true)
             playAt(player, EKSounds.EIDETIC_BOOKMARK_SAVE.get())
         }
         return InteractionResult.sidedSuccess(level.isClientSide)
@@ -154,7 +153,6 @@ class EideticBookmarkItem(properties: Properties) : Item(properties) {
     }
 
     companion object {
-        const val SAVED_KEY = "message.enderkinesis.eidetic_bookmark.saved"
         private const val UNWITNESSED_KEY = "message.enderkinesis.eidetic_bookmark.unwitnessed"
 
         // Twice a bow's full draw.

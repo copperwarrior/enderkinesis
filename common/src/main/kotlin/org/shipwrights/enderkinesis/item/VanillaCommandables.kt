@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.item
 
-import dev.architectury.event.events.common.TickEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.resources.ResourceKey
 import net.minecraft.server.level.ServerLevel
@@ -23,6 +22,7 @@ import net.minecraft.world.level.block.piston.PistonBaseBlock
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.level.gameevent.GameEvent
+import org.shipwrights.enderkinesis.util.onServerLevelPostTick
 
 /** Staff-of-Command handlers for vanilla blocks with no [org.shipwrights.enderkinesis.blockentity.Commandable]
  *  block entity. One `when`-dispatch per gesture; [supports] gates what the
@@ -60,8 +60,8 @@ object VanillaCommandables {
     }
 
     fun init() {
-        TickEvent.SERVER_LEVEL_POST.register { level ->
-            if (pistonPulses.isEmpty()) return@register
+        onServerLevelPostTick { level ->
+            if (pistonPulses.isEmpty()) return@onServerLevelPostTick
             val now = level.gameTime
             val it = pistonPulses.iterator()
             while (it.hasNext()) {

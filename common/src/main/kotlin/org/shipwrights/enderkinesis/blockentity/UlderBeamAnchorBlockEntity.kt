@@ -26,15 +26,15 @@ class UlderBeamAnchorBlockEntity(pos: BlockPos, state: BlockState) :
 
     fun boundOrbs(): Set<BlockPos> = orbs
 
-    /** Binds the orb at [orbPos] to this anchor, next to any orbs bound already. Null on success. */
-    fun claim(level: ServerLevel, orbPos: BlockPos): Refusal? {
-        val orb = level.getBlockEntity(orbPos) as? OrbOfLinkingBlockEntity ?: return Refusal.ORB_MISSING
-        val orbCentre = orb.worldCenter() ?: return Refusal.ORB_MISSING
-        if (!inRange(level, orbCentre, this)) return Refusal.TOO_FAR
-        if (orbPos !in orbs && orbs.size >= MAX_ORBS) return Refusal.ANCHOR_FULL
-        if (!orb.addAnchor(level, blockPos)) return Refusal.TOO_MANY
+    /** Binds the orb at [orbPos] to this anchor, next to any orbs bound already. False when the orb is gone, too far, or either list is full. */
+    fun claim(level: ServerLevel, orbPos: BlockPos): Boolean {
+        val orb = level.getBlockEntity(orbPos) as? OrbOfLinkingBlockEntity ?: return false
+        val orbCentre = orb.worldCenter() ?: return false
+        if (!inRange(level, orbCentre, this)) return false
+        if (orbPos !in orbs && orbs.size >= MAX_ORBS) return false
+        if (!orb.addAnchor(level, blockPos)) return false
         if (orbs.add(orbPos)) setChanged()
-        return null
+        return true
     }
 
     /** Removes this anchor from the list of each bound orb. */
@@ -71,13 +71,6 @@ class UlderBeamAnchorBlockEntity(pos: BlockPos, state: BlockState) :
         orbs.clear()
         val list = tag.getList("Orbs", Tag.TAG_COMPOUND.toInt())
         for (i in 0 until minOf(list.size, MAX_ORBS)) orbs.add(NbtUtils.readBlockPos(list.getCompound(i)))
-    }
-
-    enum class Refusal(val langSuffix: String, val limit: Int?) {
-        ORB_MISSING("orb_missing", null),
-        TOO_FAR("too_far", OrbOfLinkingBlockEntity.MAX_LINK_DISTANCE.toInt()),
-        TOO_MANY("too_many", OrbOfLinkingBlockEntity.MAX_ANCHORS),
-        ANCHOR_FULL("anchor_full", MAX_ORBS),
     }
 
     companion object {

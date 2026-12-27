@@ -135,12 +135,11 @@ class VoidHookBlock(properties: BlockBehaviour.Properties) : Block(properties), 
         // Up-facing boxes in pixels: minX, minY, minZ, maxX, maxY, maxZ.
         private val UP_BOXES: List<FloatArray> = listOf(
             floatArrayOf(0f, 0f, 0f, 16f, 2f, 16f),
-            floatArrayOf(2f, 2f, 2f, 14f, 4f, 14f),
             floatArrayOf(6f, 4f, 3f, 10f, 16f, 9f),
             floatArrayOf(6.5f, 11f, 9f, 9.5f, 16f, 13f),
         )
 
-        private val SHAPES: Map<Direction, VoxelShape> =
+        internal val SHAPES: Map<Direction, VoxelShape> =
             EnumMap<Direction, VoxelShape>(Direction::class.java).apply {
                 for (facing in Direction.entries) put(facing, shapeFor(modelRotation(facing)))
             }

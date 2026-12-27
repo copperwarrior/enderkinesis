@@ -1,15 +1,8 @@
 package org.shipwrights.enderkinesis.item
 
-import net.minecraft.ChatFormatting
-import net.minecraft.network.chat.Component
-import net.minecraft.network.chat.MutableComponent
-import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResult
-import net.minecraft.world.entity.player.Player
 import net.minecraft.world.item.ItemStack
-import net.minecraft.world.item.TooltipFlag
 import net.minecraft.world.item.context.UseOnContext
-import net.minecraft.world.level.Level
 import org.shipwrights.enderkinesis.blockentity.OrbOfLinkingBlockEntity
 import org.shipwrights.enderkinesis.registry.EKBlocks
 
@@ -70,18 +63,5 @@ class TomeOfFilteringItem(properties: Properties) : TomeItem(properties) {
         val state = context.level.getBlockState(context.clickedPos)
         if (state.block === EKBlocks.ORB_OF_LINKING.get()) return InteractionResult.PASS
         return super.useOn(context)
-    }
-
-    override fun appendHoverText(
-        stack: ItemStack, level: Level?, tooltip: MutableList<Component>, flag: TooltipFlag,
-    ) {
-        tooltip.add(
-            Component.translatable("item.enderkinesis.tome_of_filtering.tooltip.set")
-                .withStyle(ChatFormatting.DARK_GRAY),
-        )
-        tooltip.add(
-            Component.translatable("item.enderkinesis.tome_of_filtering.tooltip.clear")
-                .withStyle(ChatFormatting.DARK_GRAY),
-        )
     }
 }

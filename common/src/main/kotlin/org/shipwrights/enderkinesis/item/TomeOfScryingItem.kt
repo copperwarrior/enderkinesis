@@ -5,9 +5,7 @@ import net.minecraft.network.chat.Component
 import net.minecraft.sounds.SoundSource
 import net.minecraft.world.InteractionResult
 import net.minecraft.world.item.ItemStack
-import net.minecraft.world.item.TooltipFlag
 import net.minecraft.world.item.context.UseOnContext
-import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Block
 import org.shipwrights.enderkinesis.block.OrbOfLinkingBlock
 import org.shipwrights.enderkinesis.blockentity.OrbOfLinkingBlockEntity
@@ -67,24 +65,6 @@ class TomeOfScryingItem(properties: Properties) : TomeItem(properties) {
         if (!player.abilities.instabuild) {
             context.itemInHand.shrink(1)
         }
-        player.displayClientMessage(
-            Component.translatable("item.enderkinesis.tome_of_scrying.converted")
-                .withStyle(ChatFormatting.GRAY),
-            true,
-        )
         return InteractionResult.CONSUME
-    }
-
-    override fun appendHoverText(
-        stack: ItemStack, level: Level?, tooltip: MutableList<Component>, flag: TooltipFlag,
-    ) {
-        tooltip.add(
-            Component.translatable("item.enderkinesis.tome_of_scrying.tooltip.use")
-                .withStyle(ChatFormatting.GRAY),
-        )
-        tooltip.add(
-            Component.translatable("item.enderkinesis.tome_of_scrying.tooltip.chunkloader")
-                .withStyle(ChatFormatting.GOLD),
-        )
     }
 }

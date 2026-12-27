@@ -65,6 +65,7 @@ object SpellScreen {
     /** Call with `GameRenderer.bobHurt`. A roll about the screen centre keeps the crosshair on the target. */
     @JvmStatic
     fun roll(pose: PoseStack, partialTick: Float) {
+        YgannMadnessHeadache.roll(pose, partialTick)
         if (sag < 0.001f) return
         val sway = sin(SpellClock.hand(partialTick) * 0.04).toFloat()
         pose.mulPose(Axis.ZP.rotationDegrees((SAG_ROLL + SAG_SWAY * sway) * sag))
@@ -75,6 +76,7 @@ object SpellScreen {
     fun beforeHand() {
         val mc = Minecraft.getInstance()
         mc.level?.let { SpellCubeFx.renderWorld(SpellClock.time(it, mc.frameTime)) }
+        YgannWrongLightning.render(mc.frameTime)
     }
 
     /** Call after the level and the hand. */
@@ -84,6 +86,7 @@ object SpellScreen {
         // Cube effects go first, so that Hollowed drains them too.
         mc.level?.let { SpellCubeFx.render(SpellClock.time(it, mc.frameTime)) }
         DrakeSicknessClient.render()
+        YgannMadnessHeadache.render(mc.frameTime)
         if (hollowed < 0.005f) return
         val loaded = ensureLoaded(mc) ?: return
         val strength = hollowed

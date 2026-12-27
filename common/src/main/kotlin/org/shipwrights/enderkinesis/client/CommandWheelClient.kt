@@ -18,6 +18,7 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import org.shipwrights.enderkinesis.entity.RaisedSkeletonEntity
 import org.shipwrights.enderkinesis.item.CommandNetwork
+import org.shipwrights.enderkinesis.item.StaffBuild
 import org.shipwrights.enderkinesis.item.StaffBuildKeys
 import org.shipwrights.enderkinesis.item.StaffOfCommandItem
 import org.shipwrights.enderkinesis.item.heldCommandStaff
@@ -212,9 +213,10 @@ object CommandWheelClient {
         val tw = mc.font.width(name)
         gfx.drawString(mc.font, name, centreX - 8 - tw, centreY + 4, 0xFFFFFFFF.toInt(), true)
         if (keys[target] == StaffBuildKeys.MARK || keys[target] == StaffBuildKeys.SAVE) {
-            val box = StaffBuildClient.view(staff).capture?.box()
+            val capture = StaffBuildClient.view(staff).capture
+            val box = capture?.box()
             val detail = if (box == null) {
-                Component.translatable("item.enderkinesis.staff_of_command.build.no_box")
+                StaffBuild.noBoxThought(capture?.corners ?: 0)
             } else {
                 Component.translatable(
                     "item.enderkinesis.staff_of_command.build.box_line", box.xSpan, box.ySpan, box.zSpan,

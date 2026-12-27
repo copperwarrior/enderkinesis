@@ -1,7 +1,6 @@
 package org.shipwrights.enderkinesis.item
 
 import dev.architectury.networking.NetworkManager
-import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerPlayer
 import org.shipwrights.enderkinesis.EnderkinesisMod
@@ -37,18 +36,7 @@ object CommandNetwork {
                 // command's context parameter, mirroring the right-click path.
                 val staff = player.mainHandItem
                 if (staff.item != EKItems.STAFF_OF_COMMAND.get()) return@queue
-                val selectedKey = StaffOfCommandItem.getSelectedKey(staff)
-                val fired = StaffOfCommandItem.dispatch(
-                    player, player.serverLevel(), staff, player.offhandItem, aim = true,
-                )
-                // Devices whose aim shows its OWN actionbar status (the
-                // astrolabe's destination line) keep it — the generic
-                // "Aimed N" overlay would land after theirs and clobber it.
-                if (fired > 0 && selectedKey !in StaffOfCommandItem.SELF_MESSAGING_KEYS) {
-                    player.displayClientMessage(
-                        Component.translatable("item.enderkinesis.staff_of_command.aimed", fired), true,
-                    )
-                }
+                StaffOfCommandItem.dispatch(player, player.serverLevel(), staff, player.offhandItem, aim = true)
             }
         }
     }

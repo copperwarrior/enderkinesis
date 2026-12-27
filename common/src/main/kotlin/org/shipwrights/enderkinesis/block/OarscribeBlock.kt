@@ -3,7 +3,6 @@ package org.shipwrights.enderkinesis.block
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.sounds.SoundSource
-import net.minecraft.network.chat.Component
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.ItemUtils
 import net.minecraft.world.item.Items
@@ -110,21 +109,11 @@ class OarscribeBlock(properties: Properties) : FaceAttachedHorizontalDirectional
                 Triple(OarscribeBlockEntity.INK_PER_BOTTLE, Items.GLASS_BOTTLE, EKSounds.ICHAERIC_INK_JAR_POUR.get())
             else -> return InteractionResult.PASS
         }
-        if (oarscribe.inkSpace < amount) {
-            showInk(player, oarscribe)
-            return InteractionResult.CONSUME
-        }
+        if (oarscribe.inkSpace < amount) return InteractionResult.CONSUME
         oarscribe.fillInk(amount)
         player.setItemInHand(hand, ItemUtils.createFilledResult(held, player, ItemStack(empty)))
         level.playSound(null, pos, sound, SoundSource.BLOCKS, 1f, 1f)
-        showInk(player, oarscribe)
         return InteractionResult.CONSUME
-    }
-
-    private fun showInk(player: Player, oarscribe: OarscribeBlockEntity) {
-        val bottles = "%.1f".format(oarscribe.ink.toDouble() / OarscribeBlockEntity.INK_PER_BOTTLE)
-        val capacity = OarscribeBlockEntity.INK_CAPACITY / OarscribeBlockEntity.INK_PER_BOTTLE
-        player.displayClientMessage(Component.translatable(IchaericInkJarBlock.CONTENTS_KEY, bottles, capacity), true)
     }
 
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION") // Forced by vanilla 1.20.1.
@@ -161,12 +150,13 @@ class OarscribeBlock(properties: Properties) : FaceAttachedHorizontalDirectional
         // Model elements on the floor. The model has the same shape from all four sides.
         private val FLOOR_BOXES = listOf(
             doubleArrayOf(0.0, 0.0, 0.0, 16.0, 2.0, 16.0),
-            doubleArrayOf(4.0, 2.0, 4.0, 12.0, 3.0, 12.0),
             doubleArrayOf(6.0, 3.0, 6.0, 10.0, 10.25, 10.0),
         )
 
-        private fun shapeFor(state: BlockState): VoxelShape =
-            FLOOR_BOXES.fold(Shapes.empty()) { shape, b -> Shapes.or(shape, mount(b, up(state))) }
+        private fun shapeFor(state: BlockState): VoxelShape = shapeForUp(up(state))
+
+        internal fun shapeForUp(up: Direction): VoxelShape =
+            FLOOR_BOXES.fold(Shapes.empty()) { shape, b -> Shapes.or(shape, mount(b, up)) }
 
         private fun mount(b: DoubleArray, up: Direction): VoxelShape {
             val (x1, y1, z1, x2, y2) = b

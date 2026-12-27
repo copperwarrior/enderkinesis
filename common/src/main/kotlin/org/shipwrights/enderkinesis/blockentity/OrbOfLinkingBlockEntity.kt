@@ -26,9 +26,12 @@ import org.shipwrights.enderkinesis.item.TomeOrbBehavior
 import org.shipwrights.enderkinesis.item.TomeOrbBehaviors
 import org.shipwrights.enderkinesis.registry.EKBlockEntities
 import org.shipwrights.enderkinesis.registry.EKSounds
+import org.shipwrights.enderkinesis.teleport.DimensionJump
+import org.shipwrights.enderkinesis.teleport.DimensionJumpListener
 import org.shipwrights.enderkinesis.util.ShipBlockMove
 import org.shipwrights.enderkinesis.util.ShipMoveListener
 import org.shipwrights.enderkinesis.util.SavedJoints
+import org.shipwrights.enderkinesis.util.retireJoint
 import org.valkyrienskies.core.internal.joints.VSJoint
 import org.valkyrienskies.core.internal.joints.VSJointPose
 import org.valkyrienskies.mod.common.ValkyrienSkiesMod
@@ -36,6 +39,7 @@ import org.valkyrienskies.mod.common.executeOrSchedule
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.getShipManagingPos
 import org.valkyrienskies.mod.common.isBlockInShipyard
+import org.valkyrienskies.mod.common.shipObjectWorld
 
 /**
  * Block-entity backing an [OrbOfLinkingBlock]. The orb is a **generic substrate** for the
@@ -353,7 +357,15 @@ class OrbOfLinkingBlockEntity(pos: BlockPos, state: BlockState) :
             anchors[i] = move.mapBlock(anchors[i])
             anchorsMoved = true
         }
+        if (move.isShift) followShift(move)
         if (outgoingMoved || incomingMoved || anchorsMoved) sync()
+    }
+
+    /** A split releases the joints and clears their bodies; a shift keeps both, so the saved poses and flights must follow. */
+    private fun followShift(move: ShipBlockMove) {
+        for (data in outgoing.values) SavedJoints.followShift(data.metadata, move)
+        for (state in tomeStates.values) (state as? ItemMoverTomeOrbBehavior.MoverState)?.followShift(move)
+        setChanged()
     }
 
     private fun followMovedPeers(links: MutableMap<LinkKey, LinkData>, move: ShipBlockMove): Boolean {
@@ -477,7 +489,7 @@ class OrbOfLinkingBlockEntity(pos: BlockPos, state: BlockState) :
         gtpa.addJoint(joint.serialized(), 0) { id: Int ->
             level.executeOrSchedule {
                 if (!isJointPending(tomeKind, peerPos) || !hasOutgoingLink(tomeKind, peerPos)) {
-                    gtpa.removeJoint(id)
+                    level.retireJoint(id)
                     clearJointPending(tomeKind, peerPos)
                 } else {
                     setJointId(tomeKind, peerPos, id)
@@ -752,6 +764,43 @@ class OrbOfLinkingBlockEntity(pos: BlockPos, state: BlockState) :
         if (l.isClientSide) OrbOfLinkingClientRegistry.unregister(l, this)
     }
 
+    /** Each link between this orb and an orb that does not jump with it snaps, as on an unlink. */
+    private fun snapLinksLeaving(level: ServerLevel, jump: DimensionJump) {
+        var snapped = false
+        for (key in outgoing.keys.toList()) {
+            if (!jump.movesPos(key.peerPos) && removeOutgoingLink(level, key.tomeKind, key.peerPos)) snapped = true
+        }
+        for (key in incoming.keys.toList()) {
+            if (jump.movesPos(key.peerPos)) continue
+            val sender = level.getBlockEntity(key.peerPos) as? OrbOfLinkingBlockEntity
+            if (sender != null && sender.removeOutgoingLink(level, key.tomeKind, blockPos)) {
+                snapped = true
+            } else if (incoming.remove(key) != null) {
+                linksChanged()
+                snapped = true
+            }
+        }
+        if (!snapped) return
+        OrbOfLinkingSounds.play(level, blockPos, EKSounds.ORB_OF_LINKING_SNAP)
+        sync()
+    }
+
+    /** A link cannot reach across dimensions, so the links that leave a jump group snap before the jump. */
+    object JumpLinks : DimensionJumpListener {
+        override fun beforeJump(jump: DimensionJump) {
+            val level = jump.source
+            val orbs = ArrayList<OrbOfLinkingBlockEntity>()
+            for (id in jump.shipIds) {
+                val ship = level.shipObjectWorld.allShips.getById(id) ?: continue
+                ship.activeChunksSet.forEach { cx, cz ->
+                    val chunk = level.chunkSource.getChunkNow(cx, cz) ?: return@forEach
+                    for (be in chunk.blockEntities.values) if (be is OrbOfLinkingBlockEntity) orbs.add(be)
+                }
+            }
+            for (orb in orbs) orb.snapLinksLeaving(level, jump)
+        }
+    }
+
     // --- Types ---
 
     /** Composite key — a link is uniquely identified by its tome and its peer position. */
@@ -785,7 +834,7 @@ class OrbOfLinkingBlockEntity(pos: BlockPos, state: BlockState) :
         }
 
         private fun releaseJoint(level: ServerLevel, data: LinkData) {
-            if (data.jointId >= 0) ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId).removeJoint(data.jointId)
+            level.retireJoint(data.jointId)
             data.jointId = -1
             data.jointPending = false
         }

@@ -17,7 +17,6 @@ import org.shipwrights.enderkinesis.item.TomePulseProfiles
 class TomeOfSignalItem(properties: Properties) : LinkingTomeItem(properties) {
 
     override val tomeKind: ResourceLocation = SignalTomeOrbBehavior.tomeKind
-    override val langPrefix: String = "item.enderkinesis.tome_of_signal"
 
     override fun writtenBook(stack: ItemStack): ItemStack =
         TomeLore.fromSselithBook("Tome of Signal", "The Linker", "tome_of_signal")

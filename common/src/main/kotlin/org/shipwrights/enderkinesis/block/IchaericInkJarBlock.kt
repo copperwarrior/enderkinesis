@@ -3,7 +3,6 @@ package org.shipwrights.enderkinesis.block
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
-import net.minecraft.network.chat.Component
 import net.minecraft.sounds.SoundEvent
 import net.minecraft.sounds.SoundSource
 import net.minecraft.util.RandomSource
@@ -15,7 +14,6 @@ import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.ItemUtils
 import net.minecraft.world.item.Items
-import net.minecraft.world.item.TooltipFlag
 import net.minecraft.world.item.context.BlockPlaceContext
 import net.minecraft.world.level.BlockGetter
 import net.minecraft.world.level.Level
@@ -93,14 +91,7 @@ class IchaericInkJarBlock(properties: Properties) : Block(properties) {
         player.setItemInHand(hand, ItemUtils.createFilledResult(player.getItemInHand(hand), player, ItemStack(returned)))
         level.playSound(null, pos, sound.get(), SoundSource.BLOCKS, 1f, 0.9f + 0.04f * bottles)
         level.gameEvent(player, GameEvent.BLOCK_CHANGE, pos)
-        player.displayClientMessage(Component.translatable(CONTENTS_KEY, bottles, MAX_BOTTLES), true)
         return InteractionResult.CONSUME
-    }
-
-    override fun appendHoverText(
-        stack: ItemStack, level: BlockGetter?, tooltip: MutableList<Component>, flag: TooltipFlag,
-    ) {
-        tooltip.add(Component.translatable(CONTENTS_KEY, bottlesOf(stack), MAX_BOTTLES))
     }
 
     override fun getCloneItemStack(level: BlockGetter, pos: BlockPos, state: BlockState): ItemStack =
@@ -108,7 +99,6 @@ class IchaericInkJarBlock(properties: Properties) : Block(properties) {
 
     companion object {
         const val MAX_BOTTLES = 6
-        const val CONTENTS_KEY = "message.enderkinesis.ichaeric_ink_jar.contents"
         val BOTTLES: IntegerProperty = IntegerProperty.create("bottles", 0, MAX_BOTTLES)
         val OPEN: BooleanProperty = BooleanProperty.create("open")
 

@@ -48,22 +48,10 @@ class SselithLanternBlock(properties: Properties) : StandingLanternBlock(propert
     }
 
     companion object {
-        /** Multi-box union matching every distinct element in the lantern's
-         *  Blockbench model, so the outline / collision / particle-avoidance
-         *  shape reflects what the player actually sees. Per-element extents
-         *  (in block-local 1/16-voxel coords, copied from the model JSON):
-         *   - base plate: x∈[4,12], y∈[0,1],   z∈[4,12]
-         *   - column:     x∈[7,9],  y∈[1,5],   z∈[7,9]   (thin riser to body)
-         *   - main body:  x∈[5,11], y∈[5,12],  z∈[5,11]  (the glass cube)
-         *   - top plate:  x∈[2,14], y∈[11,13], z∈[2,14]  (the wide skirt)
-         *   - cap:        x∈[4,12], y∈[13,15], z∈[4,12]
-         */
-        private val SHAPE: VoxelShape = Shapes.or(
-            Block.box(4.0, 0.0, 4.0, 12.0, 1.0, 12.0),
-            Block.box(7.0, 1.0, 7.0, 9.0, 5.0, 9.0),
-            Block.box(5.0, 5.0, 5.0, 11.0, 12.0, 11.0),
+        // Body and top plate only: VS2 makes a block with more boxes a full cube.
+        internal val SHAPE: VoxelShape = Shapes.or(
+            Block.box(5.0, 0.0, 5.0, 11.0, 12.0, 11.0),
             Block.box(2.0, 11.0, 2.0, 14.0, 13.0, 14.0),
-            Block.box(4.0, 13.0, 4.0, 12.0, 15.0, 12.0),
         )
 
         /** 1-in-N roll per animate-tick visit. The engine selects ~667 random

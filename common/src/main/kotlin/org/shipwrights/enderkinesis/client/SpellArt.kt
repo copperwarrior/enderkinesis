@@ -35,7 +35,10 @@ object SpellArt {
     /** [name] is a path in `textures/particle`, for example `"flame"`. */
     fun particle(name: String): Sprite = particles.getOrPut(name) { atlas(PARTICLE_ATLAS, ResourceLocation(name)) }
 
-    fun glyph(i: Int): Sprite = particle(GLYPH_NAMES[Math.floorMod(i, GLYPHS)])
+    fun glyph(i: Int): Sprite = particle(glyphName(i))
+
+    /** Particle texture path of glyph [i], for example `"sga_a"`. */
+    fun glyphName(i: Int): String = GLYPH_NAMES[Math.floorMod(i, GLYPHS)]
 
     fun spark(n: Int): Sprite = particle(SPARK_NAMES[Math.floorMod(n, FRAMES)])
     fun glitter(n: Int): Sprite = particle(GLITTER_NAMES[Math.floorMod(n, FRAMES)])

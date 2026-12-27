@@ -180,35 +180,10 @@ class ShulkonautEntity(type: EntityType<out ShulkonautEntity>, level: Level) : M
         if (stack.`is`(Items.WRITTEN_BOOK) || stack.`is`(Items.WRITABLE_BOOK) || stack.item is OldPaperItem) {
             if (level().isClientSide) return InteractionResult.SUCCESS
             val lines = extractOrderLines(stack)
-            if (lines.isEmpty()) {
-                player.displayClientMessage(
-                    Component.translatable("entity.enderkinesis.shulkonaut.bad_selector"), true,
-                )
-                voice(EKSounds.SHULKONAUT_REJECT.get())
-                return InteractionResult.FAIL
-            }
+            if (lines.isEmpty()) return rejectOrders(player)
             val parsed = ArrayList<StandingOrder>()
             for (line in lines) {
-                val order = parseOrderSpec(line)
-                if (order == null) {
-                    player.displayClientMessage(
-                        Component.translatable("entity.enderkinesis.shulkonaut.bad_selector")
-                            .append(": ").append(Component.literal("unknown qualifier in \"$line\"")),
-                        true,
-                    )
-                    voice(EKSounds.SHULKONAUT_REJECT.get())
-                    return InteractionResult.FAIL
-                }
-                val parseError = if (order.blockTarget != null) null else selectorError(order.selector)
-                if (parseError != null) {
-                    player.displayClientMessage(
-                        Component.translatable("entity.enderkinesis.shulkonaut.bad_selector")
-                            .append(" (\"$line\"): ").append(parseError),
-                        true,
-                    )
-                    voice(EKSounds.SHULKONAUT_REJECT.get())
-                    return InteractionResult.FAIL
-                }
+                val order = parseOrderSpec(line)?.takeIf(::hasValidTarget) ?: return rejectOrders(player)
                 parsed.removeAll { it.key == order.key }   // last-wins per family
                 parsed.add(order)
             }
@@ -220,13 +195,6 @@ class ShulkonautEntity(type: EntityType<out ShulkonautEntity>, level: Level) : M
             entityData.set(DATA_HAS_BOOK, true)
             if (!player.abilities.instabuild) stack.shrink(1)
             voice(EKSounds.SHULKONAUT_STUDY.get())
-            player.displayClientMessage(
-                Component.translatable(
-                    "entity.enderkinesis.shulkonaut.selector_set",
-                    lines.joinToString(" | "),
-                ),
-                true,
-            )
             return InteractionResult.CONSUME
         }
         if (stack.isEmpty && player.isShiftKeyDown && !level().isClientSide) {
@@ -237,42 +205,32 @@ class ShulkonautEntity(type: EntityType<out ShulkonautEntity>, level: Level) : M
             orders.clear()
             entityData.set(DATA_HAS_BOOK, false)
             voice(EKSounds.SHULKONAUT_CLEAR.get())
-            player.displayClientMessage(
-                Component.translatable("entity.enderkinesis.shulkonaut.cleared"), true,
-            )
             return InteractionResult.CONSUME
         }
         return super.mobInteract(player, hand)
     }
 
-    /** Staff transfer entry point: absorbs the staff's block list. Returns how many
-     *  NEW entries were added (duplicates fold). */
-    fun receiveCommandedBlocks(entries: List<StaffOfCommandItem.Companion.Entry>): Int {
-        var added = 0
+    private fun rejectOrders(player: Player): InteractionResult {
+        player.displayClientMessage(Component.translatable("entity.enderkinesis.shulkonaut.bad_selector"), true)
+        voice(EKSounds.SHULKONAUT_REJECT.get())
+        return InteractionResult.FAIL
+    }
+
+    /** Staff transfer entry point: absorbs the staff's block list. Duplicates fold. */
+    fun receiveCommandedBlocks(entries: List<StaffOfCommandItem.Companion.Entry>) {
         for (e in entries) {
-            if (commanded.none { it.pos == e.pos && it.dim == e.dim }) {
-                commanded.add(e)
-                added++
-            }
+            if (commanded.none { it.pos == e.pos && it.dim == e.dim }) commanded.add(e)
         }
-        return added
     }
 
     /** Commanded ENTITIES (constriliars) transfer with the staff list too — the
      *  gunnery beat sends them charging at the target's position. */
-    fun receiveCommandedEntities(entries: List<StaffOfCommandItem.Companion.EntityEntry>): Int {
-        var added = 0
+    fun receiveCommandedEntities(entries: List<StaffOfCommandItem.Companion.EntityEntry>) {
         for (e in entries) {
             if (e.uuid == uuid) continue
-            if (commandedEntities.none { it.uuid == e.uuid }) {
-                commandedEntities.add(e)
-                added++
-            }
+            if (commandedEntities.none { it.uuid == e.uuid }) commandedEntities.add(e)
         }
-        return added
     }
-
-    fun commandedCount(): Int = commanded.size + commandedEntities.size
 
     override fun finalizeSpawn(
         level: net.minecraft.world.level.ServerLevelAccessor,
@@ -535,7 +493,7 @@ class ShulkonautEntity(type: EntityType<out ShulkonautEntity>, level: Level) : M
                 .take(LOS_CHECK_LIMIT)
                 .firstOrNull { canSee(server, it) }
             order.targetId = closest?.id ?: -1
-        } catch (_: com.mojang.brigadier.exceptions.CommandSyntaxException) {
+        } catch (e: com.mojang.brigadier.exceptions.CommandSyntaxException) {
             order.targetId = -1
         }
     }
@@ -696,7 +654,8 @@ class ShulkonautEntity(type: EntityType<out ShulkonautEntity>, level: Level) : M
     override fun onShipBlocksMoved(level: ServerLevel, move: ShipBlockMove) {
         val dim = level.dimension().location()
         commanded.replaceAll { entry ->
-            if (entry.dim == dim && move.contains(entry.pos)) entry.copy(pos = move.mapBlock(entry.pos)) else entry
+            // A shifted ship is in a new level, but the entry keeps the old one, for a return to it.
+            if ((move.isShift || entry.dim == dim) && move.contains(entry.pos)) entry.copy(pos = move.mapBlock(entry.pos)) else entry
         }
     }
 
@@ -799,8 +758,7 @@ class ShulkonautEntity(type: EntityType<out ShulkonautEntity>, level: Level) : M
      *  Paper that shows it, so the loot shows this ship's actual standing orders.
      *  False when the line doesn't parse (caller keeps the template default). */
     fun issueOrder(line: String): Boolean {
-        val order = parseOrderSpec(line) ?: return false
-        if (order.blockTarget == null && selectorError(order.selector) != null) return false
+        val order = parseOrderSpec(line)?.takeIf(::hasValidTarget) ?: return false
         orders.clear()
         orders.add(order)
         entityData.set(DATA_HAS_BOOK, true)
@@ -865,16 +823,14 @@ class ShulkonautEntity(type: EntityType<out ShulkonautEntity>, level: Level) : M
         return out
     }
 
-    /** Null when the selector parses; otherwise the parser's own error message —
-     *  surfaced verbatim so a typo reads exactly like it would in a command. `@v` is
-     *  the Shulkonaut's own vessel selector (VS2 ships), always valid. */
-    private fun selectorError(selector: String): Component? {
-        if (selector == VESSEL_SELECTOR) return null
+    /** `@v` is the Shulkonaut's own vessel selector (VS2 ships), always valid. */
+    private fun hasValidTarget(order: StandingOrder): Boolean {
+        if (order.blockTarget != null || order.selector == VESSEL_SELECTOR) return true
         return try {
-            parseLikeCommands(selector)
-            null
+            parseLikeCommands(order.selector)
+            true
         } catch (e: com.mojang.brigadier.exceptions.CommandSyntaxException) {
-            Component.literal(e.rawMessage.string)
+            false
         }
     }
 
@@ -941,8 +897,7 @@ class ShulkonautEntity(type: EntityType<out ShulkonautEntity>, level: Level) : M
         // templates sign real books instead of writing raw NBT strings).
         if (orders.isEmpty() && !orderBook.isEmpty) {
             for (line in extractOrderLines(orderBook)) {
-                val order = parseOrderSpec(line) ?: continue
-                if (order.blockTarget == null && selectorError(order.selector) != null) continue
+                val order = parseOrderSpec(line)?.takeIf(::hasValidTarget) ?: continue
                 orders.removeAll { it.key == order.key }
                 orders.add(order)
             }

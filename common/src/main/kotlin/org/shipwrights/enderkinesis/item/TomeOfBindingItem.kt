@@ -1,10 +1,7 @@
 package org.shipwrights.enderkinesis.item
 
 import net.minecraft.resources.ResourceLocation
-import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.item.ItemStack
-import org.shipwrights.enderkinesis.blockentity.OrbOfLinkingBlockEntity
-import org.valkyrienskies.mod.common.getShipManagingPos
 import org.shipwrights.enderkinesis.item.TomePulseProfile
 import org.shipwrights.enderkinesis.item.TomePulseProfiles
 
@@ -28,24 +25,10 @@ import org.shipwrights.enderkinesis.item.TomePulseProfiles
 class TomeOfBindingItem(properties: Properties) : LinkingTomeItem(properties) {
 
     override val tomeKind: ResourceLocation = BindingTomeOrbBehavior.tomeKind
-    override val langPrefix: String = "item.enderkinesis.tome_of_binding"
+    override val joinsBodies: Boolean get() = true
 
     override fun writtenBook(stack: ItemStack): ItemStack =
         TomeLore.fromSselithBook("Tome of Binding", "The Smith", "tome_of_binding")
-
-    /** Tome-of-Binding-specific rejections. The generic 64-block + same-dim checks run first
-     *  in [LinkingTomeItem.handlePlain]; this only catches the pose-impossible cases. */
-    override fun validateLink(
-        level: ServerLevel,
-        sendBe: OrbOfLinkingBlockEntity,
-        recvBe: OrbOfLinkingBlockEntity,
-    ): String? {
-        val sendShip = level.getShipManagingPos(sendBe.blockPos)
-        val recvShip = level.getShipManagingPos(recvBe.blockPos)
-        if (sendShip == null && recvShip == null) return "cant_world_world"
-        if (sendShip != null && recvShip != null && sendShip.id == recvShip.id) return "cant_same_ship"
-        return null
-    }
 
     companion object {
         /** Identifier this tome stamps onto every link in its networks. */
