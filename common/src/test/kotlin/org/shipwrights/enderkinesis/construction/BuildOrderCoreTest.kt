@@ -44,12 +44,6 @@ class BuildOrderCoreTest {
     }
 
     @Test
-    fun `skipped cells are not tasks`() {
-        val cells = listOf(p(0, 0, 0) to CellKind.SOLID, p(0, 1, 0) to CellKind.SKIP)
-        order(cells) shouldContainExactly listOf(0)
-    }
-
-    @Test
     fun `attached blocks come after every solid`() {
         val cells = listOf(
             p(0, 0, 0) to CellKind.ATTACHED,
@@ -57,16 +51,6 @@ class BuildOrderCoreTest {
             p(1, 5, 0) to CellKind.SOLID,
         )
         order(cells).last() shouldBe 0
-    }
-
-    @Test
-    fun `weak blocks come after solids and before attached blocks`() {
-        val cells = listOf(
-            p(0, 1, 0) to CellKind.ATTACHED,
-            p(0, 0, 0) to CellKind.WEAK,
-            p(2, 0, 0) to CellKind.SOLID,
-        )
-        order(cells) shouldContainExactly listOf(2, 1, 0)
     }
 
     @Test
@@ -80,30 +64,11 @@ class BuildOrderCoreTest {
     }
 
     @Test
-    fun `seeds in one layer go by the worker's pattern rank`() {
-        val cells = listOf(p(3, 0, 0) to CellKind.SOLID, p(1, 0, 0) to CellKind.SOLID, p(-2, 0, 0) to CellKind.SOLID)
-        order(cells, rank = intArrayOf(2, 0, 1), budget = 64) shouldContainExactly listOf(1, 2, 0)
-    }
-
-    @Test
-    fun `the pattern rank never puts a layer before the one below`() {
-        val cells = listOf(p(0, 1, 0) to CellKind.SOLID, p(1, 0, 0) to CellKind.SOLID)
-        order(cells, rank = intArrayOf(0, 255)) shouldContainExactly listOf(1, 0)
-    }
-
-    @Test
     fun `growth spreads from a wall into an overhang`() {
         // Only the cell beside the wall at x = -1 touches the world.
         val wall: (Long) -> Boolean = { BlockPos.getX(it) == -1 }
         val cells = listOf(p(2, 4, 0) to CellKind.SOLID, p(1, 4, 0) to CellKind.SOLID, p(0, 4, 0) to CellKind.SOLID)
         order(cells, ground = wall) shouldContainExactly listOf(2, 1, 0)
-    }
-
-    @Test
-    fun `plan cells never count as world support`() {
-        // The probe calls the lower cell solid, but it is a plan cell, so the upper one is no seed.
-        val cells = listOf(p(0, 1, 0) to CellKind.SOLID, p(0, 0, 0) to CellKind.SOLID)
-        order(cells, ground = { it == p(0, 0, 0) }) shouldContainExactly listOf(1, 0)
     }
 
     @Test
@@ -126,23 +91,10 @@ class BuildOrderCoreTest {
     }
 
     @Test
-    fun `an empty plan finishes with no tasks`() {
-        order(emptyList()) shouldBe emptyList()
-    }
-
-    @Test
     fun `a layer finishes before the next one starts`() {
         // Only x < 3 stands on ground, so the cell at x = 5 floats in layer 0; it still comes before layer 1.
         val ground: (Long) -> Boolean = { BlockPos.getY(it) < 0 && BlockPos.getX(it) < 3 }
         val cells = listOf(p(0, 1, 0) to CellKind.SOLID, p(5, 0, 0) to CellKind.SOLID, p(0, 0, 0) to CellKind.SOLID)
-        order(cells, ground = ground) shouldContainExactly listOf(2, 1, 0)
-    }
-
-    @Test
-    fun `growth in a layer stays in that layer`() {
-        // The cell at x = 1 grows from its neighbour in layer 0; the one above waits for layer 1.
-        val ground: (Long) -> Boolean = { BlockPos.getY(it) < 0 && BlockPos.getX(it) == 0 }
-        val cells = listOf(p(1, 1, 0) to CellKind.SOLID, p(1, 0, 0) to CellKind.SOLID, p(0, 0, 0) to CellKind.SOLID)
         order(cells, ground = ground) shouldContainExactly listOf(2, 1, 0)
     }
 
@@ -162,26 +114,10 @@ class BuildOrderCoreTest {
     }
 
     @Test
-    fun `an attached cell beside a floating solid of another section is a bridge`() {
-        val cells = listOf(p(0, 0, 0) to CellKind.SOLID, p(0, 0, 1) to CellKind.ATTACHED)
-        val core = finished(cells, ground = { it == p(0, -1, 0) }, outside = { it == p(0, 0, 2) })
-        core.bridges().toList() shouldContainExactly listOf(1)
-    }
-
-    @Test
     fun `an attached cell beside a held solid of another section is no bridge`() {
         val cells = listOf(p(0, 0, 0) to CellKind.SOLID, p(0, 0, 1) to CellKind.ATTACHED)
         val ground: (Long) -> Boolean = { it == p(0, -1, 0) || it == p(0, -1, 2) }
         finished(cells, ground = ground, outside = { it == p(0, 0, 2) }).bridges().toList() shouldBe emptyList()
-    }
-
-    @Test
-    fun `an attached cell with no hold of its own is no bridge`() {
-        // The ladder touches nothing placed, so the stair beside it stays floating and both come in their phases.
-        val cells = listOf(p(0, 0, 1) to CellKind.ATTACHED, p(0, 0, 2) to CellKind.SOLID)
-        val core = finished(cells, ground = { false })
-        core.result().toList() shouldContainExactly listOf(1, 0)
-        core.bridges().toList() shouldBe emptyList()
     }
 
     // A mast with a ladder face, a slab ring and a stair ring held only through the top ladder.

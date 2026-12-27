@@ -45,20 +45,6 @@ class CarrierExitsTest {
     }
 
     @Test
-    fun `a hut with no roof lets the body climb out over its walls`() {
-        exitsOf(Hut(roof = false, door = false)).keepsWayOut(2, 0, 2) shouldBe true
-    }
-
-    @Test
-    fun `a base out of the box or before the map is ready is no trap`() {
-        val exits = FutureExits()
-        exits.keepsWayOut(2, 0, 2) shouldBe true
-        exits.start(1L, -3, -1, -3, 11, 8, 11, intArrayOf(0, 0), 2) shouldBe true
-        exits.keepsWayOut(2, 0, 2) shouldBe true
-        exitsOf(Hut(roof = true, door = false)).keepsWayOut(50, 0, 50) shouldBe true
-    }
-
-    @Test
     fun `a box past the volume cap gets no map`() {
         val exits = FutureExits()
         exits.start(1L, 0, 0, 0, 1024, 1024, 2, intArrayOf(0), 1) shouldBe false

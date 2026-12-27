@@ -18,18 +18,19 @@ class PlanSanitizerTest : FunSpec({
         s.map(entry("minecraft:air"), 0) shouldBe null
         s.map(entry("minecraft:structure_void"), 0) shouldBe planKeepTag()
         s.map(entry("stone"), 0)?.getString("Name") shouldBe "stone"
-        s.issues shouldBe emptyList()
+        s.findings shouldBe emptyList()
     }
 
-    test("unknown blocks become no block with a report line") {
+    test("unknown blocks become no block with a line for the log") {
         val s = sanitizer()
         s.map(entry("othermod:gizmo"), 0) shouldBe null
-        s.issues.single().key.endsWith("unknown_block") shouldBe true
-        s.issues.single().args shouldBe listOf("othermod:gizmo")
+        s.findings shouldBe listOf("unknown blocks: othermod:gizmo")
     }
 
     test("admin blocks go for untrusted players and stay for trusted ones") {
-        sanitizer().map(entry("minecraft:command_block"), 0) shouldBe null
+        val s = sanitizer()
+        s.map(entry("minecraft:command_block"), 0) shouldBe null
+        s.findings shouldBe listOf("admin blocks: minecraft:command_block")
         sanitizer(trusted = true).map(entry("minecraft:command_block"), 0)?.getString("Name") shouldBe "minecraft:command_block"
     }
 
@@ -40,18 +41,13 @@ class PlanSanitizerTest : FunSpec({
         seen shouldBe 1234
     }
 
-    test("unknown names past the line cap fold into one more line") {
-        val s = sanitizer()
-        for (i in 0 until 12) s.map(entry("othermod:b$i"), 0)
-        s.issues.count { it.key.endsWith("unknown_block") } shouldBe 8
-        s.issues.count { it.key.endsWith("unknown_block_more") } shouldBe 1
-    }
-
     test("the report lists dropped cells and stripped data, and never entities") {
         val done = PlanConversion.Done(Vec3i(1, 1, 1), 1, dropped = 3, strippedData = 2, entities = 1, peakSections = 1)
         val check = planCheckOf(done, emptyList())
         check.accepted shouldBe true
-        check.issues.map { it.key.substringAfterLast('.') } shouldBe listOf("dropped_cells", "stripped_block_data")
-        planCheckOf(PlanConversion.Refused("empty"), emptyList()).accepted shouldBe false
+        check.findings shouldBe listOf("dropped 3 blocks outside the plan", "removed the stored data of 2 blocks")
+        val refused = planCheckOf(PlanConversion.Refused(PlanRefusal.EMPTY, "no palette"), emptyList())
+        refused.accepted shouldBe false
+        refused.refusal shouldBe PlanRefusal.EMPTY
     }
 })

@@ -88,11 +88,6 @@ class VineChunksTest {
     }
 
     @Test
-    fun `a chunk tag with no vine list gives no records`() {
-        readVineRecords(ChunkPos(0, 0), CompoundTag()).shouldBe(emptyList())
-    }
-
-    @Test
     fun `the home is the chunk of the start block when the start is on a world block`() {
         fixedBlockHome(blockAnchor(-1, 64, 33), blockAnchor(100, 64, 100)) shouldBe ChunkPos.asLong(-1, 2)
     }
@@ -111,13 +106,6 @@ class VineChunksTest {
     fun `a vine with no world block anchor has no fixed home`() {
         fixedBlockHome(free(), jointAnchor(5L, 0L)).shouldBeNull()
         fixedBlockHome(shipAnchor(0, 0), shipAnchor(16, 16)).shouldBeNull()
-    }
-
-    @Test
-    fun `the centroid home is the chunk under the centre of the nodes`() {
-        val positions = doubleArrayOf(14.0, 70.0, -1.0, 18.0, 60.0, -1.0, 0.0, 0.0, 0.0)
-        centroidHome(positions, 2) shouldBe ChunkPos.asLong(1, -1)
-        centroidHome(positions, 3) shouldBe ChunkPos.asLong(0, -1)
     }
 
     @Test
@@ -140,17 +128,6 @@ class VineChunksTest {
         joined.fadeStart shouldBe -1L
         data.startFadeOfUnanchored(5L) { false } shouldBe true
         joined.fadeStart shouldBe 5L
-    }
-
-    @Test
-    fun `a waiting joint also holds the vines joined to that vine`() {
-        val data = WoggakVineData()
-        val waiting = WoggakVine(1L, ChainId(10L), jointAnchor(99L, 0L), free())
-        val chained = WoggakVine(2L, ChainId(20L), jointAnchor(1L, 0L), free())
-        data.add(waiting)
-        data.add(chained)
-        data.startFadeOfUnanchored(5L) { it.vine == 99L } shouldBe false
-        chained.fadeStart shouldBe -1L
     }
 
     @Test

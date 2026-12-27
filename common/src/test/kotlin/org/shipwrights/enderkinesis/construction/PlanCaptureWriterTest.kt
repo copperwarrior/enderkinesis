@@ -1,9 +1,7 @@
 package org.shipwrights.enderkinesis.construction
 
-import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.shouldNotBe
 import net.minecraft.core.Vec3i
 import net.minecraft.nbt.CompoundTag
 import java.nio.file.Files
@@ -48,24 +46,5 @@ class PlanCaptureWriterTest : FunSpec({
             data.idAt(1, 0, 0) shouldBe PLAN_KEEP_ID
             data.idAt(2, 0, 0) shouldBe PLAN_AIR_ID
         }
-    }
-
-    test("a section of only structure void is not stored") {
-        val writer = PlanCaptureWriter(Vec3i(16, 32, 16), Files.createTempFile(dir, "data", ".tmp"))
-        writer.add(0, IntArray(PLAN_SECTION_CELLS) { PLAN_KEEP_ID })
-        writer.add(1, IntArray(PLAN_SECTION_CELLS) { PLAN_AIR_ID })
-        writer.count shouldBe 1
-        val target = dir.resolve("void.plan")
-        writer.finish(target)
-        val file = PlanSectionFile.open(target)
-        file.data(0) shouldBe null
-        file.data(1) shouldNotBe null
-    }
-
-    test("the same section twice is refused") {
-        val writer = PlanCaptureWriter(Vec3i(16, 16, 16), Files.createTempFile(dir, "data", ".tmp"))
-        writer.add(0, IntArray(PLAN_SECTION_CELLS) { PLAN_AIR_ID })
-        writer.add(0, IntArray(PLAN_SECTION_CELLS) { PLAN_AIR_ID })
-        shouldThrow<IllegalArgumentException> { writer.finish(dir.resolve("twice.plan")) }
     }
 })

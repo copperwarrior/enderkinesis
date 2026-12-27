@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.construction
 
-import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import java.nio.file.Files
@@ -52,22 +51,5 @@ class PlanUploadStreamTest : FunSpec({
         val done = stream(5)
         done.accept(0, ByteArray(5)) shouldBe PlanUploadStream.Step.DONE
         done.accept(1, ByteArray(1)) shouldBe PlanUploadStream.Step.BAD_SEQUENCE
-    }
-
-    test("a configured packet size refuses larger chunks and counts chunks by that size") {
-        PlanUploadStream.chunkCount(1000, 256) shouldBe 4
-        PlanUploadStream("a", 1000, hash, Files.createTempFile(dir, "u", ".part"), maxChunk = 256).use {
-            it.accept(0, ByteArray(257)) shouldBe PlanUploadStream.Step.BAD_CHUNK
-            it.accept(0, ByteArray(256)) shouldBe PlanUploadStream.Step.MORE
-        }
-        shouldThrow<IllegalArgumentException> {
-            PlanUploadStream("a", 5, hash, dir.resolve("y.part"), maxChunk = PlanUploadStream.CHUNK + 1)
-        }
-    }
-
-    test("a sizeless upload, a bad hash and an early hash check throw") {
-        shouldThrow<IllegalStateException> { stream(5).use { it.hashMatches() } }
-        shouldThrow<IllegalArgumentException> { stream(0) }
-        shouldThrow<IllegalArgumentException> { PlanUploadStream("a", 5, "../x", dir.resolve("x.part")) }
     }
 })

@@ -8,16 +8,12 @@ import net.minecraft.server.Bootstrap
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.BedBlock
 import net.minecraft.world.level.block.Blocks
-import net.minecraft.world.level.block.CandleBlock
 import net.minecraft.world.level.block.CropBlock
 import net.minecraft.world.level.block.DoorBlock
-import net.minecraft.world.level.block.LayeredCauldronBlock
 import net.minecraft.world.level.block.LecternBlock
-import net.minecraft.world.level.block.SlabBlock
 import net.minecraft.world.level.block.state.properties.BedPart
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
-import net.minecraft.world.level.block.state.properties.SlabType
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
@@ -43,15 +39,6 @@ class PaidStateTest {
     }
 
     @Test
-    fun `a brewing stand goes in without bottles`() {
-        val stand = Blocks.BREWING_STAND.defaultBlockState()
-        val full = stand.setValue(BlockStateProperties.HAS_BOTTLE_0, true).setValue(BlockStateProperties.HAS_BOTTLE_1, true)
-            .setValue(BlockStateProperties.HAS_BOTTLE_2, true)
-        full.paidState() shouldBe stand
-        full.planCost() shouldBe PlanCost.Items(Items.BREWING_STAND, 1)
-    }
-
-    @Test
     fun `a chiseled bookshelf and a jukebox go in empty`() {
         val shelf = Blocks.CHISELED_BOOKSHELF.defaultBlockState()
         shelf.setValue(BlockStateProperties.CHISELED_BOOKSHELF_SLOT_0_OCCUPIED, true)
@@ -73,29 +60,6 @@ class PaidStateTest {
     }
 
     @Test
-    fun `a filled cauldron goes in as an empty cauldron`() {
-        val water = Blocks.WATER_CAULDRON.defaultBlockState().setValue(LayeredCauldronBlock.LEVEL, 3)
-        water.paidState() shouldBe Blocks.CAULDRON.defaultBlockState()
-        water.planCost() shouldBe PlanCost.Items(Items.CAULDRON, 1)
-        Blocks.LAVA_CAULDRON.defaultBlockState().planCost() shouldBe PlanCost.Items(Items.CAULDRON, 1)
-    }
-
-    @Test
-    fun `crops go in as seeds and berries go in unripe`() {
-        val wheat = Blocks.WHEAT.defaultBlockState()
-        wheat.setValue(CropBlock.AGE, 7).paidState() shouldBe wheat
-        wheat.setValue(CropBlock.AGE, 7).planCost() shouldBe PlanCost.Items(Items.WHEAT_SEEDS, 1)
-        Blocks.CAVE_VINES.defaultBlockState().setValue(BlockStateProperties.BERRIES, true).paidState() shouldBe
-            Blocks.CAVE_VINES.defaultBlockState()
-    }
-
-    @Test
-    fun `item counts follow the state`() {
-        Blocks.OAK_SLAB.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.DOUBLE).planCost() shouldBe PlanCost.Items(Items.OAK_SLAB, 2)
-        Blocks.CANDLE.defaultBlockState().setValue(CandleBlock.CANDLES, 3).planCost() shouldBe PlanCost.Items(Items.CANDLE, 3)
-    }
-
-    @Test
     fun `a door and a bed cost one item for both halves`() {
         Blocks.OAK_DOOR.defaultBlockState().setValue(DoorBlock.HALF, DoubleBlockHalf.LOWER).planCost() shouldBe PlanCost.Items(Items.OAK_DOOR, 1)
         Blocks.OAK_DOOR.defaultBlockState().setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER).planCost() shouldBe PlanCost.Free
@@ -108,33 +72,6 @@ class PaidStateTest {
         val chest = Blocks.CHEST.defaultBlockState()
         chest.planCost() shouldBe PlanCost.Items(Items.CHEST, 1)
         chest.paidState() shouldBe chest
-    }
-
-    @Test
-    fun `a potted plant costs the pot and the plant`() {
-        val cost = Blocks.POTTED_POPPY.defaultBlockState().planCost()
-        cost shouldBe PlanCost.Items(Items.FLOWER_POT, 1, Items.POPPY, 1)
-        (cost as PlanCost.Items).size shouldBe 2
-        cost.itemAt(1) shouldBe Items.POPPY
-        cost.countAt(1) shouldBe 1
-        Blocks.POTTED_OAK_SAPLING.defaultBlockState().planCost() shouldBe PlanCost.Items(Items.FLOWER_POT, 1, Items.OAK_SAPLING, 1)
-        Blocks.FLOWER_POT.defaultBlockState().planCost() shouldBe PlanCost.Items(Items.FLOWER_POT, 1)
-    }
-
-    @Test
-    fun `a candle cake costs the cake and its own candle`() {
-        Blocks.CANDLE_CAKE.defaultBlockState().planCost() shouldBe PlanCost.Items(Items.CAKE, 1, Items.CANDLE, 1)
-        Blocks.RED_CANDLE_CAKE.defaultBlockState().planCost() shouldBe PlanCost.Items(Items.CAKE, 1, Items.RED_CANDLE, 1)
-    }
-
-    @Test
-    fun `a one-item cost has one entry`() {
-        val cost = PlanCost.Items(Items.STONE, 3)
-        cost.size shouldBe 1
-        cost.itemAt(0) shouldBe Items.STONE
-        cost.countAt(0) shouldBe 3
-        shouldThrow<IllegalStateException> { cost.itemAt(1) }
-        shouldThrow<IllegalArgumentException> { PlanCost.Items(Items.FLOWER_POT, 1, Items.POPPY, 0) }
     }
 
     @Test

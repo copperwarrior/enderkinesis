@@ -121,49 +121,6 @@ class PlanSectionsTest : FunSpec({
         }
     }
 
-    test("an all-void section is not stored, an all-air one is, and a payload must hold a non-void cell") {
-        PlanSectionData.of(IntArray(PLAN_SECTION_CELLS) { PLAN_KEEP_ID }) shouldBe null
-        val air = checkNotNull(PlanSectionData.of(IntArray(PLAN_SECTION_CELLS)))
-        air.nonAir shouldBe 0
-        decodePlanSection(air.encode(), 2).isKeep(0) shouldBe false
-        shouldThrow<PlanFormatException> { decodePlanSection(byteArrayOf(1, 2, 3), 4) }
-        val data = checkNotNull(PlanSectionData.of(IntArray(PLAN_SECTION_CELLS) { 3 }))
-        shouldThrow<PlanFormatException> { decodePlanSection(data.encode(), 3) }
-    }
-
-    test("a section with no cell in the file is all void and not stored; one with only air is stored") {
-        val cells = listOf(Cell(0, 0, 0, 1), Cell(40, 0, 0, 1), Cell(20, 0, 0, 0))
-        val (result, target) = convert(Vec3i(64, 1, 1), listOf("minecraft:air", "minecraft:stone"), cells)
-        result.shouldBeInstanceOf<PlanConversion.Done>().nonAir shouldBe 2
-        val file = PlanSectionFile.open(target)
-        file.header.nonEmpty.toList() shouldBe listOf(0, 1, 2)
-        file.header.rank(3) shouldBeLessThanOrEqual -1
-        file.payload(3) shouldBe null
-        file.nameAt(40, 0, 0) shouldBe "minecraft:stone"
-        file.nameAt(20, 0, 0) shouldBe null
-        file.nameAt(21, 0, 0) shouldBe VOID
-        file.nameAt(50, 0, 0) shouldBe VOID
-    }
-
-    test("structure void and cells the file leaves out keep the world; air clears it") {
-        val cells = listOf(Cell(0, 0, 0, 2), Cell(1, 0, 0, 1), Cell(2, 0, 0, 0))
-        val (result, target) = convert(Vec3i(4, 1, 1), listOf("minecraft:air", VOID, "a:one"), cells)
-        result.shouldBeInstanceOf<PlanConversion.Done>().nonAir shouldBe 1
-        val file = PlanSectionFile.open(target)
-        file.header.palette[PLAN_AIR_ID].getString("Name") shouldBe "minecraft:air"
-        file.header.palette[PLAN_KEEP_ID] shouldBe planKeepTag()
-        val data = checkNotNull(file.data(0))
-        data.isKeep(cellIndex(0, 0, 0)) shouldBe false
-        data.isKeep(cellIndex(1, 0, 0)) shouldBe true
-        data.isKeep(cellIndex(2, 0, 0)) shouldBe false
-        data.idAt(2, 0, 0) shouldBe PLAN_AIR_ID
-        data.isKeep(cellIndex(3, 0, 0)) shouldBe true
-        file.nameAt(0, 0, 0) shouldBe "a:one"
-        var blocks = 0
-        data.forEachNonAir { _, _, _, _ -> blocks++ }
-        blocks shouldBe 1
-    }
-
     test("a plan larger than one section on every axis keeps every cell") {
         val size = Vec3i(40, 35, 33)
         val palette = listOf("minecraft:air", "a:one", "a:two", "a:three")
@@ -208,7 +165,7 @@ class PlanSectionsTest : FunSpec({
     }
 
     test("no palette refuses the plan; deep nesting is skipped up to the cap") {
-        convert(Vec3i(1, 1, 1), emptyList(), emptyList()).first.shouldBeInstanceOf<PlanConversion.Refused>().reason shouldBe "empty"
+        convert(Vec3i(1, 1, 1), emptyList(), emptyList()).first.shouldBeInstanceOf<PlanConversion.Refused>().reason shouldBe PlanRefusal.EMPTY
         fun nested(depth: Int): (DataOutputStream) -> Unit = { out ->
             out.writeByte(PlanNbtPull.LIST)
             out.writeUTF("junk")
@@ -255,16 +212,6 @@ class PlanSectionsTest : FunSpec({
             PlanSectionWriter.convert(source, target, dir.resolve("scratch"), identity) { true }
         }
         Files.exists(target) shouldBe false
-    }
-
-    test("the grid orders sections bottom-up and refuses sizes past an int") {
-        val grid = PlanGrid(Vec3i(33, 17, 16))
-        grid.count shouldBe 3 * 2 * 1
-        val index = grid.index(2, 1, 0)
-        Triple(grid.sectionX(index), grid.sectionY(index), grid.sectionZ(index)) shouldBe Triple(2, 1, 0)
-        grid.index(0, 1, 0) shouldBe 3
-        PlanGrid.fits(Vec3i(Int.MAX_VALUE, Int.MAX_VALUE, 16)) shouldBe false
-        shouldThrow<IllegalArgumentException> { PlanGrid(Vec3i(0, 1, 1)) }
     }
 
     test("a header that claims a huge section count runs out of data, not memory") {

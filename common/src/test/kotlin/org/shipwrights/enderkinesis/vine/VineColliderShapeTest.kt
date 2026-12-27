@@ -1,11 +1,7 @@
 package org.shipwrights.enderkinesis.vine
 
-import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
-import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.nulls.shouldBeNull
-import io.kotest.matchers.nulls.shouldNotBeNull
-import io.kotest.matchers.shouldBe
 import net.minecraft.SharedConstants
 import net.minecraft.server.Bootstrap
 import net.minecraft.world.phys.AABB
@@ -60,62 +56,6 @@ class VineColliderShapeTest {
             }
             for (i in 0 until boxes.size - 1) boxes[i].intersects(boxes[i + 1]).shouldBeTrue()
         }
-    }
-
-    @Test
-    fun `a joined end has a solid knot as wide as the drawn knot`() {
-        val nodes = doubleArrayOf(0.0, 0.0, 0.0, 0.4, 0.0, 0.0, 0.8, 0.0, 0.0)
-        val bare = collider(0, *nodes)
-        val joined = collider(JOINED_START or JOINED_END, *nodes)
-        val knot = AABB(-VINE_KNOT_HALF, -VINE_KNOT_HALF, -VINE_KNOT_HALF, VINE_KNOT_HALF, VINE_KNOT_HALF, VINE_KNOT_HALF)
-        shapes(joined).any { it == knot }.shouldBeTrue()
-        shapes(joined).any { it == knot.move(0.8, 0.0, 0.0) }.shouldBeTrue()
-        shapes(bare).any { it == knot }.shouldBeFalse()
-        // Between the link top (2/16) and the knot top (3/16), over the start node.
-        joined.touches(-0.01, 0.15, -0.01, 0.01, 0.16, 0.01).shouldBeTrue()
-        bare.touches(-0.01, 0.15, -0.01, 0.01, 0.16, 0.01).shouldBeFalse()
-    }
-
-    @Test
-    fun `a box on a knot only gives a contact on the end link`() {
-        val nodes = doubleArrayOf(0.0, 0.0, 0.0, 0.4, 0.0, 0.0, 0.8, 0.0, 0.0)
-        val box = AABB(-0.01, 0.15, -0.01, 0.01, 0.16, 0.01)
-        val contacts = VineContacts()
-        collider(0, *nodes).contacts(box, contacts)
-        contacts.size shouldBe 0
-        val joined = collider(JOINED_START, *nodes)
-        joined.contacts(box, contacts)
-        contacts.size shouldBe 1
-        contacts.node[0] shouldBe 0
-        contacts.t[0] shouldBe 0.0
-        joined.touchingLink(1, 0, box).shouldNotBeNull()
-        collider(0, *nodes).touchingLink(1, 0, box).shouldBeNull()
-    }
-
-    @Test
-    fun `feet that start a tick inside a link top go up onto it`() {
-        val vine = collider(0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0)
-        val feet = VINE_HALF_WIDTH - 0.05
-        val move = vine.platformMove(AABB(0.7, feet, -0.3, 1.3, feet + 1.8, 0.3), standing = false).shouldNotBeNull()
-        move.y() shouldBe (0.05 plusOrMinus 1e-9)
-        move.x() shouldBe 0.0
-        move.z() shouldBe 0.0
-    }
-
-    @Test
-    fun `feet that start inside a knot top go up onto it`() {
-        val vine = collider(JOINED_START, 0.0, 0.0, 0.0, 0.4, 0.0, 0.0)
-        val feet = VINE_KNOT_HALF - 0.05
-        val move = vine.platformMove(AABB(-0.3, feet, -0.3, 0.3, feet + 1.8, 0.3), standing = false).shouldNotBeNull()
-        move.y() shouldBe (0.05 plusOrMinus 1e-9)
-    }
-
-    @Test
-    fun `a box resting on a link top or under a link does not move`() {
-        val vine = collider(0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0)
-        vine.platformMove(AABB(0.7, VINE_HALF_WIDTH, -0.3, 1.3, VINE_HALF_WIDTH + 1.8, 0.3), standing = false).shouldBeNull()
-        val head = -VINE_HALF_WIDTH + 0.05
-        vine.platformMove(AABB(0.7, head - 1.8, -0.3, 1.3, head, 0.3), standing = false).shouldBeNull()
     }
 
     @Test

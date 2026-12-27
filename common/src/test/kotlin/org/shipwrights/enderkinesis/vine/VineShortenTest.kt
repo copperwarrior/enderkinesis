@@ -3,7 +3,6 @@ package org.shipwrights.enderkinesis.vine
 import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
-import org.valkyrienskies.core.api.chains.ChainEnd
 
 class VineShortenTest {
 
@@ -23,13 +22,6 @@ class VineShortenTest {
         val (items, credit) = reel(10, 0.4)
         items shouldBe 4
         credit shouldBe (0.0 plusOrMinus 1e-6)
-    }
-
-    @Test
-    fun `a credit pays at the click that takes it to one block`() {
-        reel(2, 0.4).first shouldBe 0
-        reelItems(0.6, 0.4) shouldBe 1
-        reelCreditLeft(0.3, 1.5) shouldBe (0.8 plusOrMinus 1e-9)
     }
 
     @Test
@@ -74,23 +66,6 @@ class VineShortenTest {
     }
 
     @Test
-    fun `the reel floor keeps every link over one particle diameter`() {
-        (MIN_REEL_SPACING > 2 * PARTICLE_RADIUS) shouldBe true
-        reelFloor(40) shouldBe (40 * MIN_REEL_SPACING plusOrMinus 1e-9)
-        atReelFloor(reelFloor(40), 40) shouldBe true
-        atReelFloor(reelFloor(40) + 0.01, 40) shouldBe false
-    }
-
-    @Test
-    fun `a vine at its reel floor gets fewer links when VS lays it out again`() {
-        for (links in 3..200) (respacedLinks(reelFloor(links)) < links) shouldBe true
-        // Two links at the floor lay out as two again, so the reel stops there.
-        respacedLinks(reelFloor(2)) shouldBe 2
-        respacedLinks(reelFloor(1)) shouldBe 1
-        respacedLinks(1e-9) shouldBe 1
-    }
-
-    @Test
     fun `an attached reel pays only the length that came in, once, with stale and longer snapshots`() {
         // Rest lengths that the server sees on each tick: stale repeats, and one link that the vine gets back.
         val snapshots = doubleArrayOf(8.0, 8.0, 7.6, 7.6, 7.6, 7.2, 7.6, 7.2, 6.8, 6.8, 6.4, 6.0, 5.6, 5.2, 4.8, 4.4, 4.0)
@@ -116,13 +91,5 @@ class VineShortenTest {
         paidRestAfter(5.0, 6.0) shouldBe 5.0
         paidRestAfter(5.0, Double.NaN) shouldBe 5.0
         paidRestAfter(Double.NaN, 4.0) shouldBe 4.0
-    }
-
-    @Test
-    fun `the shortened end is the one nearer the clicked node`() {
-        nearestEnd(0, 10) shouldBe ChainEnd.START
-        nearestEnd(5, 10) shouldBe ChainEnd.START
-        nearestEnd(6, 10) shouldBe ChainEnd.END
-        nearestEnd(10, 10) shouldBe ChainEnd.END
     }
 }

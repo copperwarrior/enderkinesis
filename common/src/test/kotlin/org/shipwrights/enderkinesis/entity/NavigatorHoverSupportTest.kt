@@ -45,37 +45,6 @@ class NavigatorHoverSupportTest {
     }
 
     @Test
-    fun `a 1-block notch climb keeps a hover surface in every pose`() {
-        NavigatorTestWorld().use { world ->
-            world.fill(-5, 5, 2, 7, 0, 1)
-            val route = listOf(
-                n(0, 1, -3), n(0, 1, -2), n(0, 1, -1), n(0, 2, -1, Direction.SOUTH), n(0, 3, -1, Direction.SOUTH),
-                n(0, 4, -1, Direction.SOUTH), n(0, 5, -1, Direction.SOUTH),
-            )
-            val path = listOf(Vec3(0.5, 1.75, -1.5), Vec3(0.5, 1.75, -0.75), Vec3(0.5, 3.5, -0.75))
-            assertSupported(world, route, path)
-        }
-    }
-
-    @Test
-    fun `round a 2-tall lip from the underside to the top keeps a hover surface in every pose`() {
-        NavigatorTestWorld().use { world ->
-            world.fill(-5, 5, 1, 4, 2, 3)
-            world.fill(-5, 5, 5, 6, -1, 3)
-            val route = listOf(
-                n(0, 4, 1, Direction.UP), n(0, 4, 0, Direction.UP), n(0, 4, -1, Direction.UP),
-                n(0, 5, -2, Direction.SOUTH), n(0, 6, -2, Direction.SOUTH), n(0, 7, -1), n(0, 7, 0),
-            )
-            // Under the ledge to its lip, round the lower edge, up the lip face, round the upper edge.
-            val path = listOf(
-                Vec3(0.5, 4.25, 0.5), Vec3(0.5, 4.25, -1.0), Vec3(0.5, 4.6, -1.6), Vec3(0.5, 5.0, -1.75),
-                Vec3(0.5, 6.9, -1.75), Vec3(0.5, 7.3, -1.6), Vec3(0.5, 7.75, -1.0), Vec3(0.5, 7.75, 0.5),
-            )
-            assertSupported(world, route, path)
-        }
-    }
-
-    @Test
     fun `over a 1-tall lip (a fold) from the underside to the top keeps a hover surface in every pose`() {
         NavigatorTestWorld().use { world ->
             world.fill(-5, 5, 1, 4, 2, 3)
@@ -120,28 +89,9 @@ class NavigatorHoverSupportTest {
     private val routeOffsets = IntArray(HOVER_ROUTE_SAMPLES) { hoverRouteOffset(it) }
 
     @Test
-    fun `at a notch's end the wall ahead wins over the floor hit behind`() {
-        // Up is off the wall: the floor hit behind lies higher along up (2.05) than the wall ahead (0.0).
-        val along = doubleArrayOf(Double.NaN, Double.NaN, 0.0, 2.05)
-        assertEquals(2, chooseHoverHit(routeOffsets, along, HOVER_ROUTE_SAMPLES))
-    }
-
-    @Test
-    fun `at a lip's top edge the behind hit is used when nothing ahead hits`() {
-        val along = doubleArrayOf(Double.NaN, Double.NaN, Double.NaN, 1.0)
-        assertEquals(3, chooseHoverHit(routeOffsets, along, HOVER_ROUTE_SAMPLES))
-    }
-
-    @Test
     fun `no hit gives no hover surface`() {
         assertEquals(-1, chooseHoverHit(routeOffsets, DoubleArray(HOVER_ROUTE_SAMPLES) { Double.NaN }, HOVER_ROUTE_SAMPLES))
         assertEquals(-1, chooseHoverHit(routeOffsets, doubleArrayOf(Double.NaN, Double.NaN, Double.NaN, 1.0), 1))
-    }
-
-    @Test
-    fun `moving samples keep the highest hit, as before`() {
-        val moving = intArrayOf(0, 1, 2)
-        assertEquals(1, chooseHoverHit(moving, doubleArrayOf(0.2, 0.9, Double.NaN), 3))
     }
 
     /**

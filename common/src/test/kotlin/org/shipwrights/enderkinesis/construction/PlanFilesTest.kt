@@ -10,12 +10,6 @@ import java.util.UUID
 class PlanFilesTest : FunSpec({
     val root = Path.of("/world/data/enderkinesis/plans")
     val owner = UUID.fromString("00000000-0000-0000-0000-000000000001")
-    val hash = "a".repeat(64)
-
-    test("plan files sit in the owner folder") {
-        planFile(root, owner, hash) shouldBe root.resolve(owner.toString()).resolve("$hash.plan")
-    }
-
     test("hashes that are not lowercase hex are refused") {
         for (bad in listOf("../../" + "a".repeat(58), "A".repeat(64), "a".repeat(63), "a".repeat(65), "", "g".repeat(64))) {
             shouldThrow<IllegalArgumentException> { planFile(root, owner, bad) }

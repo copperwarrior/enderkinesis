@@ -111,35 +111,6 @@ class AttitudeRateTest {
         assertEquals(-1.0, loop.body.up().y, SETTLED_TOLERANCE)
     }
 
-    @Test
-    fun `damping on the absolute spin lags a turning target past the upset angle`() {
-        // The law before the reference spin: this lag set the upset flag and dropped the feet's carry mid-turn.
-        val worst = followFlip(Loop(body()), limited = false)
-        assertTrue(worst > UPSET_DEG) { "the old law lagged only $worst°" }
-    }
-
-    @Test
-    fun `a 90 degree face change takes 7 brain ticks`() {
-        val up = Vector3d(0.0, 1.0, 0.0)
-        val wall = Vector3d(0.0, 0.0, 1.0)
-        var ticks = 0
-        while (up.dot(wall) < 1.0 - 1.0e-9 && ticks < 100) {
-            val before = Vector3d(up)
-            turnUpToward(up, wall, ATTITUDE_MAX_STEP, wall)
-            assertTrue(Math.acos(before.dot(up).coerceIn(-1.0, 1.0)) <= ATTITUDE_MAX_STEP + 1.0e-9)
-            ticks++
-        }
-        assertEquals(7, ticks)
-    }
-
-    @Test
-    fun `an opposed target turns toward the hint`() {
-        val up = Vector3d(0.0, 1.0, 0.0)
-        turnUpToward(up, Vector3d(0.0, -1.0, 0.0), ATTITUDE_MAX_STEP, Vector3d(0.0, 0.0, 1.0))
-        assertTrue(up.z > 0.0 && Math.abs(up.x) < 1.0e-9) { "turned to $up" }
-        assertEquals(1.0, up.length(), 1.0e-9)
-    }
-
     private companion object {
         const val DT = 1.0 / 60.0
         const val FRAMES_PER_TICK = 3

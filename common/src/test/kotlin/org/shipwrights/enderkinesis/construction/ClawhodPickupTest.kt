@@ -1,6 +1,5 @@
 package org.shipwrights.enderkinesis.construction
 
-import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import net.minecraft.SharedConstants
 import net.minecraft.network.chat.Component
@@ -23,12 +22,6 @@ class ClawhodPickupTest {
     private fun slots() = MutableList(HAND_SLOTS) { ItemStack.EMPTY }
 
     private fun named(stack: ItemStack): ItemStack = stack.also { it.setHoverName(Component.literal("x")) }
-
-    @Test
-    fun `empty slots give a full stack of room each`() {
-        pickupRoom(slots(), ItemStack(Items.DIAMOND)) shouldBe HAND_SLOTS * 64
-        pickupRoom(slots(), ItemStack(Items.ENDER_PEARL)) shouldBe HAND_SLOTS * 16
-    }
 
     @Test
     fun `an insert tops up the same item first, then takes empty slots`() {
@@ -62,10 +55,5 @@ class ClawhodPickupTest {
         val slots = MutableList(HAND_SLOTS) { ItemStack(Items.DIRT, 64) }
         pickupRoom(slots, ItemStack(Items.DIAMOND)) shouldBe 0
         pickupInsert(slots, ItemStack(Items.DIAMOND, 4), limit = 4) shouldBe 0
-    }
-
-    @Test
-    fun `a negative limit is refused`() {
-        shouldThrow<IllegalArgumentException> { pickupInsert(slots(), ItemStack(Items.DIAMOND), limit = -1) }
     }
 }

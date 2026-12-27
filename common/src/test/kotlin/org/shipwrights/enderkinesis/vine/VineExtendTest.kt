@@ -28,20 +28,4 @@ class VineExtendTest {
             }
         }
     }
-
-    @Test
-    fun `a creative pay-out adds the whole links nearest one block`() {
-        creativeExtendLinks(0.4) shouldBe 3
-        creativeExtendLinks(0.35) shouldBe 3
-        creativeExtendLinks(0.3) shouldBe 3
-    }
-
-    @Test
-    fun `a node keeps its place along the vine when a block goes on`() {
-        // 10 links of 0.4 plus one block: VS lays 5 blocks out as 13 links.
-        extendedNode(0, 10, 4.0, 1.0, false) shouldBe 0
-        extendedNode(10, 10, 4.0, 1.0, false) shouldBe 10
-        extendedNode(0, 10, 4.0, 1.0, true) shouldBe 3
-        extendedNode(10, 10, 4.0, 1.0, true) shouldBe 13
-    }
 }

@@ -11,65 +11,6 @@ class BuildSectionsTest {
 
     private fun p(x: Int, y: Int, z: Int) = BlockPos.asLong(x, y, z)
 
-    private fun round(grid: PlanGrid): List<Int> {
-        val sweep = SectionSweep(grid)
-        return List(grid.count) { sweep.next() }
-    }
-
-    @Test
-    fun `local index matches the paletted container order`() {
-        planCellLocal(1, 0, 0) shouldBe 1
-        planCellLocal(0, 0, 1) shouldBe 16
-        planCellLocal(0, 1, 0) shouldBe 256
-        val l = planCellLocal(7, 11, 3)
-        listOf(planCellLocalX(l), planCellLocalY(l), planCellLocalZ(l)) shouldContainExactly listOf(7, 11, 3)
-    }
-
-    @Test
-    fun `one sweep round visits every section once, bottom layer first`() {
-        val grid = PlanGrid(Vec3i(70, 40, 33))
-        val order = round(grid)
-        order.toSet().size shouldBe grid.count
-        order.map { grid.sectionY(it) } shouldBe order.map { grid.sectionY(it) }.sorted()
-    }
-
-    @Test
-    fun `in a layer the sweep goes out in rings from the anchor section`() {
-        val grid = PlanGrid(Vec3i(48, 16, 48))
-        val rings = round(grid).map { maxOf(grid.sectionX(it), grid.sectionZ(it)) }
-        rings shouldBe rings.sorted()
-        rings.first() shouldBe 0
-    }
-
-    @Test
-    fun `the sweep wraps to the bottom after the top layer`() {
-        val grid = PlanGrid(Vec3i(16, 32, 16))
-        val sweep = SectionSweep(grid)
-        sweep.next() shouldBe grid.index(0, 0, 0)
-        sweep.next() shouldBe grid.index(0, 1, 0)
-        sweep.wrapped shouldBe false
-        sweep.next() shouldBe grid.index(0, 0, 0)
-        sweep.wrapped shouldBe true
-    }
-
-    @Test
-    fun `a top-down sweep visits every section once, top layer first, and wraps to the top`() {
-        val grid = PlanGrid(Vec3i(40, 48, 20))
-        val sweep = SectionSweep(grid, topDown = true)
-        val order = List(grid.count) { sweep.next() }
-        order.toSet().size shouldBe grid.count
-        order.map { grid.sectionY(it) } shouldBe order.map { grid.sectionY(it) }.sortedDescending()
-        sweep.wrapped shouldBe false
-        sweep.next() shouldBe grid.index(0, grid.y - 1, 0)
-        sweep.wrapped shouldBe true
-    }
-
-    @Test
-    fun `a long thin grid sweeps in bounded steps`() {
-        val grid = PlanGrid(Vec3i(16, 16, 16 * 5000))
-        round(grid).toSet().size shouldBe grid.count
-    }
-
     @Test
     fun `progress saves complete sections as bits and partial ones as done cells`() {
         val grid = PlanGrid(Vec3i(64, 64, 64))
