@@ -26,8 +26,8 @@ object ServerTicks {
         private set
 
     fun init() {
-        TickEvent.SERVER_PRE.register(TickEvent.Server { server -> now = server.tickCount })
-        TickEvent.SERVER_POST.register(TickEvent.Server(::runDue))
+        onServerPreTick(TickEvent.Server { server -> now = server.tickCount })
+        onServerPostTick(TickEvent.Server(::runDue))
         LifecycleEvent.SERVER_STOPPING.register { queue.clear() }
     }
 

@@ -10,11 +10,15 @@ import org.valkyrienskies.mod.common.assembly.ShipAssembler;
 
 import java.util.Set;
 
-// Each public assembleToShip overload goes through assembleToShipFull.
+// Every VS2 assembly except a batch goes through this overload. A batch takes blocks of a ship, where no Mother Heart can be.
+// Desc only: see ShipAssemblerBroomstickMixin.
 @Mixin(value = ShipAssembler.class, remap = false)
 public abstract class ShipAssemblerMotherHeartMixin {
 
-    @ModifyVariable(method = "assembleToShipFull", at = @At("HEAD"), argsOnly = true)
+    @ModifyVariable(
+        method = "desc=/Set;DZ\\)L.*AssembleContext;$/",
+        at = @At("HEAD"), argsOnly = true
+    )
     private static Set<BlockPos> enderkinesis$leaveMotherHeart(Set<BlockPos> blocks, ServerLevel level) {
         return HeartOfTheWildBlock.withoutMotherHeart(level, blocks);
     }

@@ -10,6 +10,8 @@ import org.joml.Matrix3d
 import org.joml.Quaterniond
 import org.joml.Vector3d
 import org.shipwrights.enderkinesis.registry.EKEffects
+import org.shipwrights.enderkinesis.body.deleteBodyWhenLanded
+import org.shipwrights.enderkinesis.body.markBodyCreated
 import org.shipwrights.enderkinesis.util.deleteStandaloneBody
 import org.valkyrienskies.core.api.bodies.VsBodyCreateData
 import org.valkyrienskies.core.api.world.ServerShipWorld
@@ -81,6 +83,7 @@ object FrozenBodies {
         // JOML +Y turns CCW and MC yaw turns CW, so negate the yaw.
         val initial = Quaterniond().rotateY(-Math.toRadians(entity.yBodyRot.toDouble()))
         val bodyId = createBody(level, entity, initial) ?: return
+        level.markBodyCreated(bodyId)
         frozen[entity] = Frozen(bodyId, initial)
     }
 
@@ -95,7 +98,7 @@ object FrozenBodies {
             mob.deltaMovement = Vec3(v.x() / 20.0, v.y() / 20.0, v.z() / 20.0)
             mob.hurtMarked = true
         }
-        level.deleteStandaloneBody(state.bodyId)
+        level.deleteBodyWhenLanded(state.bodyId)
     }
 
     private fun createBody(level: ServerLevel, mob: LivingEntity, initial: Quaterniond): Long? {
@@ -139,7 +142,7 @@ object FrozenBodies {
             val state = frozen[mob] ?: continue
             if (mob.isRemoved || !mob.isAlive) {
                 frozen.remove(mob)
-                level.deleteStandaloneBody(state.bodyId)
+                level.deleteBodyWhenLanded(state.bodyId)
                 continue
             }
             if (!mob.hasEffect(EKEffects.FROZEN.get())) {
@@ -203,7 +206,7 @@ object FrozenBodies {
         batches.clear()
     }
 
-    // Each entity keeps its hold, so it freezes again when it next loads.
+    // The landing queue is closed at server stop, so this delete stays direct. Each entity keeps its hold, so it freezes again when it next loads.
     private fun dropAll() {
         for ((mob, state) in frozen) (mob.level() as? ServerLevel)?.deleteStandaloneBody(state.bodyId)
         frozen.clear()

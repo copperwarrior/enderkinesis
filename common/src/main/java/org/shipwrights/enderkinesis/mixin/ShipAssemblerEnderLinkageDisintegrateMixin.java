@@ -10,29 +10,36 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import org.valkyrienskies.mod.common.assembly.ShipAssembler;
 import org.valkyrienskies.mod.common.assembly.ShipAssembler.AssembleContext;
 
+import java.util.List;
 import java.util.Set;
 
-/**
- * Ender Linkage disintegrates after being transported into a ship. At assembly
- * HEAD we walk the input set and flip every linkage from {@code stable=true} to
- * {@code stable=false}; VS2's StructureTemplate copy preserves block state, so
- * the linkages arrive on the new ship already-unstable. Each unstable linkage's
- * {@code onPlace} schedules the first disintegration tick, and the block's
- * tick() handler uses a global one-per-tick gate so a cluster of N linkages
- * disintegrates one block at a time over N ticks.
- *
- * Targets the canonical {@code assembleToShipFull} — every other public
- * {@code assembleToShip} overload funnels through it, so one hook covers them all.
- */
+// A linkage that a ship takes with it must fall apart: the copy keeps the unstable state, and onPlace starts the first tick.
+// Desc only: see ShipAssemblerBroomstickMixin.
 @Mixin(value = ShipAssembler.class, remap = false)
 public abstract class ShipAssemblerEnderLinkageDisintegrateMixin {
 
-    @Inject(method = "assembleToShipFull", at = @At("HEAD"))
+    @Inject(
+        method = "desc=/Set;DZ\\)L.*AssembleContext;$/",
+        at = @At("HEAD")
+    )
     private static void enderkinesis$markLinkagesUnstable(
-            ServerLevel level, Set<BlockPos> blocks, double scale,
+            ServerLevel level, Set<BlockPos> blocks, double scale, boolean useBlacklist,
             CallbackInfoReturnable<AssembleContext> cir) {
         for (BlockPos pos : blocks) {
             EnderLinkageBlock.markUnstable(level, pos);
+        }
+    }
+
+    // A batch (a fracture) does not call assembleToShipFull.
+    @Inject(
+        method = "desc=/List;DZ\\)Ljava.util.List;$/",
+        at = @At("HEAD")
+    )
+    private static void enderkinesis$markLinkagesUnstableBatch(
+            ServerLevel level, List<Set<BlockPos>> blockSets, double scale, boolean useBlacklist,
+            CallbackInfoReturnable<List<AssembleContext>> cir) {
+        for (Set<BlockPos> blocks : blockSets) {
+            for (BlockPos pos : blocks) EnderLinkageBlock.markUnstable(level, pos);
         }
     }
 }

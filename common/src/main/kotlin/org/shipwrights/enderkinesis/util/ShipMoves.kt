@@ -1,26 +1,36 @@
 package org.shipwrights.enderkinesis.util
 
 import com.mojang.logging.LogUtils
+import dev.architectury.event.events.common.LifecycleEvent
 import dev.architectury.event.events.common.TickEvent
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.entity.Entity
 import net.minecraft.world.level.Level
+import net.minecraft.world.level.block.entity.BlockEntity
+import net.minecraft.world.level.chunk.LevelChunk
 import org.joml.Matrix3d
 import org.joml.Matrix4d
 import org.joml.Vector3d
+import org.joml.Vector3dc
 import org.shipwrights.enderkinesis.block.HeartOfTheWildManager
+import org.shipwrights.enderkinesis.body.GreatChainNative
 import org.shipwrights.enderkinesis.body.MundaneConcretionMoves
+import org.shipwrights.enderkinesis.body.NO_SHIP
 import org.shipwrights.enderkinesis.blockentity.OrbOfLinkingBlockEntity
 import org.shipwrights.enderkinesis.item.ShipCloakingTracker
 import org.shipwrights.enderkinesis.item.WyllandTomeManager
-import org.shipwrights.enderkinesis.mixin.LevelBlockEntityTickersAccessor
 import org.shipwrights.enderkinesis.mixin.ShipWelderMoveAccessor
 import org.shipwrights.enderkinesis.mixin.ShipWelderPlanAccessor
 import org.valkyrienskies.core.api.ships.ServerShip
+import org.valkyrienskies.core.api.util.GameTickOnly
+import org.valkyrienskies.mod.common.assembly.ShipAssembler
 import org.valkyrienskies.mod.common.assembly.VSAssemblyEvents
+import org.valkyrienskies.mod.common.shipObjectWorld
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Tells our systems when VS2 moves blocks between ships. Block entities and entities get the
@@ -30,14 +40,41 @@ import org.valkyrienskies.mod.common.assembly.VSAssemblyEvents
 object ShipMoves {
     private val LOG = LogUtils.getLogger()
     private const val TEMP_KEY = "enderkinesis:moved_blocks"
-    private const val POSITIONS = "P"
+    private const val COPY_ID = "K"
 
     /** Called at once: a weld deletes the source ship before the end of the tick. */
     private val MANAGERS: List<ShipMoveListener> =
-        listOf(HeartOfTheWildManager, WyllandTomeManager, ShipCloakingTracker, MundaneConcretionMoves)
+        listOf(WyllandTomeManager, ShipCloakingTracker, MundaneConcretionMoves, GreatChainNative)
+
+    /** World-to-ship assemblies go only to these; the [MANAGERS] keep ship ids only. */
+    private val WORLD_MANAGERS: List<WorldAssemblyListener> = listOf(GreatChainNative)
 
     // Game thread only, cleared at the end of each level tick.
     private val pending = ArrayList<Pair<ServerLevel, ShipBlockMove>>()
+
+    // Server block entities and entities that are ShipMoveListeners. Concurrent: chunk loads may run off the server thread (C2ME).
+    private val tracked: MutableSet<ShipMoveListener> = ConcurrentHashMap.newKeySet()
+
+    /** BlockEntityShipMoveTrackMixin / EntityShipMoveTrackMixin: [listener] joined a server level. */
+    @JvmStatic
+    fun track(listener: ShipMoveListener) {
+        tracked.add(listener)
+    }
+
+    @JvmStatic
+    fun untrack(listener: ShipMoveListener) {
+        tracked.remove(listener)
+    }
+
+    /** A beforeCopy still waiting for its paste; the VS2 batch fast path never sends one. [fromShipId] is NO_SHIP for the world. */
+    private class OpenCopy(val level: ServerLevel, val id: Long, val fromShipId: Long, val center: Vector3dc, val moved: LongOpenHashSet) {
+        // VS2 adds the COM offset to a world source's center in place after the copy (ShipAssembler ~:699).
+        val centerAt = Vector3d(center)
+    }
+
+    // Game thread only, cleared at the end of each level tick.
+    private val openCopies = ArrayList<OpenCopy>()
+    private var nextCopyId = 0L
 
     // Game thread only. VS2 calls onRemove for each old block of a move; our partner
     // cascades must not fire then. The tick bound clears it if VS2 throws mid-move.
@@ -62,23 +99,62 @@ object ShipMoves {
         // Split, fracture and assembly share tempData between these two events.
         VSAssemblyEvents.beforeCopy.on { event ->
             beginMove(event.level, event.blockPositions)
-            if (event.shipAssembledFrom == null) return@on
-            val packed = LongArray(event.blockPositions.size)
-            event.blockPositions.forEachIndexed { i, pos -> packed[i] = pos.asLong() }
-            event.tempData[TEMP_KEY] = CompoundTag().apply { putLongArray(POSITIONS, packed) }
+            val moved = LongOpenHashSet(event.blockPositions.size)
+            for (pos in event.blockPositions) moved.add(pos.asLong())
+            val id = nextCopyId++
+            openCopies.add(OpenCopy(event.level, id, event.shipAssembledFrom?.id ?: NO_SHIP, event.center, moved))
+            event.tempData[TEMP_KEY] = CompoundTag().apply { putLong(COPY_ID, id) }
         }
         VSAssemblyEvents.onPasteBeforeBlocksAreLoaded.on { event ->
             endMove()
-            val from = event.oldShip ?: return@on
             val to = event.newShip ?: return@on
-            val packed = event.tempData[TEMP_KEY]?.getLongArray(POSITIONS) ?: return@on
-            val (oldCenter, newCenter) = event.centerPosition
-            val transform = Matrix4d().translation(
-                newCenter.x() - oldCenter.x(), newCenter.y() - oldCenter.y(), newCenter.z() - oldCenter.z(),
-            )
-            queue(event.level, from.id, to.id, false, transform, LongOpenHashSet(packed))
+            val id = event.tempData[TEMP_KEY]?.getLong(COPY_ID) ?: return@on
+            val i = openCopies.indexOfFirst { it.id == id }
+            if (i < 0) return@on
+            close(event.level, openCopies.removeAt(i), to.id, event.centerPosition.second)
         }
-        TickEvent.SERVER_LEVEL_POST.register(TickEvent.ServerLevelTick(::deliver))
+        onServerLevelPostTick(TickEvent.ServerLevelTick(::deliver))
+        LifecycleEvent.SERVER_STOPPED.register { tracked.clear() }
+    }
+
+    /**
+     * Called by ShipAssemblerBatchMoveMixin when VS2 batchAssembleToShips returns. Its fast path (8 blocks or fewer)
+     * sends no paste event, so each result takes the open copy whose center is the same object.
+     */
+    @JvmStatic
+    fun onBatchAssembled(level: ServerLevel, results: List<ShipAssembler.AssembleContext>) {
+        try {
+            for (ctx in results) {
+                val i = openCopies.indexOfFirst { it.level === level && it.center === ctx.fromCenter }
+                if (i >= 0) close(level, openCopies.removeAt(i), ctx.ship.id, ctx.toCenter)
+            }
+        } finally {
+            endMove()
+        }
+    }
+
+    /**
+     * The new ship starts unturned, so the move is the whole-block shift [toCenter] - the center at the copy, which is
+     * (min + max + 1) / 2 of the copied box as in ShipCrew.assemblyOffset.
+     */
+    private fun close(level: ServerLevel, copy: OpenCopy, toShipId: Long, toCenter: Vector3dc) {
+        val c = copy.centerAt
+        val shift = Matrix4d().translation(toCenter.x() - c.x, toCenter.y() - c.y, toCenter.z() - c.z)
+        if (copy.fromShipId != NO_SHIP) {
+            queue(level, copy.fromShipId, toShipId, false, shift, copy.moved)
+            return
+        }
+        val move = ShipBlockMove(NO_SHIP, toShipId, false, shift, copy.moved)
+        for (manager in WORLD_MANAGERS) notifyWorld(level, manager, move)
+    }
+
+    @Suppress("TooGenericExceptionCaught") // One listener's fault must not stop the others or the VS2 move.
+    private fun notifyWorld(level: ServerLevel, listener: WorldAssemblyListener, move: ShipBlockMove) {
+        try {
+            listener.onWorldBlocksAssembled(level, move)
+        } catch (e: Exception) {
+            LOG.error("{} failed to follow a world assembly into ship {}", listener, move.toShipId, e)
+        }
     }
 
     /** Moves one block from ship [fromShipId] to ship [toShipId] with [move], which returns null on
@@ -96,6 +172,7 @@ object ShipMoves {
 
     /** Called by ShipWelderMoveMixin at the start of `ShipWelder.merge`. Never throws (see [onWeld]). */
     @JvmStatic
+    @Suppress("TooGenericExceptionCaught") // Runs inside the VS2 weld try: any throw would roll the weld back.
     fun beginWeld(level: ServerLevel, plan: Any) {
         try {
             beginMove(level, plan.weldMoves().map { it.`enderkinesis$getFrom`() })
@@ -112,6 +189,7 @@ object ShipMoves {
      * weld `try`, and an exception there rolls the weld back, so it never throws.
      */
     @JvmStatic
+    @Suppress("TooGenericExceptionCaught") // Runs inside the VS2 weld try: any throw would roll the weld back.
     fun onWeld(level: ServerLevel, target: ServerShip, targetPos: BlockPos, targetFace: Direction,
                source: ServerShip, sourcePos: BlockPos, plan: Any) {
         try {
@@ -161,6 +239,7 @@ object ShipMoves {
         pending.add(level to move)
     }
 
+    @Suppress("TooGenericExceptionCaught") // One listener's fault must not stop the others or the VS2 move.
     private fun notify(level: ServerLevel, listener: ShipMoveListener, move: ShipBlockMove) {
         try {
             listener.onShipBlocksMoved(level, move)
@@ -169,19 +248,59 @@ object ShipMoves {
         }
     }
 
+    /**
+     * VS2 shifted the blocks of jumped ships in y ([moves], one for each ship). Called once, right after the move and before
+     * the next tick, so nothing reads the old positions. The saved data in the block entities of [shipIds] still has them.
+     * A block entity that is not on a jumped ship keeps its positions. The [MANAGERS] get no call: at a jump they hold
+     * nothing of these ships, or drop it by its level.
+     */
+    @OptIn(GameTickOnly::class)
+    fun deliverShifts(source: ServerLevel, destination: ServerLevel, shipIds: LongArray, moves: List<ShipBlockMove>) {
+        val blockEntities = ArrayList<ShipMoveListener>()
+        for (id in shipIds) {
+            destination.shipObjectWorld.allShips.getById(id)?.activeChunksSet?.forEach { x, z ->
+                val chunk = destination.getChunk(x, z)
+                // getBlockEntity also makes the ones that VS2 copied as saved data only.
+                for (pos in chunk.blockEntitiesPos) (chunk.getBlockEntity(pos) as? ShipMoveListener)?.let(blockEntities::add)
+            }
+        }
+        // Riders are still in the source level; their saved data goes along later.
+        val entities = tracked.filter { it is Entity && !it.isRemoved && (it.level() === source || it.level() === destination) }
+        for (move in moves) {
+            for (listener in blockEntities) notify(destination, listener, move)
+            for (listener in entities) notify((listener as Entity).level() as ServerLevel, listener, move)
+            HeartOfTheWildManager.onShipyardShift(destination.server, move)
+        }
+    }
+
+    private fun inLevel(listener: ShipMoveListener, level: ServerLevel): Boolean = when (listener) {
+        is BlockEntity -> listener.level === level && !listener.isRemoved && inChunk(listener, level)
+        is Entity -> listener.level() === level && !listener.isRemoved
+        else -> false
+    }
+
+    /**
+     * Contraption, display and other virtual block entities get setLevel but never join a chunk or get setRemoved, so a
+     * loaded chunk that holds another block entity there drops the entry. An unloaded chunk keeps it: with C2ME a real
+     * block entity can be tracked before its chunk is visible.
+     */
+    private fun inChunk(be: BlockEntity, level: ServerLevel): Boolean {
+        val pos = be.blockPos
+        if (!level.isLoaded(pos)) return false
+        if (level.getChunkAt(pos).getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK) === be) return true
+        tracked.remove(be as ShipMoveListener)
+        return false
+    }
+
     private fun deliver(level: ServerLevel) {
+        if (openCopies.isNotEmpty()) openCopies.removeIf { it.level === level }
         if (pending.isEmpty()) return
         val moves = pending.filter { it.first === level }.map { it.second }
         if (moves.isEmpty()) return
         pending.removeIf { it.first === level }
+        // A snapshot: a listener may load or remove block entities while it follows the move.
         val listeners = ArrayList<ShipMoveListener>()
-        for (entity in level.allEntities) if (entity is ShipMoveListener) listeners.add(entity)
-        // getBlockEntity can create a missing BE, and outside BE ticking its ticker is added
-        // straight to this list.
-        for (ticker in (level as LevelBlockEntityTickersAccessor).blockEntityTickers.toList()) {
-            val be = level.getBlockEntity(ticker.pos)
-            if (be is ShipMoveListener && !be.isRemoved) listeners.add(be)
-        }
+        for (listener in tracked) if (inLevel(listener, level)) listeners.add(listener)
         for (move in moves) for (listener in listeners) notify(level, listener, move)
     }
 }

@@ -17,12 +17,12 @@ import org.valkyrienskies.mod.common.render.batched.ShipShadeRemovingGetter;
 public abstract class ShipShadeRemovingGetterPhasedMixin {
 
     // The class overrides interface methods, so the production name is the intermediary or SRG one; match all three.
-    @Inject(method = "name=/^(getBlockState|method_8320|m_8055_)$/ desc=/^\\(L[^;]+;\\)L/", at = @At("HEAD"), cancellable = true, remap = false)
+    @Inject(method = "name=/^(getBlockState|method_8320|m_8055_)$/", at = @At("HEAD"), cancellable = true, remap = false)
     private void enderkinesis$phased(BlockPos pos, CallbackInfoReturnable<BlockState> cir) {
         if (AbyssalPockets.isPhasedClient(pos)) cir.setReturnValue(Blocks.AIR.defaultBlockState());
     }
 
-    @Inject(method = "name=/^(getFluidState|method_8316|m_6425_)$/ desc=/^\\(L[^;]+;\\)L/", at = @At("HEAD"), cancellable = true, remap = false)
+    @Inject(method = "name=/^(getFluidState|method_8316|m_6425_)$/", at = @At("HEAD"), cancellable = true, remap = false)
     private void enderkinesis$phasedFluid(BlockPos pos, CallbackInfoReturnable<FluidState> cir) {
         if (AbyssalPockets.isPhasedClient(pos)) cir.setReturnValue(Fluids.EMPTY.defaultFluidState());
     }

@@ -42,8 +42,9 @@ public abstract class ThrownEnderpearlLatticeAssemblyMixin {
         CrepusculiteLatticeBlock.AssembleOutcome outcome =
             CrepusculiteLatticeBlock.assembleWithSound(server, pos);
         Entity owner = self.getOwner();
-        if (owner instanceof ServerPlayer sp) {
-            sp.displayClientMessage(Component.translatable(outcome.getMessageKey()), true);
+        Component thought = outcome.getThought();
+        if (thought != null && owner instanceof ServerPlayer sp) {
+            sp.displayClientMessage(thought, true);
         }
         self.discard();
         ci.cancel();

@@ -21,8 +21,9 @@ public abstract class WorldSlicePhasedMixin {
     private final BlockPos.MutableBlockPos enderkinesis$scratch = new BlockPos.MutableBlockPos();
 
     // Sodium and Embeddium send getBlockState(BlockPos) and getFluidState(BlockPos) through getBlockState(III).
-    // The AP does not remap a mod method's descriptor, so match the args only: BlockState is class_2680 in Fabric prod.
-    @Inject(method = "name=/^getBlockState$/ desc=/^\\(III\\)/", at = @At("HEAD"), cancellable = true)
+    // The AP does not remap a mod method's descriptor, so match both names of BlockState.
+    // Mixin obeys only the last regex part, so a name= part before desc= has no effect.
+    @Inject(method = "desc=/^\\(III\\)L.*(BlockState|class_2680);$/", at = @At("HEAD"), cancellable = true)
     private void enderkinesis$phased(int x, int y, int z, CallbackInfoReturnable<BlockState> cir) {
         if (AbyssalPockets.isPhasedClient(BlockPos.asLong(x, y, z)) || BlockShifts.isHidden(enderkinesis$scratch.set(x, y, z))) {
             cir.setReturnValue(Blocks.AIR.defaultBlockState());

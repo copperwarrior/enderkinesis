@@ -16,6 +16,9 @@ plugins {
     id "com.modrinth.minotaur"
 }
 
+// -PekVolumeBench=true: the bench client leaves out the dev conveniences and Create, so no Flywheel pass draws in its GPU zones.
+def volumeBench = project.findProperty("ekVolumeBench") == "true"
+
 architectury {
     platformSetupLoomIde()
     forge()
@@ -88,8 +91,10 @@ dependencies {
     compileOnly("org.joml:joml:1.10.4")
     compileOnly("org.joml:joml-primitives:1.10.0")
 
-    modRuntimeOnly("maven.modrinth:natures-compass:1.20.1-1.12.0-forge")
-    modRuntimeOnly("maven.modrinth:explorers-compass:1.20.1-1.4.0-forge")
+    if (!volumeBench) {
+        modRuntimeOnly("maven.modrinth:natures-compass:1.20.1-1.12.0-forge")
+        modRuntimeOnly("maven.modrinth:explorers-compass:1.20.1-1.4.0-forge")
+    }
 
     // Dev-run test mods, never bundled. Create's nested jarjar jars stay unmapped in dev, so its
     // slim jar and the three libraries it nests (same versions as 6.0.8) are listed apart.
@@ -103,7 +108,7 @@ dependencies {
     ]
     createTestMods.each { notation ->
         modCompileOnly(notation) { transitive = false }
-        modRuntimeOnly(notation) { transitive = false }
+        if (!volumeBench) modRuntimeOnly(notation) { transitive = false }
     }
 
     // Curios API — accessory-slot mod. Compile-time only; the robe armor's combined-score
@@ -114,6 +119,25 @@ dependencies {
     // `BlockRenderer.renderModel` gated by `EnderkinesisMixinPlugin` on Embeddium
     // presence. Without Embeddium at runtime, the mixin is skipped.
     modCompileOnly("maven.modrinth:embeddium:0.3.31+mc1.20.1")
+
+    // Kelvin: compile-only. -PekKelvin=true adds it to the dev runs; VS2 supplies its Jackson, as in a real install.
+    modCompileOnly("org.valkyrienskies.kelvin:kelvin-forge:${rootProject.kelvin_version}") {
+        transitive = false
+        exclude group: "org.joml"
+    }
+    if (project.findProperty("ekKelvin") == "true") {
+        modLocalRuntime("org.valkyrienskies.kelvin:kelvin-forge:${rootProject.kelvin_version}") {
+            transitive = false
+            exclude group: "org.joml"
+        }
+    }
+
+    // -PekGpuProfile=true: Remotery GPU zones in the dev client (viewer on ws 17815). Matches MC's LWJGL; never bundled.
+    // -PekVolumeBench=true turns it on too: the bench records into those zones.
+    if (project.findProperty("ekGpuProfile") == "true" || volumeBench) {
+        localRuntime("org.lwjgl:lwjgl-remotery:3.3.1")
+        ["natives-linux", "natives-windows", "natives-macos"].each { localRuntime("org.lwjgl:lwjgl-remotery:3.3.1:$it") }
+    }
 }
 
 processResources {
@@ -135,6 +159,21 @@ processResources {
 
 loom {
     accessWidenerPath = project(":common").loom.accessWidenerPath
+    runs {
+        client {
+            if (project.findProperty("ekGpuProfile") == "true" || volumeBench) {
+                vmArg "-Denderkinesis.gpuProfile=true"
+            }
+            // -PekVolumeFullRes=true: the half-res volume passes draw at full size, to measure what half res saves.
+            if (project.findProperty("ekVolumeFullRes") == "true") vmArg "-Denderkinesis.volumeFullRes=true"
+            // -PekVolumeBench=true: a fresh test world, a fixed camera on each volume, "bench: <scene>" zones, then quit.
+            if (volumeBench) vmArg "-Denderkinesis.volumeBench=true"
+            // -PekBenchSize=2560x1440: the bench renders the world at this size, apart from the window. Default 1920x1080.
+            if (volumeBench && project.findProperty("ekBenchSize")) vmArg "-Denderkinesis.benchSize=${project.findProperty('ekBenchSize')}"
+            // -PekBenchTag=name: the screenshot folder, run/screenshots/bench/<tag>. Default <half|full>-<size>.
+            if (volumeBench && project.findProperty("ekBenchTag")) vmArg "-Denderkinesis.benchTag=${project.findProperty('ekBenchTag')}"
+        }
+    }
     forge {
         convertAccessWideners = true
         extraAccessWideners.add loom.accessWidenerPath.get().asFile.name

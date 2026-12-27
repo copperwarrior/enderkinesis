@@ -5,8 +5,6 @@ import net.minecraft.server.level.ServerLevel
 import org.joml.Quaterniond
 import org.joml.Vector3d
 import org.valkyrienskies.core.internal.joints.VSJointPose
-import org.valkyrienskies.mod.common.ValkyrienSkiesMod
-import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.shipObjectWorld
 import org.valkyrienskies.core.api.util.GameTickOnly
 
@@ -18,7 +16,7 @@ import org.valkyrienskies.core.api.util.GameTickOnly
 object SavedJoints {
 
     /**
-     * Returns [id] when VS2 restored it between these two bodies (null = world), else -1.
+     * Returns [id] when VS2 restored it, or carries it to a new dimension, between these two bodies (null = world), else -1.
      * A saved joint that keeps one of the two bodies is ours, left by a move or a split
      * that changed the other body, so it is removed.
      */
@@ -26,9 +24,7 @@ object SavedJoints {
         if (id < 0) return -1
         val joint = level.shipObjectWorld.persistedJointStore.getJoint(id) ?: return -1
         if (joint.shipId0 == shipId0 && joint.shipId1 == shipId1) return id
-        if (joint.shipId0 == shipId0 || joint.shipId1 == shipId1) {
-            ValkyrienSkiesMod.getOrCreateGTPA(level.dimensionId).removeJoint(id)
-        }
+        if (joint.shipId0 == shipId0 || joint.shipId1 == shipId1) level.retireJoint(id)
         return -1
     }
 
@@ -44,6 +40,18 @@ object SavedJoints {
         writeShip(tag, NBT_SHIP1, shipId1)
         tag.put(NBT_POSE0, writePose(poses.first))
         tag.put(NBT_POSE1, writePose(poses.second))
+    }
+
+    /** Maps the saved pose of each body in [tag] that [move] shifted. VS-core does the same for the joint itself. */
+    fun followShift(tag: CompoundTag, move: ShipBlockMove) {
+        if (!tag.contains(NBT_POSE0)) return
+        if (readShip(tag, NBT_SHIP0) == move.fromShipId) shiftPose(tag.getCompound(NBT_POSE0), move)
+        if (readShip(tag, NBT_SHIP1) == move.fromShipId) shiftPose(tag.getCompound(NBT_POSE1), move)
+    }
+
+    private fun shiftPose(pose: CompoundTag, move: ShipBlockMove) {
+        val point = move.mapPoint(Vector3d(pose.getDouble("X"), pose.getDouble("Y"), pose.getDouble("Z")))
+        pose.putDouble("X", point.x); pose.putDouble("Y", point.y); pose.putDouble("Z", point.z)
     }
 
     private fun readShip(tag: CompoundTag, key: String): Long? = if (tag.contains(key)) tag.getLong(key) else null

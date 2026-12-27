@@ -19,13 +19,15 @@ def devOnlyMods = [
         // Dev-only: test Enderkinesis' DH compat (compat/distanthorizons) in the dev client.
         "distanthorizons"  : "3.3.3-1.20.1",
 ]
+// -PekVolumeBench=true: the bench client leaves out the dev conveniences and Create, so no LOD or Flywheel pass draws in its GPU zones.
+def volumeBench = project.findProperty("ekVolumeBench") == "true"
 // -PekGametestSpark=false: the GameTest run records no spark profile. On by default; spark never reaches the client run or the jar.
 def gametestSpark = project.findProperty("ekGametestSpark") != "false"
 
 sourceSets {
     // Only the GameTest mod's fabric.mod.json and template; the test classes are common's gametest source set.
     gametest {
-        // Clockwork and Create stay out of the GameTest run, so the build loop runs without them.
+        // Clockwork and Create stay out of the GameTest run, so the build loop runs without them; Kelvin stays for the vent tests.
         runtimeClasspath += main.runtimeClasspath.filter { jar ->
             !devOnlyMods.any { name, version -> jar.name == "${name}-${version}.jar" } &&
                 !jar.name.contains("clockwork") && !jar.name.startsWith("create-fabric-")
@@ -42,6 +44,17 @@ loom {
         client {
             // Fixed offline user keeps the player UUID stable across dev runs.
             programArgs "--username", "Dev", "--uuid", "380df991-f603-344c-a090-369bad2a924a"
+            if (project.findProperty("ekGpuProfile") == "true" || volumeBench) {
+                vmArg "-Denderkinesis.gpuProfile=true"
+            }
+            // -PekVolumeFullRes=true: the half-res volume passes draw at full size, to measure what half res saves.
+            if (project.findProperty("ekVolumeFullRes") == "true") vmArg "-Denderkinesis.volumeFullRes=true"
+            // -PekVolumeBench=true: a fresh test world, a fixed camera on each volume, "bench: <scene>" zones, then quit.
+            if (volumeBench) vmArg "-Denderkinesis.volumeBench=true"
+            // -PekBenchSize=2560x1440: the bench renders the world at this size, apart from the window. Default 1920x1080.
+            if (volumeBench && project.findProperty("ekBenchSize")) vmArg "-Denderkinesis.benchSize=${project.findProperty('ekBenchSize')}"
+            // -PekBenchTag=name: the screenshot folder, run/screenshots/bench/<tag>. Default <half|full>-<size>.
+            if (volumeBench && project.findProperty("ekBenchTag")) vmArg "-Denderkinesis.benchTag=${project.findProperty('ekBenchTag')}"
         }
         // ./gradlew :fabric:runGametest runs every GameTest on a headless server and exits non-zero on a failure.
         gametest {
@@ -123,6 +136,8 @@ dependencies {
         exclude group: "io.github.fabricators_of_create"
         exclude group: "dev.engine-room"
         exclude group: "dev.engine_room"
+        // VS2's POM lists com.simibubi.create:create-fabric as a runtime dep; "com.simibubi" above does not match that group.
+        if (volumeBench) exclude group: "com.simibubi.create"
     }
     implementation("org.valkyrienskies.core:api:${rootProject.vscore_version}") {
         exclude group: 'org.joml', module: ''
@@ -144,7 +159,7 @@ dependencies {
     implementation("org.joml:joml-primitives:1.10.0")
     implementation("org.joml:joml:1.10.4")
 
-    devOnlyMods.each { name, version -> modRuntimeOnly("maven.modrinth:${name}:${version}") }
+    if (!volumeBench) devOnlyMods.each { name, version -> modRuntimeOnly("maven.modrinth:${name}:${version}") }
 
     // Trinkets API — accessory-slot mod (Fabric). Compile-time only; the robe armor's
     // combined-score calc plugs in via `AccessoryGatherer` at runtime if loaded.
@@ -155,6 +170,26 @@ dependencies {
     // `sodium.mixins.json` on the classpath. Without Sodium present at runtime, the
     // mixin is skipped.
     modCompileOnly("maven.modrinth:sodium:mc1.20.1-0.5.11")
+
+    // Kelvin: compile-only for the build. The dev runs also load Kelvin, Clockwork and Create (user request, temporary).
+    // transitive = false keeps our Kelvin pin as the only Kelvin; VS2 supplies Kelvin's Jackson, and Clockwork and
+    // Create nest their other libraries.
+    modCompileOnly("org.valkyrienskies.kelvin:kelvin-fabric:${rootProject.kelvin_version}") {
+        transitive = false
+        exclude group: "org.joml"
+    }
+    modLocalRuntime("org.valkyrienskies.kelvin:kelvin-fabric:${rootProject.kelvin_version}") {
+        transitive = false
+        exclude group: "org.joml"
+    }
+    if (!volumeBench) modLocalRuntime("com.simibubi.create:create-fabric:${rootProject.create_fabric_version}") { transitive = false }
+
+    // -PekGpuProfile=true: Remotery GPU zones in the dev client (viewer on ws 17815). Matches MC's LWJGL; never bundled.
+    // -PekVolumeBench=true turns it on too: the bench records into those zones.
+    if (project.findProperty("ekGpuProfile") == "true" || volumeBench) {
+        localRuntime("org.lwjgl:lwjgl-remotery:3.3.1")
+        ["natives-linux", "natives-windows", "natives-macos"].each { localRuntime("org.lwjgl:lwjgl-remotery:3.3.1:$it") }
+    }
 
     // Spark records the whole GameTest run to build/gametest/config/spark/profile-*.sparkprofile (save to file only, no upload).
     if (gametestSpark) modGametestRuntimeOnly("maven.modrinth:spark:1.10.53-fabric") { transitive = false }

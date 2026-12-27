@@ -1,9 +1,10 @@
 package org.shipwrights.enderkinesis.mixin;
 
-import com.llamalad7.mixinextras.injector.ModifyReturnValue;
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.ContainerOpenersCounter;
+import net.minecraft.world.level.block.state.BlockState;
 import org.shipwrights.enderkinesis.construction.ClawhodLids;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -12,9 +13,12 @@ import org.spongepowered.asm.mixin.injection.At;
 @Mixin(ContainerOpenersCounter.class)
 public abstract class ContainerOpenersCounterClawhodMixin {
 
-    // ModifyReturnValue, not a cancellable Inject: no CallbackInfoReturnable or boxed Integer on each recheck.
-    @ModifyReturnValue(method = "getOpenCount(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)I", at = @At("RETURN"))
-    private int enderkinesis$countClawhodHands(int original, Level level, BlockPos pos) {
+    // At the call, not in getOpenCount: reach-entity-attributes (Fabric) redirects the call, so getOpenCount never runs.
+    @ModifyExpressionValue(
+        method = "recheckOpeners",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/block/entity/ContainerOpenersCounter;getOpenCount(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)I")
+    )
+    private int enderkinesis$countClawhodHands(int original, Level level, BlockPos pos, BlockState state) {
         return original + ClawhodLids.clawhodHandsAt(level, pos);
     }
 }

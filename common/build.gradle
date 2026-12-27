@@ -72,8 +72,17 @@ dependencies {
     // Only the DH API is referenced, and only behind DistantHorizonsCompat's isModLoaded gate.
     compileOnly("maven.modrinth:distanthorizons:3.3.3-1.20.1")
 
+    // Kelvin is referenced only from compat/kelvin, behind KelvinCompat's isModLoaded gate.
+    modCompileOnly("org.valkyrienskies.kelvin:kelvin-common:${rootProject.kelvin_version}") {
+        transitive = false
+        exclude group: "org.joml"
+    }
+
     // Only the Iris API (also shipped by Oculus) is referenced, and only behind IrisCompat's isModLoaded gate.
     modCompileOnly("maven.modrinth:iris:1.7.6+1.20.1") { transitive = false }
+
+    // Referenced only from client/profile, which loads it only under -Denderkinesis.gpuProfile=true.
+    compileOnly("org.lwjgl:lwjgl-remotery:3.3.1")
 
 
     // For unit testing.
